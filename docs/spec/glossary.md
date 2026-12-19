@@ -1,6 +1,6 @@
 # Glossary (Ubiquitous Language)
 
-> Status: **Draft v0.1** (batch A). This is the single source of truth for domain terms. Code identifiers, API fields, table names, UI copy and documentation **must** use these terms. A term changes here first, in the same PR as the code that changes it.
+> Status: **Draft v0.2** (batch A; commerce and support terms added in batch B1). This is the single source of truth for domain terms. Code identifiers, API fields, table names, UI copy and documentation **must** use these terms. A term changes here first, in the same PR as the code that changes it.
 > Lifecycle states and invariants are defined in Part 05 (Domain model); this file defines meaning only.
 
 ---
@@ -27,7 +27,7 @@
 | **Import** | One ingestion of data from a source (one uploaded file, one API sync window). Immutable once committed. | `import` |
 | **Snapshot** | The content-addressed set of records produced by one import, stored as Parquet in the snapshot store. Identified by a SHA-256 hash over normalised records. | `snapshot_hash` |
 | **External ID** | The identifier a provider or the merchant's system assigns to a record (e.g. Stripe `txn_…`). Unique per *(provider account, record kind, external ID)*. | `external_id` |
-| **Order** | The merchant's own record of a sale, as exported from their order system. CommerceOS does not manage orders in v0.x; it imports them. | `order` |
+| **Order** | A record of a sale. In the full platform, orders are created by the `orders` service at checkout. In standalone reconciliation they are imported from the merchant's own order system. Either way, reconciliation sees the same canonical order record (first-party orders reach `ingestion` as the `commerceos` source). | `order` |
 | **Provider transaction** | Any event, other than a payout, that changes the merchant's balance at a provider account: `capture`, `refund`, `refund_failure`, `fee`, `dispute`, `dispute_reversal`, `reserve_hold`, `reserve_release`, `payout_return` (funds of a failed payout returned to the balance), `adjustment`. Currency conversion is recorded as FX attributes on the transaction, not as a separate kind. Corresponds to a "balance transaction" in some providers. | `provider_transaction`, `kind` |
 | **Capture** | A provider transaction that moves a customer's payment into the merchant's provider balance. (Authorisations that never capture do not affect balance and are not provider transactions.) | `kind = capture` |
 | **Refund** | Return of captured funds to the customer; decreases the provider balance. May be partial; may settle in a later payout than its capture. | `kind = refund` |
@@ -61,6 +61,51 @@
 | **Decision trace** | The structured explanation of why the engine produced an item: rule and version, inputs compared, tolerance applied, candidates considered, outcome. | `decision_trace` |
 | **What-if run (replay)** | A run executed against historical snapshots with a *proposed* rule-set version, producing a diff against a baseline run without changing live state. | `run.mode = what_if` |
 | **Run diff** | The comparison of two runs' results: newly matched, newly unmatched, changed groups, changed variances. | `run_diff` |
+
+## Commerce
+
+| Term | Definition | Code identifier |
+|---|---|---|
+| **Shopper** | A person browsing or buying in the storefront. Becomes a customer when they create an account or place an order. | `shopper` (UI only) |
+| **Customer** | A merchant's buyer, with an account or a guest identity (email). Distinct from a user, who is staff. | `customer` |
+| **Product** | A sellable item as presented to shoppers (title, description, media). Has one or more variants. | `product` |
+| **Variant** | A specific purchasable version of a product (e.g. size M, red), identified by a SKU. Prices and stock attach to variants, never to products. | `variant`, `sku` |
+| **Price list** | A versioned set of variant prices for one currency, with optional conditions (customer group, channel, dates). | `price_list`, `price_list_version` |
+| **Presentment currency** | The currency the shopper sees and is charged in. | `presentment_currency` |
+| **Settlement currency** | The currency the provider pays the merchant in. When it differs from the presentment currency, the conversion is an `fx` component in reconciliation (money rule M5). | `settlement_currency` |
+| **Promotion** | A versioned rule that reduces a price: a discount code, an automatic discount, buy X get Y, tiered, or free shipping. Has eligibility conditions, a stacking class and usage limits. | `promotion`, `promotion_version` |
+| **Discount code** | A shopper-entered code that activates a promotion. Single-use codes are redeemed at most once (INV-P-4). | `discount_code` |
+| **Tax rule** | A versioned rate and its conditions for a tax region and product tax class, with an inclusive/exclusive setting and a rounding level (line or order). | `tax_rule` |
+| **Quote** | The priced result of a cart at one instant: per-line prices, discounts, shipping and tax, with an explanation and a `quote_hash`. Deterministic and replayable (money rule M9.2). | `quote`, `quote_hash` |
+| **Cart** | A shopper's mutable list of variants and quantities. Short-lived; becomes an order only through checkout. | `cart` |
+| **Checkout** | The process (and saga) that turns a cart into an order: freeze the quote, reserve stock, authorise payment, create the order. | `checkout` |
+| **Stock item** | The quantity of one variant at one location: `on_hand`, `reserved` and `available = on_hand − reserved`. | `stock_item` |
+| **Reservation** | A hold on stock for a checkout or an order, with an expiry. Confirmed into an allocation when the order is placed; released on expiry or cancellation. | `reservation` |
+| **Payment intent** | The `payments` service's record of one attempt to collect money for a checkout: amount, currency, provider, status (`requires_action`, `authorised`, `captured`, `voided`, `failed`), provider IDs. | `payment_intent` |
+| **Authorisation** | A provider's hold on the shopper's funds without moving them. Does not affect the merchant's provider balance, so it is not a provider transaction. | `status = authorised` |
+| **Void** | Cancelling an authorisation before capture. No money moves. | `void` |
+| **Tender** | One way an order was paid: a card or wallet payment intent, a gift card or store credit. An order can have several tenders. | `tender`, `tender_kind` |
+| **Gift card** | A prepaid balance the merchant owes its holder, redeemable as a tender. A liability recorded as an append-only balance ledger (money rule M9.8). | `gift_card` |
+| **Store credit** | A balance the merchant owes a customer (usually from a return), redeemable as a tender. Same ledger rules as gift cards. | `store_credit` |
+| **Order line** | One variant and quantity in an order, with its frozen unit price, allocated discounts and tax. | `order_line` |
+| **Shipment** | A set of order lines (or parts of lines) sent together, with a carrier and tracking number. An order can have several shipments (partial fulfilment). | `shipment` |
+| **Return (RMA)** | A shopper's request to send back some order lines, with reasons. Approved returns lead to a refund, an exchange or store credit. | `return_request` |
+| **Exchange** | A return settled by a replacement item instead of (or as well as) money. | `exchange` |
+| **Refund (commerce)** | Money owed back to a shopper for an order, split across its tenders. Executed by `payments` for card and wallet tenders (ADR-003). It becomes a provider-transaction `refund` once the provider reports it. | `refund` |
+
+## Support
+
+| Term | Definition | Code identifier |
+|---|---|---|
+| **Agent** | A staff user who works support tickets. Holds the `support_agent` role (or `support_lead`). | `support_agent` |
+| **Ticket** | One customer conversation about one issue, with messages, status, priority, tags, assignee and links to orders, payments and reconciliation exceptions. | `ticket` |
+| **Channel** | Where a ticket came from or replies go: `email`, `web_form`, `order_page`, `chat`. | `channel` |
+| **Macro** | A reusable reply template, optionally with actions (set tag, set status). | `macro` |
+| **SLA policy** | First-response and resolution targets by priority and channel, measured in business hours. | `sla_policy` |
+| **Business hours** | The support team's working schedule, in an IANA time zone, with holidays. SLA clocks run only inside it. | `business_hours` |
+| **Help-centre article** | A published self-service answer, versioned, searchable, linkable from tickets. | `article` |
+| **CSAT** | Customer-satisfaction rating requested after a ticket is solved. | `csat_response` |
+| **Evidence panel** | The ticket's linked view of the order, shipments, payments, refunds and reconciliation status, each item linking to its source record. | — (UI) |
 
 ## Platform and engineering
 

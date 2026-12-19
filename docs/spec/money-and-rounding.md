@@ -1,6 +1,6 @@
 # Money, Currency, Rounding and Time Rules
 
-> Status: **Draft v0.1** (batch A) · **Normative.** These rules bind all three implementations (TypeScript, Go, Python), the database schema (Part 08) and the API (Part 09). A violation is a correctness bug, not a style issue.
+> Status: **Draft v0.2** (batch A; M9 added in batch B1) · **Normative.** These rules bind all three implementations (TypeScript, Go, Python), the database schema (Part 08) and the API (Part 09). A violation is a correctness bug, not a style issue.
 > Terms: see [glossary.md](glossary.md).
 
 ---
@@ -41,7 +41,7 @@
 
 ## M4 Rounding
 
-CommerceOS **does not recompute amounts that providers report**. Provider-reported amounts are facts; CommerceOS compares them.
+CommerceOS **does not recompute amounts that providers report**. Provider-reported amounts are facts; CommerceOS compares them. (This applies to provider data. Amounts CommerceOS itself computes, such as prices, discounts, tax and refund splits, follow M9.)
 
 Rounding is permitted only in these places, each with a fixed mode:
 
@@ -92,6 +92,35 @@ exact shares −33.33…; floors −33, −33, −33 (sum −99); the remaining 
 | M8.2 | A re-imported record with the same natural key and the **same content hash** is a no-op. With a **different** content hash it is a new **revision** (provider corrections happen); the earlier revision is kept, and the change raises a `record_revised` data-quality exception if the record was already reconciled. |
 | M8.3 | A record lacking a stable external ID (some bank exports) gets a synthetic key: hash of *(account, date, amount, normalised description, occurrence index within identical rows of the same file)*. Such records are marked `identity = synthetic` and duplicate detection across files for them is probabilistic and is surfaced, not auto-resolved. |
 
+## M9 Commerce pricing, tax and tenders
+
+These rules govern amounts CommerceOS **computes** as the system of record: quotes, order totals, refunds and stored balances. They sit alongside M4, which governs amounts **reported** by providers.
+
+| Rule | Statement |
+|---|---|
+| M9.1 | Prices, discounts, shipping and tax are integers in minor units of the **presentment currency**. Percentages and tax rates are exact decimals (`NUMERIC(9,6)`; decimal strings in transport), never floats. |
+| M9.2 | **A quote is a pure function** of *(cart lines, price-list versions, promotion versions, tax-rule versions, shipping-rate version, customer group, presentment currency, FX snapshot if any, `as_of`)*. It is stored with its inputs and a `quote_hash`. Re-pricing the stored inputs MUST reproduce the same totals and hash (claim D7). The clock is injected (M7.5). |
+| M9.3 | **An order freezes its accepted quote.** It is never re-priced after placement; later price, promotion or tax changes affect only new quotes. Order edits create a new quote and record the difference explicitly. |
+| M9.4 | **Order of operations:** (1) unit price × quantity → line subtotal; (2) line-level promotions; (3) order-level promotions **allocated to lines** by largest remainder (M4) weighted by line subtotal after step 2, ties by ascending line ID; (4) shipping; (5) tax on each line's post-discount amount, and on shipping where the tax rule says so; (6) totals. Every step is recorded in the quote explanation. |
+| M9.5 | **Promotion stacking** is decided by each promotion's stacking class (`exclusive`, `stackable`, `best_of`) and priority, evaluated in a total order (priority, then promotion ID). Discounts never make a line negative, and an order total is never below zero. |
+| M9.6 | **Tax rounding level** is set per tax region: `line` (round each line's tax, then sum) or `order` (sum exact line taxes, round once, then allocate to lines by largest remainder). The rounding mode is **half-up (away from zero)** unless the region's rule states otherwise **[TO VERIFY per jurisdiction before production use]**. |
+| M9.7 | **Tax-inclusive prices:** `net = round(gross ÷ (1 + rate))` computed as an exact rational, then `tax = gross − net`. This guarantees `net + tax = gross` exactly. Tax-exclusive: `tax = round(net × rate)`. |
+| M9.8 | **Gift cards and store credit are liabilities**, stored as an append-only balance ledger (`issue`, `reserve`, `redeem`, `release`, `refund_credit`, `expire`, `adjust`) per instrument. Balance = sum of entries, and is ≥ 0 at all times, enforced in the database. A checkout *reserves* the amount and placement *redeems* it, in the same saga as stock. These tenders never pass through a provider, so reconciliation sees them as tender records, not provider transactions. |
+| M9.9 | **Multiple tenders:** an order's total equals the sum of its tender amounts exactly. **Refunds are allocated to tenders** in reverse order of capture (the last tender paid is refunded first), unless the merchant or shopper chooses store credit. For each tender, refunded ≤ captured (INV-O-3). |
+| M9.10 | **Multi-currency presentment:** by default, prices come from a price list in the presentment currency, with no conversion. If converted pricing is enabled, the FX rate snapshot (source, timestamp, direction) is part of the quote inputs. Conversion rounds **half-even** to the presentment currency's exponent, and the shopper is charged in the presentment currency. Any difference to the settlement currency is reconciled under M5. |
+| M9.11 | **Partial capture and partial refund** amounts are computed from frozen order-line amounts, never from current prices. |
+
+**Normative test vectors** (added to the golden-vector suite in all three languages):
+
+| # | Case | Input | Expected |
+|---|---|---|---|
+| TV-9.1 | Order-level discount allocation (M9.4) | Lines 3,333 / 3,333 / 3,334 (IDs ascending); order discount −1,000 | Exact shares −333.3 / −333.3 / −333.4 → floors −333 / −333 / −333 (sum −999) → remainder −1 to the largest remainder (line 3) → **[−333, −333, −334]** |
+| TV-9.2 | Inclusive tax extraction (M9.7) | Gross 1,000; rate 15% | net = round(1000 ÷ 1.15 = 869.565…) = **870**; tax = **130**; 870 + 130 = 1,000 |
+| TV-9.3 | Exclusive tax, line rounding (M9.6) | Two lines of net 333 each; rate 7.5% | 333 × 0.075 = 24.975 → **25** per line; tax total **50** |
+| TV-9.4 | Exclusive tax, order rounding (M9.6) | Same lines | exact 24.975 + 24.975 = 49.95 → **50**; allocated **[25, 25]** |
+| TV-9.5 | Discount floor (M9.5) | Line subtotal 500; stacked discounts −300 and −400 | Line discount capped at **−500**; line total **0**; the second discount's unused amount is recorded as "not applied" in the explanation |
+| TV-9.6 | Refund allocation across tenders (M9.9) | Paid: gift card 2,000 (captured first), card 8,000 (captured second); refund 9,000 | Card **−8,000**, gift card **−1,000** |
+
 ## Conformance checklist (for code review)
 
 - [ ] No float types on money paths (lint passes).
@@ -101,3 +130,5 @@ exact shares −33.33…; floors −33, −33, −33 (sum −99); the remaining 
 - [ ] Any rounding uses one of the modes in M4, with a golden vector added.
 - [ ] Any new date field states its defining time zone.
 - [ ] New parsing paths record failures instead of dropping rows.
+- [ ] Any computed price, discount, tax or refund split follows M9 and has a golden vector.
+- [ ] Quotes store their inputs and `quote_hash`; nothing re-prices a placed order.
