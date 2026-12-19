@@ -62,7 +62,7 @@ SRC=$(uid 00000000d0d9)     # first-party order source
 LOC=$(uid 00000000d101)     # stock location
 IMP=$(uid 00000000d0f1)     # import that brought the race order in
 
-for db in inventory pricing payments ingestion checkout orders; do
+for db in inventory pricing payments ingestion checkout orders fulfilment; do
   sql "$db" "INSERT INTO replica_merchants VALUES ('$T', '$M', 'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '$(uid 00000000d0e1)', now())"
 done
 for db in payments ingestion; do
@@ -279,6 +279,26 @@ race orders "
 check "INV-O-4 cancellation racing $((WORKERS / 2)) shipments: never both cancelled and shipped" \
   "$(sql orders "SELECT o.order_status || '/' || l.fulfilled_qty FROM orders o JOIN order_lines l ON l.order_id = o.id
                  WHERE o.id = '$OR2'" | sed -E 's#^cancellation_pending/0$#ok#; s#^placed/'"$((WORKERS / 2))"'$#ok#')" ok
+
+# ---------------------------------------------------------------------------
+# fulfilment: parallel packers cannot over-ship a line (INV-F-1)
+# ---------------------------------------------------------------------------
+FO=$(uid 00000000c901); CA=$(uid 00000000c902)
+sql fulfilment "
+  INSERT INTO carrier_accounts (tenant_id, id, merchant_id, carrier, mode, credentials_ref)
+    VALUES ('$T', '$CA', '$M', 'sandbox', 'sandbox', 'vault://race/carrier');
+  INSERT INTO fulfilment_orders (tenant_id, id, merchant_id, order_id, location_id, method)
+    VALUES ('$T', '$FO', '$M', '$(uid 00000000c903)', '$LOC', 'ship');
+  INSERT INTO fulfilment_order_lines (tenant_id, fulfilment_order_id, order_line_no, variant_id, quantity)
+    VALUES ('$T', '$FO', 1, '$(uid 00000000c904)', 10);" >/dev/null
+read -r ok bad dl oos < <(race fulfilment "
+  WITH s AS (INSERT INTO shipments (tenant_id, fulfilment_order_id, carrier_account_id, service)
+             VALUES ('$T', '$FO', '$CA', 'standard') RETURNING id)
+  INSERT INTO shipment_lines (tenant_id, shipment_id, fulfilment_order_id, order_line_no, quantity)
+  SELECT '$T', id, '$FO', 1, 1 FROM s")
+check "INV-F-1 $WORKERS packers each pack 1 unit of a line of 10: exactly 10 succeed" "$ok" 10
+check "INV-F-1 units packed after the race" \
+  "$(sql fulfilment "SELECT sum(quantity) FROM shipment_lines WHERE fulfilment_order_id = '$FO'")" 10
 
 if (( fails > 0 )); then
   echo "concurrency: $fails race check(s) failed"; exit 1
