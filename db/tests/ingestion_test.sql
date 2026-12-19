@@ -49,13 +49,34 @@ SELECT pg_temp.expect_fail('INV-I-3 committed import must account for every row'
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-0000000000d1',
        'api_sync', 'provider_transactions', 'committed', 10, 9, sha256('s'), 's3://x', nextval('import_commit_seq'), now(), 'test')$q$);
 
-SELECT pg_temp.expect_fail('provider action executes at most once per resolution (INV-I-7)',
-  $q$INSERT INTO provider_actions (tenant_id, merchant_id, provider_account_id, kind, resolution_id, provider_idempotency_key,
-       target_external_id, amount_minor, currency)
-     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-0000000000d1',
-       'refund', '00000000-0000-7000-8000-0000000000aa', 'k1', 'txn_1', 100, 'BDT'),
-            ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-0000000000d1',
-       'refund', '00000000-0000-7000-8000-0000000000aa', 'k2', 'txn_1', 100, 'BDT')$q$);
+-- Order tenders (first-party orders, Part 05 §5.14.12): an order of 10000 paid 7000 by card + 3000 gift card.
+INSERT INTO replica_provider_accounts VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000d9',
+  '00000000-0000-7000-8000-0000000000a1', 'commerceos', 'order_source', NULL, NULL, 'active', 1, '00000000-0000-7000-8000-0000000000e3', now());
+INSERT INTO orders (tenant_id, id, ordered_at, merchant_id, order_source_id, external_id, revision, amount_minor, currency,
+  merchant_status, content_hash, import_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000b9', '2026-12-05 10:00+00',
+  '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-0000000000d9', 'COS-1001', 1, 10000, 'BDT',
+  'placed', sha256('o'), '00000000-0000-7000-8000-0000000000f1');
+
+SELECT pg_temp.expect_fail('provider tender must name its account and payment intent',
+  $q$INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, amount_minor, currency)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000b9', '2026-12-05 10:00+00',
+       1, 'provider', 10000, 'BDT')$q$);
+
+SELECT pg_temp.expect_fail('tenders must sum to the order amount (INV-O-1)',
+  $q$INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+       payment_intent_ref, amount_minor, currency)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000b9', '2026-12-05 10:00+00',
+       1, 'provider', '00000000-0000-7000-8000-0000000000d1', 'pi_1', 7000, 'BDT')$q$);
+
+INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+  payment_intent_ref, stored_value_ref, amount_minor, currency)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000b9', '2026-12-05 10:00+00',
+  1, 'provider', '00000000-0000-7000-8000-0000000000d1', 'pi_1', NULL, 7000, 'BDT'),
+       ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000b9', '2026-12-05 10:00+00',
+  2, 'gift_card', NULL, NULL, '00000000-0000-7000-8000-0000000000c9', 3000, 'BDT');
+SELECT pg_temp.expect_eq('balanced card + gift-card tenders accepted',
+  (SELECT count(*) FROM order_tenders), 2);
 
 -- RLS: built-in CSV profiles visible to every tenant, a tenant's own profiles only to it.
 INSERT INTO csv_profiles (tenant_id, name, provider, source_kind) VALUES

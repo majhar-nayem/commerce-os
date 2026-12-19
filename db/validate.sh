@@ -9,7 +9,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 IMAGE="${PG_IMAGE:-postgres:18}"
 NAME="commerceos-schema-validate-$$"
-SERVICES=(platform ingestion recon exceptions dispatcher ai)
+SERVICES=(platform ingestion recon exceptions dispatcher ai payments)
 
 docker run --rm -d --name "$NAME" -e POSTGRES_PASSWORD=validate -e POSTGRES_INITDB_ARGS="--locale=C.UTF-8" "$IMAGE" >/dev/null
 trap 'docker stop "$NAME" >/dev/null 2>&1 || true' EXIT
@@ -53,4 +53,16 @@ for svc in "${SERVICES[@]}"; do
       | sed -E -n -e 's/^(psql:<stdin>:[0-9]+: )?NOTICE:  //p' -e '/ERROR|FATAL/p'
   fi
 done
+# INV-PAY-3: no column anywhere may be named like card data. Hosted fields keep card data off CommerceOS.
+echo "--- conformance: no card-data columns"
+for svc in "${SERVICES[@]}"; do
+  hits=$(docker exec "$NAME" psql -U postgres -d "$svc" -tAc \
+    "select string_agg(table_name || '.' || column_name, ', ') from information_schema.columns
+      where table_schema = 'public'
+        and column_name ~* '(^|_)(pan|card_?num(ber)?|cvv2?|cvc2?|cid|track_?[12]?|magstripe|pin_?block|exp(iry)?_(month|year|date))(_|$)'")
+  if [[ -n "$hits" ]]; then
+    echo "FAIL  card-data-like columns in $svc: $hits"; exit 1
+  fi
+done
+echo "PASS no card-data-like column names in ${#SERVICES[@]} databases"
 echo "all schemas and invariant tests passed"

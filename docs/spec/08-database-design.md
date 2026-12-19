@@ -1,9 +1,9 @@
 # 08 — Database Design
 
-> Status: **Draft v0.1** (batch B) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
+> Status: **Draft v0.2** (batch B; commerce databases being added in batch B2) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
 > **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
 >
-> **Pending (batch B2):** schemas for the commerce services, and the move of `ingestion.provider_actions` to `payments` ([ADR-003](../adr/003-payments-owns-money-movement.md)). Until then this part describes the reconciliation core only.
+> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)). Pending: platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher messages, and the NoSQL designs for the commerce scope.
 
 ---
 
@@ -11,7 +11,7 @@
 
 | Store | Role | Owner(s) | Why this store |
 |---|---|---|---|
-| PostgreSQL 18 (one database per service) | System of record for every aggregate | platform, ingestion, recon, exceptions, dispatcher, ai | Transactions, constraints, row-level security, partitioning, and mature tooling. Financial invariants are enforced *in the database*, not only in code. |
+| PostgreSQL 18 (one database per service) | System of record for every aggregate | platform, ingestion, recon, exceptions, dispatcher, ai, payments (commerce services in §8.24) | Transactions, constraints, row-level security, partitioning, and mature tooling. Financial invariants are enforced *in the database*, not only in code. |
 | S3-compatible object store (MinIO locally) | Immutable, content-addressed Parquet snapshots; run results; findings files; raw uploads | ingestion, recon | Large immutable blobs; cheap; content addressing makes writes idempotent and replay exact. |
 | DynamoDB (AWS) / Redis (self-hosted) | Edge idempotency cache and provider-webhook de-duplication at ingress | platform gateway, ingestion | Absorbs retry storms and webhook floods before they reach Postgres; key-only access with TTL. Not authoritative (§8.18). |
 | Redis | Rate limiting, live run progress, leader election, short-lived caches | gateway, recon, platform | Sub-millisecond counters, pub/sub, TTL keys. Never a system of record. |
@@ -79,7 +79,9 @@ Source: [`db/ingestion/0001_init.sql`](../../db/ingestion/0001_init.sql).
 | `orders` | Imported merchant orders | `amount ≥ 0`; customer reference stored only as a keyed hash | monthly by `ordered_at` |
 | `payouts` | Provider payouts | `amount ≤ 0` (M1.4); append-only trigger | unpartitioned (low volume) |
 | `bank_statement_lines` | Bank credits and debits | `amount ≠ 0`; `identity ∈ {provider, synthetic}` (M8.3) | monthly by `booked_date` |
-| `provider_actions` | Money-moving actions (refunds) | one per resolution and per idempotency key (INV-I-7); success ⇒ provider object ID | due partial index |
+| `order_tenders` | How a first-party order was paid (from the `commerceos` connector, Part 05 §5.14.12) | provider tender ⇒ account + payment-intent reference; other tenders ⇒ stored-value reference; **tenders sum to the order amount** (deferred trigger) | by payment-intent reference (the exact-match key, claim D6) |
+
+*Refunds (`provider_actions`) moved to `payments` (§8.24.1, ADR-003); ingestion is read-only towards providers.*
 
 **Why the registry exists.** Postgres requires unique indexes on a partitioned table to include the partition key. A provider correction can change `occurred_at`, moving the revision to a different partition, so a unique constraint on the record table alone cannot guarantee "one current revision per natural key". `record_keys` is small, unpartitioned, and the row the ingest transaction locks (`INSERT … ON CONFLICT … DO UPDATE`) to decide *unchanged / new / revised*. It also routes point lookups (`current_partition_key`) so a lookup by ID prunes to one partition.
 
@@ -444,11 +446,36 @@ s3://<bucket>/tenants/<tenant_id>/
 
 `db/validate.sh` starts a throwaway `postgres:18` container, applies `bootstrap.sql`, the shared files and every service's migrations into separate databases, then runs `db/tests/*_test.sql`.
 
-**[MEASURED: PostgreSQL 18.7 in Docker (OrbStack) on the author's Mac, 2026-12-19]** — all six schemas applied (platform 13, ingestion 18, recon 23, exceptions 13, dispatcher 10, ai 11 tables including shared and replica tables), and **39 invariant checks passed**, each rejected by the intended constraint, trigger, privilege or RLS policy:
+**[MEASURED: PostgreSQL 18.7 in Docker (OrbStack) on the author's Mac, 2026-12-20]** — seven schemas applied (platform 13, ingestion 18, recon 23, exceptions 13, dispatcher 10, ai 11, payments 12 tables including shared and replica tables), **59 invariant checks passed**, each rejected by the intended constraint, trigger, privilege or RLS policy, plus one schema-wide conformance scan. *(Correction: the batch B text said 39 checks; the committed suite had 38.)*
 
-- Tenancy: settlement time zone required; last admin cannot be revoked (deferred trigger); RLS hides other tenants and blocks cross-tenant inserts; audit log is append-only for the app role.
-- Ingestion: sign by kind (M1.5); `net = gross + fee` (M1.6); FX evidence complete (M5.1); records immutable; payout sign (M1.4); every import row accounted (INV-I-3); one provider action per resolution (INV-I-7); built-in vs tenant CSV profile visibility under RLS; partition helper idempotent.
-- Recon: rule versions immutable; one active live run per scope; completed runs carry result hashes; head CAS succeeds once and rejects a stale base; INV-R-1; INV-R-4; INV-R-2 both row-level and across rows; directives idempotent per resolution.
-- Exceptions: INV-E-1 (and reopening after closure allowed); closure consistency; four eyes; notes required; refunds always approved; decision fields immutable; approval cannot be skipped.
+- Tenancy (8): settlement time zone required; last admin cannot be revoked (deferred trigger); RLS hides other tenants and blocks cross-tenant inserts; audit log is append-only for the app role.
+- Ingestion (12): sign by kind (M1.5); `net = gross + fee` (M1.6); FX evidence complete (M5.1); records immutable; payout sign (M1.4); every import row accounted (INV-I-3); provider tenders name account and intent; tenders sum to the order amount; a balanced card + gift-card order is accepted; built-in vs tenant CSV profile visibility under RLS; partition helper idempotent.
+- Recon (11): rule versions immutable; one active live run per scope; completed runs carry result hashes; head CAS succeeds once and rejects a stale base; INV-R-1; INV-R-4; INV-R-2 both row-level and across rows; directives idempotent per resolution.
+- Exceptions (9): INV-E-1 (and reopening after closure allowed); closure consistency; four eyes; notes required; refunds always approved; decision fields immutable; approval cannot be skipped.
+- Payments (19): idempotency key unique; authorised ≤ amount; captured ≤ authorised for manual capture; full capture for `captured`; illegal transitions rejected (transition table), legal ones bump the version; amounts immutable; provider write calls carry a key; one refund per business decision; refunds in flight ≤ captured, and a failed refund frees its amount; succeeded refund needs the provider ID; unverified webhooks never processed; webhooks recorded once; call log append-only; tenant isolation.
+- Conformance (all databases): no column named like card data (PAN, card number, CVV/CVC, track data, PIN block, expiry) — INV-PAY-3.
 
 Not yet covered (tracked for Part 15): concurrency tests (parallel claimers, competing CAS commits, deadlock-order tests under load), migration compatibility tests, and query-plan assertions for Q1–Q7 at realistic data volumes.
+
+## 8.24 Commerce service databases
+
+Each commerce service follows §8.2 (DB-1 to DB-8) and the shared tables in §8.3. Sections are added one service at a time during batch B2.
+
+### 8.24.1 `payments` database
+
+Source: [`db/payments/0001_init.sql`](../../db/payments/0001_init.sql). Tests: [`db/tests/payments_test.sql`](../../db/tests/payments_test.sql).
+
+| Table | Purpose | Notable constraints / invariants | Indexes |
+|---|---|---|---|
+| `payment_status_transitions` | The allowed status graph, as data | read by the transition trigger; the docs and the trigger share one source | PK |
+| `payment_intents` | One attempt to collect money for a checkout or order | INV-PAY-1 as CHECKs (`authorised ≤ amount`, `captured ≤ authorised` for manual capture, `refunded ≤ captured`); `captured` ⇒ full amount; non-initial states ⇒ provider ID; identity and amount columns immutable; `order_id` set once; every update bumps `version` | unique provider ID per account; by checkout; by order; open intents |
+| `payment_attempts` | Log of every provider API call | write calls must carry an idempotency key (INV-PAY-2); **append-only** (app role has no `UPDATE`) | by intent and time |
+| `refunds` | Refund requests and outcomes (moved from `ingestion.provider_actions`) | one per *(requester, source)* business decision; idempotency key unique; succeeded ⇒ provider refund ID; **Σ non-failed refunds ≤ captured** (deferred trigger, row-locks the intent `FOR SHARE`) | due partial index; by intent |
+| `provider_webhook_inbox` | Provider webhooks, verified and de-duplicated | PK `(tenant, account, provider event ID)`; `processed` ⇒ signature verified (PAY-1); raw payload kept in the object store, only its SHA-256 here | pending partial index |
+
+Design notes:
+
+- **Why a transition table, not an enum check.** Status values alone cannot stop `captured → authorised`. A trigger checks each change against `payment_status_transitions`, so an illegal transition fails even when written by a buggy worker or a manual fix (DB-5). Automatic capture is modelled as `created`/`requires_action` → `captured` directly, because providers report it that way.
+- **Why refunds are checked at commit.** Orders and exceptions can request refunds concurrently against the same intent. The deferred trigger takes a `FOR SHARE` lock on the intent row and sums every refund that has not definitively failed, so two concurrent requests that together exceed the captured amount cannot both commit. A `failed` refund releases its amount; `outcome_unknown` does **not** (the money may have moved, saga S3).
+- **No card data, by construction.** No column can hold PAN or sensitive authentication data, and `validate.sh` scans every database's column names to keep it that way (INV-PAY-3). Card entry happens in the provider's hosted fields.
+

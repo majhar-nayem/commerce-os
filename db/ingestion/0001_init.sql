@@ -1,4 +1,4 @@
--- ingestion service: connectors, imports, canonical records, provider actions.
+-- ingestion service: connectors, imports, canonical records, order tenders. Read-only towards providers (ADR-003).
 -- Spec: docs/spec/08-database-design.md §8.5. Money rules: docs/spec/money-and-rounding.md.
 -- Canonical record tables are APPEND-ONLY: a provider correction is a new revision row.
 -- `record_keys` is the unpartitioned registry that enforces natural-key identity across partitions.
@@ -292,34 +292,50 @@ CREATE TRIGGER payouts_immutable BEFORE UPDATE ON payouts
   FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('amount_minor', 'currency', 'status', 'external_id', 'revision', 'content_hash');
 
 -- ---------------------------------------------------------------------------
--- Provider actions (money-moving; executed only on approved commands from exceptions)
+-- Order tenders: how a first-party order was paid (Part 05 §5.14.12).
+-- Written by the built-in `commerceos` connector from orders.v1 / payments.v1. Imported (non-first-party)
+-- orders have no tenders. Provider actions are no longer here: refunds moved to `payments` (ADR-003).
 -- ---------------------------------------------------------------------------
-CREATE TABLE provider_actions (
-  tenant_id                 uuid        NOT NULL,
-  id                        uuid        NOT NULL DEFAULT uuidv7(),
-  merchant_id               uuid        NOT NULL,
-  provider_account_id       uuid        NOT NULL,
-  kind                      text        NOT NULL CHECK (kind IN ('refund')),
-  resolution_id             uuid        NOT NULL,
-  provider_idempotency_key  text        NOT NULL,
-  target_external_id        text        NOT NULL,     -- e.g. the capture to refund
-  amount_minor              bigint      NOT NULL CHECK (amount_minor > 0),
-  currency                  char(3)     NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
-  status                    text        NOT NULL DEFAULT 'requested'
-                                        CHECK (status IN ('requested', 'executing', 'succeeded', 'failed', 'unknown')),
-  attempts                  int         NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-  next_attempt_at           timestamptz,
-  provider_object_id        text,
-  last_error_code           text,
-  requested_at              timestamptz NOT NULL DEFAULT now(),
-  finished_at               timestamptz,
-  version                   bigint      NOT NULL DEFAULT 1,
-  PRIMARY KEY (tenant_id, id),
-  UNIQUE (tenant_id, resolution_id),              -- INV-I-7: one action per approved resolution
-  UNIQUE (tenant_id, provider_idempotency_key),
-  CONSTRAINT action_success_has_object CHECK (status <> 'succeeded' OR provider_object_id IS NOT NULL)
+CREATE TABLE order_tenders (
+  tenant_id            uuid        NOT NULL,
+  order_id             uuid        NOT NULL,
+  ordered_at           timestamptz NOT NULL,
+  tender_index         smallint    NOT NULL CHECK (tender_index >= 1),
+  tender_kind          text        NOT NULL CHECK (tender_kind IN ('provider', 'gift_card', 'store_credit')),
+  provider_account_id  uuid,
+  payment_intent_ref   text,        -- cos_payment_intent_id: the exact key the built-in match rule uses (claim D6)
+  stored_value_ref     uuid,        -- the stored-value instrument for gift_card / store_credit
+  amount_minor         bigint      NOT NULL CHECK (amount_minor > 0),
+  currency             char(3)     NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  PRIMARY KEY (tenant_id, order_id, ordered_at, tender_index),
+  FOREIGN KEY (tenant_id, order_id, ordered_at) REFERENCES orders (tenant_id, id, ordered_at),
+  CONSTRAINT provider_tender_refs CHECK (
+    (tender_kind = 'provider' AND provider_account_id IS NOT NULL AND payment_intent_ref IS NOT NULL AND stored_value_ref IS NULL)
+    OR (tender_kind <> 'provider' AND provider_account_id IS NULL AND payment_intent_ref IS NULL AND stored_value_ref IS NOT NULL))
 );
-CREATE INDEX provider_actions_due ON provider_actions (next_attempt_at) WHERE status IN ('requested', 'executing', 'unknown');
+CREATE INDEX order_tenders_by_intent ON order_tenders (tenant_id, payment_intent_ref) WHERE payment_intent_ref IS NOT NULL;
+
+-- Tenders of an order sum to the order amount, in the order currency (INV-O-1 as seen by reconciliation).
+CREATE FUNCTION order_tenders_balance() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  order_amount bigint;
+  order_ccy    char(3);
+  tender_sum   bigint;
+  mixed        boolean;
+BEGIN
+  SELECT amount_minor, currency INTO order_amount, order_ccy
+    FROM orders WHERE tenant_id = NEW.tenant_id AND id = NEW.order_id AND ordered_at = NEW.ordered_at;
+  SELECT sum(amount_minor), bool_or(currency <> order_ccy) INTO tender_sum, mixed
+    FROM order_tenders WHERE tenant_id = NEW.tenant_id AND order_id = NEW.order_id AND ordered_at = NEW.ordered_at;
+  IF mixed OR tender_sum <> order_amount THEN
+    RAISE EXCEPTION 'tenders of order % sum to % %, order amount is % %', NEW.order_id, tender_sum, NEW.currency,
+      order_amount, order_ccy USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER order_tenders_balance AFTER INSERT ON order_tenders
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_tenders_balance();
 
 -- ---------------------------------------------------------------------------
 -- RLS and privileges
@@ -332,9 +348,9 @@ CALL enable_tenant_rls('provider_transactions');
 CALL enable_tenant_rls('orders');
 CALL enable_tenant_rls('payouts');
 CALL enable_tenant_rls('bank_statement_lines');
-CALL enable_tenant_rls('provider_actions');
+CALL enable_tenant_rls('order_tenders');
 
 GRANT SELECT, INSERT ON csv_profiles, csv_profile_versions TO app_rw;
-GRANT SELECT, INSERT, UPDATE ON connectors, imports, record_keys, provider_actions TO app_rw;
-GRANT SELECT, INSERT ON import_errors, provider_transactions, orders, payouts, bank_statement_lines TO app_rw;
+GRANT SELECT, INSERT, UPDATE ON connectors, imports, record_keys TO app_rw;
+GRANT SELECT, INSERT ON import_errors, provider_transactions, orders, order_tenders, payouts, bank_statement_lines TO app_rw;
 GRANT USAGE ON SEQUENCE import_commit_seq TO app_rw;

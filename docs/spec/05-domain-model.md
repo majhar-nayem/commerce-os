@@ -767,6 +767,9 @@ stateDiagram-v2
   created --> authorised: no action needed
   requires_action --> failed: declined / abandoned / expired
   created --> failed: declined
+  created --> captured: automatic capture
+  requires_action --> captured: automatic capture after action
+  authorised --> failed: authorisation expired
   authorised --> captured: capture full
   authorised --> partially_captured: capture part (on shipment)
   partially_captured --> captured: remaining captured
