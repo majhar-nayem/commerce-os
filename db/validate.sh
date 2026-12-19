@@ -2,7 +2,8 @@
 # Validates every service schema against a throwaway PostgreSQL container, then runs the
 # invariant tests in db/tests. The container is started with --rm and stopped on exit.
 #
-#   ./db/validate.sh                # uses postgres:18
+#   ./db/validate.sh                  # uses postgres:18
+#   ./db/validate.sh --concurrency    # also races parallel sessions against the invariants (db/concurrency.sh)
 #   PG_IMAGE=postgres:18.1 ./db/validate.sh
 set -euo pipefail
 
@@ -65,4 +66,8 @@ for svc in "${SERVICES[@]}"; do
   fi
 done
 echo "PASS no card-data-like column names in ${#SERVICES[@]} databases"
+if [[ "${1:-}" == "--concurrency" ]]; then
+  echo "--- concurrency"
+  "$HERE/concurrency.sh" "$NAME"
+fi
 echo "all schemas and invariant tests passed"

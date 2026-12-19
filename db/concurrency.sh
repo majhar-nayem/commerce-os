@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Concurrency tests: many real PostgreSQL sessions race for the same rows, and the outcome must match the
+# invariant exactly. Run by `db/validate.sh --concurrency` after the schemas and invariant tests, against
+# the same throwaway container (it reuses fixtures those tests created).
+#
+# Every race starts the same way: a holder session takes an exclusive advisory lock, all workers queue on a
+# shared lock of the same key, and the holder releases it. The workers then run at the same instant, which
+# is what makes a missing lock visible. Workers run inside the container, so no per-process docker overhead
+# spreads them out.
+set -euo pipefail
+
+NAME="$1"
+WORKERS="${CONCURRENCY_WORKERS:-40}"
+fails=0
+
+sql() {  # db sql
+  docker exec "$NAME" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -qtAX -c "$2"
+}
+
+# race db template — the SQL each worker runs; {i} becomes the worker number (1..WORKERS).
+# Prints "<successes> <failures> <deadlocks> <out-of-stock errors>".
+race() {
+  docker exec -i -e DB="$1" -e N="$WORKERS" -e TMPL="$2" "$NAME" bash -s <<'EOS'
+set -u
+dir=$(mktemp -d)
+psql -U postgres -d "$DB" -qtAX -c "select pg_advisory_lock(424242)" -c "select pg_sleep(1.5)" >/dev/null &
+sleep 0.5
+for i in $(seq 1 "$N"); do
+  q="${TMPL//\{i\}/$i}"
+  ( psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -qtAX \
+      -c "select pg_advisory_lock_shared(424242)" -c "select pg_advisory_unlock_shared(424242)" -c "$q" \
+      >/dev/null 2>"$dir/$i.err"; echo $? > "$dir/$i.rc" ) &
+done
+wait
+ok=0; bad=0; dl=0; oos=0
+for i in $(seq 1 "$N"); do
+  if [ "$(cat "$dir/$i.rc")" = 0 ]; then ok=$((ok+1)); else bad=$((bad+1)); fi
+  if grep -q 'deadlock detected' "$dir/$i.err"; then dl=$((dl+1)); fi
+  if grep -q 'out of stock' "$dir/$i.err"; then oos=$((oos+1)); fi
+done
+rm -rf "$dir"
+echo "$ok $bad $dl $oos"
+EOS
+}
+
+check() {  # label actual expected
+  if [[ "$2" == "$3" ]]; then
+    echo "PASS race   $1  [$2]"
+  else
+    echo "FAIL race   $1  [got $2, expected $3]"; fails=$((fails+1))
+  fi
+}
+
+T=00000000-0000-7000-8000-00000000000a
+M=00000000-0000-7000-8000-0000000000a1
+uid() { echo "00000000-0000-7000-8000-$1"; }   # 12 hex digits
+
+# ---------------------------------------------------------------------------
+# inventory: no oversell (INV-STK-1) — 10 units, WORKERS shoppers each reserving 1
+# ---------------------------------------------------------------------------
+sql inventory "
+  INSERT INTO stock_items (tenant_id, id, merchant_id, variant_id, location_id) VALUES
+    ('$T', '$(uid 00000000c301)', '$M', '$(uid 00000000c3f1)', '$(uid 000000000101)'),
+    ('$T', '$(uid 00000000c302)', '$M', '$(uid 00000000c3f2)', '$(uid 000000000101)'),
+    ('$T', '$(uid 00000000c303)', '$M', '$(uid 00000000c3f3)', '$(uid 000000000101)');
+  INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, actor) VALUES
+    ('$T', '$(uid 00000000c301)', 'receive', 10, 'race'),
+    ('$T', '$(uid 00000000c302)', 'receive', 1000, 'race'),
+    ('$T', '$(uid 00000000c303)', 'receive', 1000, 'race');"
+read -r ok bad dl oos < <(race inventory "
+  SELECT inventory_reserve('$T', '$M', 'checkout:00000000-0000-7000-8000-' || lpad('{i}', 12, '0'),
+    '[{\"stock_item_id\": \"$(uid 00000000c301)\", \"quantity\": 1}]', now() + interval '15 minutes', 'race')")
+check "INV-STK-1 $WORKERS shoppers race for 10 units: exactly 10 reservations succeed" "$ok" 10
+check "INV-STK-1 every other shopper got OUT_OF_STOCK, not another error" "$oos" "$((WORKERS - 10))"
+check "INV-STK-1 reserved/on_hand after the race" \
+  "$(sql inventory "SELECT reserved || '/' || on_hand FROM stock_items WHERE id = '$(uid 00000000c301)'")" "10/10"
+
+# ---------------------------------------------------------------------------
+# inventory: fixed lock order (STK-1) — two-line reservations given in opposite orders never deadlock
+# ---------------------------------------------------------------------------
+A="{\"stock_item_id\": \"$(uid 00000000c302)\", \"quantity\": 1}"
+B="{\"stock_item_id\": \"$(uid 00000000c303)\", \"quantity\": 1}"
+read -r ok bad dl oos < <(race inventory "
+  SELECT inventory_reserve('$T', '$M', 'order:00000000-0000-7000-8000-' || lpad('{i}', 12, '0'),
+    (CASE {i} % 2 WHEN 0 THEN '[$A, $B]' ELSE '[$B, $A]' END)::jsonb, NULL, 'race')")
+check "STK-1 $WORKERS two-line reservations in opposite orders: all succeed" "$ok" "$WORKERS"
+check "STK-1 deadlocks" "$dl" 0
+
+# ---------------------------------------------------------------------------
+# pricing: single-use code held once (INV-P-4); total usage limit (INV-P-5); stored value (INV-P-7)
+# ---------------------------------------------------------------------------
+sql pricing "
+  INSERT INTO promotions (tenant_id, id, merchant_id, name, stacking_class, total_usage_limit)
+    VALUES ('$T', '$(uid 00000000c401)', '$M', 'Race single-use', 'exclusive', NULL),
+           ('$T', '$(uid 00000000c402)', '$M', 'Race limit 5', 'exclusive', 5);
+  INSERT INTO promotion_codes (tenant_id, id, promotion_id, merchant_id, code, single_use)
+    VALUES ('$T', '$(uid 00000000c411)', '$(uid 00000000c401)', '$M', 'RACE-ONCE', true),
+           ('$T', '$(uid 00000000c412)', '$(uid 00000000c402)', '$M', 'RACE-FIVE', false);
+  INSERT INTO stored_value_accounts (tenant_id, id, merchant_id, kind, currency, code_sha256)
+    VALUES ('$T', '$(uid 00000000c421)', '$M', 'gift_card', 'BDT', sha256('RACE-GC'));
+  INSERT INTO stored_value_entries (tenant_id, account_id, kind, amount_minor, source_kind, source_id, actor)
+    VALUES ('$T', '$(uid 00000000c421)', 'issue', 5000, 'purchase', 'race', 'race');"
+
+read -r ok bad dl oos < <(race pricing "
+  INSERT INTO promotion_redemptions (tenant_id, promotion_id, code_id, single_use, checkout_id)
+  VALUES ('$T', '$(uid 00000000c401)', '$(uid 00000000c411)', true,
+          ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid)")
+check "INV-P-4 $WORKERS checkouts race for one single-use code: exactly 1 holds it" "$ok" 1
+
+read -r ok bad dl oos < <(race pricing "
+  INSERT INTO promotion_redemptions (tenant_id, promotion_id, code_id, checkout_id)
+  VALUES ('$T', '$(uid 00000000c402)', '$(uid 00000000c412)',
+          ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid)")
+check "INV-P-5 $WORKERS checkouts race for a 5-use promotion: exactly 5 succeed" "$ok" 5
+check "INV-P-5 used_count/live redemptions after the race" \
+  "$(sql pricing "SELECT used_count || '/' || (SELECT count(*) FROM promotion_redemptions r WHERE r.promotion_id = p.id AND r.status <> 'released') FROM promotions p WHERE id = '$(uid 00000000c402)'")" "5/5"
+
+read -r ok bad dl oos < <(race pricing "
+  INSERT INTO stored_value_entries (tenant_id, account_id, kind, amount_minor, source_kind, source_id, actor)
+  VALUES ('$T', '$(uid 00000000c421)', 'reserve', 1000, 'checkout', 'race-{i}', 'race')")
+check "INV-P-7 $WORKERS checkouts reserve 1,000 from a 5,000 gift card: exactly 5 succeed" "$ok" 5
+check "INV-P-7 reserved/balance after the race" \
+  "$(sql pricing "SELECT reserved_minor || '/' || balance_minor FROM stored_value_accounts WHERE id = '$(uid 00000000c421)'")" "5000/5000"
+
+# ---------------------------------------------------------------------------
+# payments: refunds in flight never exceed captured (INV-PAY-1) — 6,000 captured, refunds of 1,000 each
+# ---------------------------------------------------------------------------
+sql payments "
+  INSERT INTO payment_intents (tenant_id, id, merchant_id, provider_account_id, idempotency_key, amount_minor, currency, capture_method)
+    VALUES ('$T', '$(uid 00000000c501)', '$M', '$(uid 0000000000d1)', 'race:auth', 10000, 'BDT', 'manual');
+  UPDATE payment_intents SET status = 'authorised', authorised_minor = 10000, provider_intent_id = 'pi_race'
+    WHERE id = '$(uid 00000000c501)';
+  UPDATE payment_intents SET status = 'partially_captured', captured_minor = 6000
+    WHERE id = '$(uid 00000000c501)';"
+read -r ok bad dl oos < <(race payments "
+  INSERT INTO refunds (tenant_id, merchant_id, payment_intent_id, requester, source_id, provider_idempotency_key,
+                       amount_minor, currency, reason_code)
+  VALUES ('$T', '$M', '$(uid 00000000c501)', 'orders',
+          ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid, 'race-refund-{i}', 1000, 'BDT', 'return')")
+check "INV-PAY-1 $WORKERS refunds of 1,000 race against 6,000 captured: exactly 6 succeed" "$ok" 6
+check "INV-PAY-1 refunds in flight after the race (never above 6,000)" \
+  "$(sql payments "SELECT sum(amount_minor) FROM refunds WHERE payment_intent_id = '$(uid 00000000c501)'")" 6000
+
+# ---------------------------------------------------------------------------
+# platform: the last admin cannot be revoked (INV-T-5) — WORKERS admins, each session revokes a different one
+# ---------------------------------------------------------------------------
+C=00000000-0000-7000-8000-00000000000c
+sql platform "
+  INSERT INTO tenants (id, slug, name) VALUES ('$C', 'tenant-race', 'Race tenant');
+  INSERT INTO users (tenant_id, id, oidc_issuer, oidc_subject, email, display_name)
+    SELECT '$C', ('00000000-0000-7000-8000-' || lpad(i::text, 12, '0'))::uuid, 'https://idp', 'race-' || i,
+           'admin' || i || '@example.com', 'Admin ' || i
+      FROM generate_series(1, $WORKERS) AS i;
+  INSERT INTO role_bindings (tenant_id, principal_type, principal_id, role, granted_by)
+    SELECT '$C', 'user', id, 'admin', id FROM users WHERE tenant_id = '$C';"
+read -r ok bad dl oos < <(race platform "
+  UPDATE role_bindings SET revoked_at = now(), revoked_by = principal_id
+   WHERE tenant_id = '$C' AND principal_id = ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid")
+check "INV-T-5 $WORKERS sessions each revoke a different admin: all but one succeed" "$ok" "$((WORKERS - 1))"
+check "INV-T-5 active admins after the race" \
+  "$(sql platform "SELECT count(*) FROM role_bindings WHERE tenant_id = '$C' AND role = 'admin' AND revoked_at IS NULL")" 1
+
+# ---------------------------------------------------------------------------
+# ingestion: tenders sum to the order amount (INV-O-1) — sessions each add a full-amount tender to an
+# order that has none yet
+# ---------------------------------------------------------------------------
+sql ingestion "
+  INSERT INTO orders (tenant_id, id, ordered_at, merchant_id, order_source_id, external_id, revision, amount_minor,
+                      currency, merchant_status, content_hash, import_id)
+  VALUES ('$T', '$(uid 00000000c601)', '2026-12-05 11:00+00', '$M', '$(uid 0000000000d9)', 'COS-RACE', 1, 10000,
+          'BDT', 'placed', sha256('race-order'), '$(uid 0000000000f1)');"
+read -r ok bad dl oos < <(race ingestion "
+  INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+                             payment_intent_ref, amount_minor, currency)
+  VALUES ('$T', '$(uid 00000000c601)', '2026-12-05 11:00+00', {i}, 'provider', '$(uid 0000000000d1)',
+          'pi_race_{i}', 10000, 'BDT')")
+check "INV-O-1 $WORKERS sessions each add a full tender to an unpaid order: exactly 1 succeeds" "$ok" 1
+check "INV-O-1 tender total after the race" \
+  "$(sql ingestion "SELECT sum(amount_minor) FROM order_tenders WHERE order_id = '$(uid 00000000c601)'")" 10000
+
+if (( fails > 0 )); then
+  echo "concurrency: $fails race check(s) failed"; exit 1
+fi
+echo "concurrency: all race checks passed ($WORKERS workers per race)"

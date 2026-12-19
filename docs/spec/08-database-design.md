@@ -470,7 +470,22 @@ s3://<bucket>/tenants/<tenant_id>/
 - Inventory (26): receiving moves `on_hand` through the ledger; a multi-line reservation reserves every line; re-reserving the same owner is a no-op (INV-STK-3); no oversell, with SQLSTATE `CO001` (INV-STK-1); all-or-nothing across lines, leaving no trace on failure; checkout holds must expire; held stock cannot ship; expiry returns exactly the reserved quantities, once (INV-STK-4); the sweeper cannot release a confirmed reservation; a shipment applies once and cannot exceed the reservation; shipping everything fulfils it; no negative stock; adjustments need a reason; Σ ledger deltas = `on_hand` and `reserved` for every item (INV-STK-2); backorder limits extend what can be reserved and cannot drop below it; the app role cannot set quantities, write reservation movements, edit reservations or delete movements, but can receive and reserve through the ledger and functions; tenant isolation.
 - Conformance (all databases): no column named like card data (PAN, card number, CVV/CVC, track data, PIN block, expiry) — INV-PAY-3.
 
-Not yet covered (tracked for Part 15): concurrency tests (parallel claimers, competing CAS commits, deadlock-order tests under load), migration compatibility tests, and query-plan assertions for Q1–Q7 at realistic data volumes.
+**Concurrency** (`db/validate.sh --concurrency`, [`db/concurrency.sh`](../../db/concurrency.sh)). **[MEASURED: same container, 2026-12-20, 40 workers per race]** — each race releases 40 real `psql` sessions at the same instant (an advisory-lock barrier) against one row, and the outcome must match the invariant exactly. All 16 race checks passed:
+
+| Race | Invariant | Result |
+|---|---|---|
+| 40 shoppers, 10 units, 1 each | INV-STK-1 | exactly 10 reservations; the other 30 got `CO001`; `reserved = on_hand = 10` |
+| 40 two-line reservations given in opposite line orders | STK-1 lock order | all 40 succeeded; **0 deadlocks** |
+| 40 checkouts, one single-use code | INV-P-4 | exactly 1 holds it |
+| 40 checkouts, promotion limited to 5 | INV-P-5 | exactly 5; `used_count = 5` |
+| 40 reservations of 1,000 on a 5,000 gift card | INV-P-7 | exactly 5; `reserved = balance = 5,000` |
+| 40 refunds of 1,000 on 6,000 captured | INV-PAY-1 | exactly 6; 6,000 in flight |
+| 40 sessions each revoke a different admin | INV-T-5 | 39 succeed; 1 admin remains |
+| 40 full-amount tenders on an unpaid 10,000 order | INV-O-1 | exactly 1; 10,000 tendered |
+
+Negative control: with the serialising locks of §8.15 removed from a scratch copy, the last three races failed (35,000 refunded, 0 admins left, 350,000 tendered), so these tests detect the bug class they target. The numbers are correctness outcomes, not throughput; no latency or TPS figure is claimed here (Part 17).
+
+Not yet covered (tracked for Part 15): recon races (parallel run claimers, competing CAS commits) and exception-sync races, migration compatibility tests, and query-plan assertions for Q1–Q7 at realistic data volumes.
 
 ## 8.24 Commerce service databases
 
