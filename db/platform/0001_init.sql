@@ -168,6 +168,9 @@ CREATE FUNCTION auth_lookup_api_key(p_prefix text)
 RETURNS TABLE (tenant_id uuid, api_key_id uuid, secret_hash bytea, expires_at timestamptz, revoked_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS
 $$ SELECT tenant_id, id, secret_hash, expires_at, revoked_at FROM api_keys WHERE prefix = p_prefix $$;
+-- The function runs as svc_owner, which is subject to the forced tenant policy. This policy is the one
+-- exception: the owner (and so only this function, since no login role is svc_owner) may read every key.
+CREATE POLICY api_keys_auth_lookup ON api_keys FOR SELECT TO svc_owner USING (true);
 REVOKE ALL ON FUNCTION auth_lookup_api_key(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION auth_lookup_api_key(text) TO app_rw;
 

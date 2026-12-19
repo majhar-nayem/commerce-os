@@ -13,14 +13,16 @@ NAME="$1"
 WORKERS="${CONCURRENCY_WORKERS:-40}"
 fails=0
 
-sql() {  # db sql
-  docker exec "$NAME" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -qtAX -c "$2"
+# Every session carries a tenant context (PGOPTIONS), as real callers do: SECURITY DEFINER paths run as
+# svc_owner, which is subject to RLS, so without it they would see no rows.
+sql() {  # db sql [tenant]
+  docker exec -e PGOPTIONS="-c app.tenant_id=${3:-$T}" "$NAME" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -qtAX -c "$2"
 }
 
-# race db template — the SQL each worker runs; {i} becomes the worker number (1..WORKERS).
+# race db template [tenant] — the SQL each worker runs; {i} becomes the worker number (1..WORKERS).
 # Prints "<successes> <failures> <deadlocks> <out-of-stock errors>".
-race() {
-  docker exec -i -e DB="$1" -e N="$WORKERS" -e TMPL="$2" "$NAME" bash -s <<'EOS'
+race() {  # db template [tenant]
+  docker exec -i -e DB="$1" -e N="$WORKERS" -e TMPL="$2" -e PGOPTIONS="-c app.tenant_id=${3:-$T}" "$NAME" bash -s <<'EOS'
 set -u
 dir=$(mktemp -d)
 psql -U postgres -d "$DB" -qtAX -c "select pg_advisory_lock(424242)" -c "select pg_sleep(1.5)" >/dev/null &
@@ -152,13 +154,13 @@ sql platform "
            'admin' || i || '@example.com', 'Admin ' || i
       FROM generate_series(1, $WORKERS) AS i;
   INSERT INTO role_bindings (tenant_id, principal_type, principal_id, role, granted_by)
-    SELECT '$C', 'user', id, 'admin', id FROM users WHERE tenant_id = '$C';"
+    SELECT '$C', 'user', id, 'admin', id FROM users WHERE tenant_id = '$C';" "$C"
 read -r ok bad dl oos < <(race platform "
   UPDATE role_bindings SET revoked_at = now(), revoked_by = principal_id
-   WHERE tenant_id = '$C' AND principal_id = ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid")
+   WHERE tenant_id = '$C' AND principal_id = ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid" "$C")
 check "INV-T-5 $WORKERS sessions each revoke a different admin: all but one succeed" "$ok" "$((WORKERS - 1))"
 check "INV-T-5 active admins after the race" \
-  "$(sql platform "SELECT count(*) FROM role_bindings WHERE tenant_id = '$C' AND role = 'admin' AND revoked_at IS NULL")" 1
+  "$(sql platform "SELECT count(*) FROM role_bindings WHERE tenant_id = '$C' AND role = 'admin' AND revoked_at IS NULL" "$C")" 1
 
 # ---------------------------------------------------------------------------
 # ingestion: tenders sum to the order amount (INV-O-1) — sessions each add a full-amount tender to an

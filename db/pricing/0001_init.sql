@@ -195,7 +195,7 @@ CREATE TABLE promotions (
 
 -- used_count moves only through redemptions (trigger below, which runs as the owner).
 CREATE TRIGGER promotions_usage_guard BEFORE UPDATE ON promotions
-  FOR EACH ROW WHEN (current_user = 'app_rw')
+  FOR EACH ROW WHEN (pg_has_role(current_user, 'app_rw', 'MEMBER'))
   EXECUTE FUNCTION forbid_column_updates('used_count', 'merchant_id');
 
 CREATE TABLE promotion_versions (
@@ -294,6 +294,10 @@ BEGIN
   UPDATE promotions SET used_count = used_count + delta
    WHERE tenant_id = NEW.tenant_id AND id = NEW.promotion_id
   RETURNING per_customer_limit INTO per_cust;
+  IF NOT FOUND THEN     -- under RLS a missing or wrong tenant context hides the row; never skip the limit
+    RAISE EXCEPTION 'promotion % not visible in the current tenant context', NEW.promotion_id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF delta > 0 AND per_cust IS NOT NULL AND NEW.customer_id IS NOT NULL
      AND (SELECT count(*) FROM promotion_redemptions r
            WHERE r.tenant_id = NEW.tenant_id AND r.promotion_id = NEW.promotion_id
@@ -417,7 +421,7 @@ CREATE UNIQUE INDEX gift_card_code_unique ON stored_value_accounts (tenant_id, m
   WHERE code_sha256 IS NOT NULL;
 -- Balances move only through entries; the app role may change status alone.
 CREATE TRIGGER stored_value_accounts_balance_guard BEFORE UPDATE ON stored_value_accounts
-  FOR EACH ROW WHEN (current_user = 'app_rw')
+  FOR EACH ROW WHEN (pg_has_role(current_user, 'app_rw', 'MEMBER'))
   EXECUTE FUNCTION forbid_column_updates('balance_minor', 'reserved_minor', 'kind', 'currency', 'merchant_id');
 
 CREATE TABLE stored_value_entries (

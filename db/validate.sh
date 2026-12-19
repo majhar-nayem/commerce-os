@@ -28,18 +28,24 @@ done
 psql_file() {  # db file
   docker exec -i "$NAME" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -q -X < "$2"
 }
+# Migrations run as svc_owner, as in production (bootstrap.sql): it owns every object, is subject to
+# forced RLS, and so SECURITY DEFINER functions run without superuser rights. Applying them as the
+# superuser would let those functions bypass RLS and hide tenant-isolation bugs.
+migrate_file() {  # db file
+  { echo "SET ROLE svc_owner;"; cat "$2"; } | docker exec -i "$NAME" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -q -X
+}
 
 echo "server: $(docker exec "$NAME" psql -U postgres -tAc 'show server_version')"
 psql_file postgres "$HERE/bootstrap.sql"
 
 for svc in "${SERVICES[@]}"; do
-  docker exec "$NAME" psql -U postgres -q -c "CREATE DATABASE $svc"
-  psql_file "$svc" "$HERE/shared/0000_shared.sql"
+  docker exec "$NAME" psql -U postgres -q -c "CREATE DATABASE $svc OWNER svc_owner"
+  migrate_file "$svc" "$HERE/shared/0000_shared.sql"
   if [[ "$svc" != "platform" ]]; then
-    psql_file "$svc" "$HERE/shared/0001_tenancy_replica.sql"
+    migrate_file "$svc" "$HERE/shared/0001_tenancy_replica.sql"
   fi
   for f in "$HERE/$svc"/*.sql; do
-    psql_file "$svc" "$f"
+    migrate_file "$svc" "$f"
   done
   tables=$(docker exec "$NAME" psql -U postgres -d "$svc" -tAc \
     "select count(*) from pg_class where relkind in ('r','p') and relnamespace = 'public'::regnamespace")

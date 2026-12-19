@@ -110,3 +110,19 @@ SELECT pg_temp.expect_eq('tenant B sees no customers or consent',
   (SELECT count(*) FROM customers) + (SELECT count(*) FROM current_consent), 0);
 RESET app.tenant_id;
 RESET ROLE;
+
+-- API key authentication: the one deliberate cross-tenant read (auth_lookup_api_key, runs as svc_owner).
+INSERT INTO api_keys (tenant_id, name, prefix, secret_hash, created_by)
+VALUES ('00000000-0000-7000-8000-00000000000b', 'ci', 'cos_live_AbCd1234', sha256('fixture-secret'),
+        '00000000-0000-7000-8000-0000000000c1');
+SET ROLE app_rw;
+RESET app.tenant_id;
+SELECT pg_temp.expect_eq('auth lookup finds a key before any tenant is known',
+  (SELECT count(*) FROM auth_lookup_api_key('cos_live_AbCd1234')), 1);
+SELECT pg_temp.expect_eq('auth lookup returns only the requested prefix',
+  (SELECT count(*) FROM auth_lookup_api_key('cos_live_Zzzz9999')), 0);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+SELECT pg_temp.expect_eq('the app role still cannot read another tenant''s keys directly',
+  (SELECT count(*) FROM api_keys), 0);
+RESET app.tenant_id;
+RESET ROLE;

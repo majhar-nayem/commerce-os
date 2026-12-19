@@ -1,4 +1,6 @@
 -- pricing invariants (Part 05 §5.14.3, money rules M9). Fixtures run as superuser.
+-- The tenant context is set because SECURITY DEFINER paths run as svc_owner, which is subject to RLS.
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
 INSERT INTO replica_merchants VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1',
   'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '00000000-0000-7000-8000-0000000000e1', now());
 

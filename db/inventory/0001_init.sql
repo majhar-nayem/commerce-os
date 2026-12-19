@@ -47,7 +47,7 @@ CREATE INDEX stock_items_by_variant ON stock_items (tenant_id, variant_id);
 
 -- Quantities move only through the ledger (INV-STK-2); the app role may change settings only.
 CREATE TRIGGER stock_items_quantity_guard BEFORE UPDATE ON stock_items
-  FOR EACH ROW WHEN (current_user = 'app_rw')
+  FOR EACH ROW WHEN (pg_has_role(current_user, 'app_rw', 'MEMBER'))
   EXECUTE FUNCTION forbid_column_updates('on_hand', 'reserved', 'variant_id', 'location_id', 'merchant_id');
 
 -- ---------------------------------------------------------------------------
@@ -121,7 +121,7 @@ BEGIN
     USING ERRCODE = 'insufficient_privilege';
 END $$;
 CREATE TRIGGER stock_movement_00_guard BEFORE INSERT ON stock_movements
-  FOR EACH ROW WHEN (current_user = 'app_rw' AND NEW.kind IN ('reserve', 'release', 'expire', 'ship'))
+  FOR EACH ROW WHEN (pg_has_role(current_user, 'app_rw', 'MEMBER') AND NEW.kind IN ('reserve', 'release', 'expire', 'ship'))
   EXECUTE FUNCTION refuse_reservation_movement();
 
 -- Derive the deltas from kind and quantity, then apply them under the stock item's row lock.

@@ -1,4 +1,6 @@
 -- inventory invariants (Part 05 §5.14.4). Fixtures run as superuser.
+-- The tenant context is set because SECURITY DEFINER paths run as svc_owner, which is subject to RLS.
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
 SELECT ensure_monthly_partitions('stock_movements', 'timestamptz', date_trunc('month', now())::date, 2);
 INSERT INTO replica_merchants VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1',
   'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '00000000-0000-7000-8000-0000000000e1', now());
@@ -135,6 +137,25 @@ SELECT inventory_reserve('00000000-0000-7000-8000-00000000000a', '00000000-0000-
   '[{"stock_item_id": "00000000-0000-7000-8000-000000000201", "quantity": 1}]', now() + interval '15 minutes', 'checkout');
 SELECT pg_temp.expect_eq('the app role reserves through the function',
   (SELECT reserved FROM stock_items WHERE id = '00000000-0000-7000-8000-000000000201'), 1);
+SELECT pg_temp.expect_fail('a reservation function refuses another tenant''s ID (RLS applies inside SECURITY DEFINER)',
+  $q$SELECT inventory_reserve('00000000-0000-7000-8000-00000000000b', '00000000-0000-7000-8000-0000000000a1',
+       'checkout:00000000-0000-7000-8000-000000000c10',
+       '[{"stock_item_id": "00000000-0000-7000-8000-000000000201", "quantity": 1}]', now() + interval '15 minutes', 'x')$q$);
+SELECT pg_temp.expect_eq('release of an invisible reservation changes nothing',
+  (SELECT inventory_release('00000000-0000-7000-8000-00000000000b',
+     (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c09'), 'released', 'x')::int), 0);
+RESET ROLE;
+-- A per-service login role that is a member of app_rw is guarded exactly like app_rw.
+CREATE ROLE inventory_svc_login NOLOGIN IN ROLE app_rw;
+SET ROLE inventory_svc_login;
+SELECT pg_temp.expect_fail('a member of app_rw cannot set quantities directly either',
+  $q$UPDATE stock_items SET on_hand = 100 WHERE true$q$);
+SELECT pg_temp.expect_fail('a member of app_rw cannot write a release movement either',
+  $q$INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, reservation_id, actor)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000202', 'release', 5,
+       (SELECT id FROM reservations WHERE owner = 'order:00000000-0000-7000-8000-000000000d06'), 'x')$q$);
+RESET ROLE;
+SET ROLE app_rw;
 SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
 SELECT pg_temp.expect_eq('tenant B sees no stock, reservations or movements',
   (SELECT count(*) FROM stock_items) + (SELECT count(*) FROM reservations) + (SELECT count(*) FROM stock_movements), 0);
