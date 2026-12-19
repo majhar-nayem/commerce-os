@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Validates every service schema against a throwaway PostgreSQL container, then runs the
+# invariant tests in db/tests. The container is started with --rm and stopped on exit.
+#
+#   ./db/validate.sh                # uses postgres:18
+#   PG_IMAGE=postgres:18.1 ./db/validate.sh
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+IMAGE="${PG_IMAGE:-postgres:18}"
+NAME="commerceos-schema-validate-$$"
+SERVICES=(platform ingestion recon exceptions dispatcher ai)
+
+docker run --rm -d --name "$NAME" -e POSTGRES_PASSWORD=validate -e POSTGRES_INITDB_ARGS="--locale=C.UTF-8" "$IMAGE" >/dev/null
+trap 'docker stop "$NAME" >/dev/null 2>&1 || true' EXIT
+
+for _ in $(seq 1 60); do
+  if docker exec "$NAME" pg_isready -U postgres -q 2>/dev/null; then break; fi
+  sleep 1
+done
+# pg_isready can succeed during the init-script restart; wait for a real query.
+for _ in $(seq 1 30); do
+  if docker exec "$NAME" psql -U postgres -tAc 'select 1' >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+
+psql_file() {  # db file
+  docker exec -i "$NAME" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -q -X < "$2"
+}
+
+echo "server: $(docker exec "$NAME" psql -U postgres -tAc 'show server_version')"
+psql_file postgres "$HERE/bootstrap.sql"
+
+for svc in "${SERVICES[@]}"; do
+  docker exec "$NAME" psql -U postgres -q -c "CREATE DATABASE $svc"
+  psql_file "$svc" "$HERE/shared/0000_shared.sql"
+  if [[ "$svc" != "platform" ]]; then
+    psql_file "$svc" "$HERE/shared/0001_tenancy_replica.sql"
+  fi
+  for f in "$HERE/$svc"/*.sql; do
+    psql_file "$svc" "$f"
+  done
+  tables=$(docker exec "$NAME" psql -U postgres -d "$svc" -tAc \
+    "select count(*) from pg_class where relkind in ('r','p') and relnamespace = 'public'::regnamespace")
+  echo "schema ok: $svc ($tables tables)"
+done
+
+for svc in "${SERVICES[@]}"; do
+  t="$HERE/tests/${svc}_test.sql"
+  if [[ -f "$t" ]]; then
+    echo "--- tests: $svc"
+    cat "$HERE/tests/_helpers.sql" "$t" | docker exec -i "$NAME" psql -U postgres -d "$svc" -v ON_ERROR_STOP=1 -q -X 2>&1 \
+      | sed -E -n -e 's/^(psql:<stdin>:[0-9]+: )?NOTICE:  //p' -e '/ERROR|FATAL/p'
+  fi
+done
+echo "all schemas and invariant tests passed"

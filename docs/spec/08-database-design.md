@@ -1,0 +1,452 @@
+# 08 — Database Design
+
+> Status: **Draft v0.1** (batch B) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
+> **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
+
+---
+
+## 8.1 Stores at a glance
+
+| Store | Role | Owner(s) | Why this store |
+|---|---|---|---|
+| PostgreSQL 18 (one database per service) | System of record for every aggregate | platform, ingestion, recon, exceptions, dispatcher, ai | Transactions, constraints, row-level security, partitioning, and mature tooling. Financial invariants are enforced *in the database*, not only in code. |
+| S3-compatible object store (MinIO locally) | Immutable, content-addressed Parquet snapshots; run results; findings files; raw uploads | ingestion, recon | Large immutable blobs; cheap; content addressing makes writes idempotent and replay exact. |
+| DynamoDB (AWS) / Redis (self-hosted) | Edge idempotency cache and provider-webhook de-duplication at ingress | platform gateway, ingestion | Absorbs retry storms and webhook floods before they reach Postgres; key-only access with TTL. Not authoritative (§8.18). |
+| Redis | Rate limiting, live run progress, leader election, short-lived caches | gateway, recon, platform | Sub-millisecond counters, pub/sub, TTL keys. Never a system of record. |
+| ClickHouse | Analytics read model (CQRS) | analytics | Columnar aggregation over millions of items without loading the transactional databases. Rebuildable. |
+| Redpanda | Event log between services | all (via outbox) | Covered in Parts 05 §5.9 and 10. Retention: 7 days default; replay of projections uses snapshots + events. |
+
+## 8.2 Cross-cutting decisions
+
+| # | Decision | Rationale | Alternative rejected |
+|---|---|---|---|
+| DB-1 | **Database per service**, one Postgres cluster per environment (separate RDS instances only where load requires) | Enforces bounded-context ownership; no hidden coupling through shared tables | Shared database with schemas per service — cheaper, but invites cross-schema joins that silently couple services |
+| DB-2 | **Composite primary keys `(tenant_id, id)`** on every tenant-owned table; foreign keys include `tenant_id` | A foreign key cannot point to another tenant's row — isolation by construction; a tenant's rows are adjacent in every B-tree | Global `id` PK + separate tenant column — permits cross-tenant references if application code errs |
+| DB-3 | **UUIDv7** identifiers (`uuidv7()` native in PostgreSQL 18), prefixed in the public API (`run_…`, `exc_…`) | Time-ordered → right-leaning B-tree inserts (no random page splits as with UUIDv4); globally unique across services; generated in any language | `bigserial` — leaks volume, collides across services; UUIDv4 — index fragmentation |
+| DB-4 | **Row-level security, forced**, keyed on `app.tenant_id` set with `SET LOCAL` per transaction; unset context matches nothing | Second, independent isolation layer under the application's own checks; fail-closed | Application filtering only — one missed `WHERE` is a cross-tenant leak |
+| DB-5 | **Append-only financial data enforced by privilege and trigger**: the application role has no `UPDATE`/`DELETE` on audit and record tables; `forbid_column_updates` guards decision fields where status must still advance | Immutability does not depend on code review | Convention only |
+| DB-6 | **Money = `bigint` minor units + `char(3)` currency**, sign rules as CHECK constraints (M1.5, M1.6, M5.1) | Invariants hold even for writes from a buggy service or a manual fix | `numeric` amounts — slower, and invites fractional minor units |
+| DB-7 | **Invariants that span rows use deferred constraint triggers** (payout decomposition sums, last-admin rule) | Checked at commit, so multi-row writes in one transaction are allowed | Application-only checks |
+| DB-8 | **Plain SQL migrations** run by `golang-migrate` as a Kubernetes Job per service, identical for all three languages | One migration discipline across TS, Go and Python; no ORM owns the schema | Per-language ORMs (Prisma, GORM, SQLAlchemy) generating schema — three dialects of truth |
+
+## 8.3 Shared infrastructure tables (every service database)
+
+Source: [`db/shared/0000_shared.sql`](../../db/shared/0000_shared.sql), [`db/shared/0001_tenancy_replica.sql`](../../db/shared/0001_tenancy_replica.sql).
+
+| Table | Purpose | Key design points |
+|---|---|---|
+| `outbox_events` | Transactional outbox | Written in the same transaction as the state change. `shard = hashtext(partition_key) & 15` (generated column). Each relay instance owns shards through `pg_try_advisory_lock` and publishes its shard **in id order**, so per-key ordering survives horizontal scaling of the relay — a plain `FOR UPDATE SKIP LOCKED` relay would reorder events of the same key across instances. Partial index on unpublished rows keeps the hot set tiny. |
+| `inbox_messages` | Idempotent consumers | `(consumer, message_id)` PK; inserted **in the same transaction as the consumer's effects**, which is what makes effects exactly-once over an at-least-once log. `message_id` is text because provider webhook IDs are not UUIDs. |
+| `idempotency_records` | Authoritative API idempotency | `(tenant_id, scope, key)`; stores request hash (to reject key reuse with a different body), status and the response for replay. Expires after 24 h. |
+| `replica_*` | Read-only tenancy projections (merchants, provider accounts, tenant settings, role bindings) | Maintained from `platform.tenancy.v1` by a projector running as `svc_maintenance`. `source_version` makes out-of-order events harmless: an event applies only if newer. Local foreign keys reference replicas, so a connector cannot exist for an account the service has never heard of. |
+
+Helper routines: `app_current_tenant()`, `enable_tenant_rls(regclass)`, `forbid_column_updates(cols…)`, `ensure_monthly_partitions(parent, key_type, from_month, months)`.
+
+## 8.4 `platform` database
+
+Source: [`db/platform/0001_init.sql`](../../db/platform/0001_init.sql).
+
+| Table | Purpose | Notable constraints / invariants | Indexes |
+|---|---|---|---|
+| `tenants` | Tenant settings (tolerance ceiling, retention, rule-approval policy) | RLS on `id`; ceiling ≥ 0, bps 0–10000 | `slug` unique |
+| `merchants` | Merchant config: time zone, reporting currency, approval and variance thresholds | thresholds ≥ 0 | PK |
+| `provider_accounts` | Registry of PSP, wallet, bank and order-source accounts | unique `(tenant, provider, external_account_id)` (INV-T-4); money accounts must have `settlement_tz` | by merchant |
+| `users` | OIDC-linked users | unique `(tenant, issuer, subject)`; unique lower(email) per tenant | — |
+| `roles`, `role_permissions` | Global role catalogue with `rank` (INV-T-6) | — | — |
+| `role_bindings` | Role grants, optionally merchant-scoped | one active binding per principal/role/merchant; **deferred trigger: tenant keeps ≥ 1 active admin** (INV-T-5) | by principal (active only) |
+| `api_keys` | Hashed API keys | secret stored as HMAC-SHA256 (32 bytes) with a server-side pepper; prefix unique | prefix |
+| `audit_chain_heads` | Per-tenant chain head (`last_seq`, `last_hash`) | single serialisation point per tenant | PK |
+| `audit_log` | Append-only, hash-chained audit entries, partitioned monthly | no UPDATE/DELETE privilege (INV-A-1) | by subject, by actor |
+
+**Why API keys use HMAC, not Argon2:** API keys are 32+ random bytes, so brute force is infeasible and a slow hash only adds latency to every request. Passwords would need Argon2id, but CommerceOS never stores passwords (OIDC).
+
+**Authentication before tenant context:** `auth_lookup_api_key(prefix)` is the only `SECURITY DEFINER` function: it returns one key's hash by prefix, nothing else. Everything after authentication runs under RLS.
+
+## 8.5 `ingestion` database
+
+Source: [`db/ingestion/0001_init.sql`](../../db/ingestion/0001_init.sql).
+
+| Table | Purpose | Notable constraints / invariants | Partitioning / indexes |
+|---|---|---|---|
+| `csv_profiles`, `csv_profile_versions` | Built-in (`tenant_id IS NULL`) and tenant profiles; immutable versions with definition hash | RLS: read own + built-in, write own | — |
+| `connectors` | API or file connectors per account | API mode requires `credentials_ref` (a secret-manager path; secrets never enter the DB); file mode requires a profile | due-for-sync partial index |
+| `imports` | One ingestion unit | INV-I-3 rows accounted; committed ⇒ snapshot hash, URI, `commit_seq`; same file committed once per account and source kind (partial unique) | in-flight partial index |
+| `import_errors` | Every rejected row | stores a **hash** of the raw row; the raw row lives only in the encrypted raw upload | PK |
+| `record_keys` | **Natural-key registry**: identity, current revision, current record ID and partition key | PK = natural key; unique current record | — |
+| `provider_transactions` | Canonical balance-affecting events | M1.5 sign-by-kind; M1.6 `net = gross + fee`; M5.1 FX all-or-nothing; append-only trigger | **monthly by `occurred_at`**; by payout, by order reference, by account+time |
+| `orders` | Imported merchant orders | `amount ≥ 0`; customer reference stored only as a keyed hash | monthly by `ordered_at` |
+| `payouts` | Provider payouts | `amount ≤ 0` (M1.4); append-only trigger | unpartitioned (low volume) |
+| `bank_statement_lines` | Bank credits and debits | `amount ≠ 0`; `identity ∈ {provider, synthetic}` (M8.3) | monthly by `booked_date` |
+| `provider_actions` | Money-moving actions (refunds) | one per resolution and per idempotency key (INV-I-7); success ⇒ provider object ID | due partial index |
+
+**Why the registry exists.** Postgres requires unique indexes on a partitioned table to include the partition key. A provider correction can change `occurred_at`, moving the revision to a different partition, so a unique constraint on the record table alone cannot guarantee "one current revision per natural key". `record_keys` is small, unpartitioned, and the row the ingest transaction locks (`INSERT … ON CONFLICT … DO UPDATE`) to decide *unchanged / new / revised*. It also routes point lookups (`current_partition_key`) so a lookup by ID prunes to one partition.
+
+## 8.6 `recon` database
+
+Source: [`db/recon/0001_init.sql`](../../db/recon/0001_init.sql).
+
+| Table | Purpose | Notable constraints / invariants | Partitioning / indexes |
+|---|---|---|---|
+| `scopes`, `scope_versions` | Unit of consistency; `head_run_id` is the CAS target (INV-R-8); `rerun_requested_at` coalesces triggers | member accounts non-empty | — |
+| `rule_sets`, `rule_set_versions` | Versioned rule definitions | one active version per rule set; **definition and hash immutable** (trigger, INV-R-10) | partial unique on active |
+| `matching_rules` | Queryable projection of a version's rules | unique priority per version; tolerance bounds | — |
+| `manual_directives` | Human decisions as engine inputs (D4) | append-only; one directive per resolution (idempotency); a directive revoked at most once | by scope |
+| `reconciliation_runs` | Runs **and** the run work queue | completed ⇒ result/open-items/findings hashes; running ⇒ lease + fencing token; ≤ 3 supersessions; **one active live run per scope** (partial unique) | claimable, expired-lease, by fingerprint |
+| `run_partitions` | Parallel work units of a large run | done ⇒ result URI + hash; leases with fencing | claimable, expired |
+| `open_items_snapshots` | Content-addressed carried-forward state (D2) | PK on hash | — |
+| `run_diffs` | What-if diff summaries | — | — |
+| `reconciliation_items` | One verdict per record per live run | group presence by outcome; matched ⇒ variance 0 (INV-R-4); trace required unless excluded (INV-R-3) | **monthly by `run_created_at`** |
+| `match_groups`, `match_group_members` | Groups and members | group originates from a rule **xor** a directive; **record in ≤ 1 confirmed group per run** (partial unique, INV-R-1) | monthly |
+| `decision_traces` | Explanations (JSONB, **LZ4-compressed**) | reason code required | monthly |
+| `payout_decompositions`, `payout_components` | Waterfalls | `components + residual = −payout` (CHECK); **Σ components = declared sum** (deferred trigger) — together INV-R-2 | monthly |
+
+**What-if results are not stored here.** They are written to the object store with a 90-day lifecycle; only the run row and `run_diffs` remain. This keeps the transactional database proportional to *live* work.
+
+**Live results are derivable.** Because runs are deterministic (INV-R-7), result partitions older than the online window (default 13 months) may be dropped: the run row keeps its fingerprint and result hash, and replay regenerates identical results on demand. This requires keeping engine container images for every released `engine_version` (Part 14) — a deliberate trade of storage cost for compute on rare historical lookups.
+
+## 8.7 `exceptions` database
+
+Source: [`db/exceptions/0001_init.sql`](../../db/exceptions/0001_init.sql).
+
+| Table | Purpose | Notable constraints / invariants | Indexes |
+|---|---|---|---|
+| `exceptions` | Exception aggregate root | **one non-terminal exception per fingerprint** (partial unique, INV-E-1; the upsert target for finding sync); closed ⇔ `closed_at` + `closed_reason`; snoozed ⇔ `snoozed_until`; optimistic `version` | work queue `(tenant, merchant, status, severity_rank DESC, opened_at, id)`; GIN on `subject_refs` |
+| `exception_occurrences` | One row per run in which the exception was observed | PK `(exception, run)` makes sync idempotent | PK |
+| `exception_comments` | Discussion | length bounds | — |
+| `exception_resolutions` | Resolution decisions + saga status | **four eyes** (INV-E-3); approval required ⇒ approver before applying; notes for risky kinds (INV-E-4); refunds always need approval; **decision fields immutable** (trigger) | saga-deadline partial, pending-approval partial |
+| `resolution_transitions` | Append-only saga history | `(resolution, seq)` | PK |
+| `fingerprint_suppressions` | Expiring suppressions from false-positive dismissals | — | PK |
+
+`severity_rank` is a stored generated column so the work queue can be served by one index scan in severity order (§8.13, Q2).
+
+## 8.8 `dispatcher` database
+
+Source: [`db/dispatcher/0001_init.sql`](../../db/dispatcher/0001_init.sql).
+
+| Table | Purpose | Notable constraints | Partitioning / indexes |
+|---|---|---|---|
+| `webhook_endpoints` | Merchant endpoints | `https://` only; signing secret envelope-encrypted with a KMS key reference; disabled ⇒ reason | active partial |
+| `webhook_deliveries` | One delivery per (endpoint, event) | unique `(tenant, endpoint, event, event_occurred_at)` (INV-N-1); attempts ≤ 20 | **monthly by `event_occurred_at`** (deterministic from the event, so the uniqueness key includes the partition key without ambiguity); due partial |
+| `webhook_attempts` | Attempt log with truncated response | snippet ≤ 1 KiB | monthly by `started_at` |
+
+## 8.9 `ai` database
+
+Source: [`db/ai/0001_init.sql`](../../db/ai/0001_init.sql).
+
+| Table | Purpose | Notable constraints |
+|---|---|---|
+| `investigations` | One AI investigation, with model, prompt version, tokens, cost (micro-USD integer), latency | completed ⇒ all citations verified or no claims (INV-AI-1) |
+| `investigation_tool_calls` | Every tool call with its authorisation decision | references evidence; does not copy records |
+| `investigation_citations` | Claim → evidence field → cited value → verified flag | composite PK prevents duplicate citations |
+| `suggested_actions` | Inert proposals | accepted ⇔ human `accepted_by` and a real `resolution_id` (INV-AI-3) |
+
+## 8.10 Entity-relationship diagrams (key relationships)
+
+```mermaid
+erDiagram
+  tenants ||--o{ merchants : has
+  merchants ||--o{ provider_accounts : owns
+  tenants ||--o{ users : has
+  users ||--o{ role_bindings : granted
+  tenants ||--|| audit_chain_heads : chains
+  tenants ||--o{ audit_log : records
+```
+
+```mermaid
+erDiagram
+  replica_provider_accounts ||--o{ connectors : "configured for"
+  connectors ||--o{ imports : produces
+  imports ||--o{ import_errors : rejects
+  imports ||--o{ provider_transactions : creates
+  imports ||--o{ orders : creates
+  imports ||--o{ payouts : creates
+  imports ||--o{ bank_statement_lines : creates
+  record_keys ||--|| provider_transactions : "current revision"
+  payouts ||--o{ provider_transactions : "contains (payout_external_id)"
+```
+
+```mermaid
+erDiagram
+  scopes ||--o{ scope_versions : versions
+  scopes ||--o{ rule_sets : has
+  rule_sets ||--o{ rule_set_versions : versions
+  rule_set_versions ||--o{ matching_rules : contains
+  scopes ||--o{ manual_directives : receives
+  scopes ||--o{ reconciliation_runs : "runs (head = latest live)"
+  reconciliation_runs ||--o{ run_partitions : "split into"
+  reconciliation_runs ||--o{ reconciliation_items : verdicts
+  reconciliation_runs ||--o{ match_groups : forms
+  match_groups ||--o{ match_group_members : contains
+  reconciliation_runs ||--o{ decision_traces : explains
+  reconciliation_runs ||--o{ payout_decompositions : decomposes
+  payout_decompositions ||--o{ payout_components : "broken into"
+```
+
+```mermaid
+erDiagram
+  exceptions ||--o{ exception_occurrences : "seen in runs"
+  exceptions ||--o{ exception_comments : discussed
+  exceptions ||--o{ exception_resolutions : "resolved by"
+  exception_resolutions ||--o{ resolution_transitions : history
+```
+
+## 8.11 Normalisation and denormalisation
+
+The transactional schemas are in 3NF except for these deliberate, documented denormalisations:
+
+| Denormalisation | Where | Why | How consistency is kept |
+|---|---|---|---|
+| `matching_rules` duplicates `rule_set_versions.definition` | recon | List and validate rules with SQL; analytics | Written in the same transaction; the version is immutable, so it can never drift |
+| `group_status` on `match_group_members` | recon | Needed for the partial unique index enforcing INV-R-1 | Rows are immutable after the run completes; written together with the group |
+| `run_created_at` on every result row | recon | Partition key for results (pruning and drop-by-month) | Copied from the run at write time; runs are immutable |
+| `merchant_id` on canonical records | ingestion | Every query filters by merchant; avoids a join to accounts | Account → merchant is immutable (INV-T-3) |
+| `severity_rank`, `occurrence_count`, `last_seen_at` on `exceptions` | exceptions | One-index work queue; list views without aggregating occurrences | Generated column / updated in the same transaction as the occurrence insert |
+| `replica_*` tables | all services | Authorisation and validation without synchronous calls | Versioned projection; eventual consistency bounded by event lag (SLO in Part 04) |
+| Analytics in ClickHouse | analytics | OLAP workload | Rebuildable projection (§8.20) |
+
+## 8.12 Index design principles
+
+1. **Tenant first.** Every index on a tenant table starts with `tenant_id` (it is also the RLS predicate), so tenant data is contiguous and the planner can use the index for the RLS filter.
+2. **Partial indexes for queues and hot sets**: unpublished outbox rows, claimable runs, expired leases, due deliveries, open exceptions. These stay small regardless of table size.
+3. **Keyset-friendly composite order**: the index column order matches the API's sort order (e.g. exception queue), so pagination is an index range scan, never `OFFSET`.
+4. **No index without a query.** Each index above names the access pattern it serves; an index without one is removed in review. (Write amplification on append-heavy record tables is the main cost.)
+5. **GIN only where containment queries exist** (`exceptions.subject_refs` for "exceptions involving this record").
+6. **Partition-local indexes** are created on the parent and inherited, so new monthly partitions get them automatically.
+
+## 8.13 Example queries and their performance
+
+Placeholders `$n` are bind parameters; all run inside a transaction that has executed `SET LOCAL app.tenant_id = …`.
+
+**Q1 — Claim the next run (recon worker).**
+```sql
+WITH next AS (
+  SELECT tenant_id, id FROM reconciliation_runs
+  WHERE status = 'requested' AND not_before <= now()
+  ORDER BY not_before, requested_at
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED)
+UPDATE reconciliation_runs r
+SET status = 'running', lease_owner = $1, lease_expires_at = now() + interval '60 seconds',
+    fencing_token = nextval('fencing_token_seq'), attempt = r.attempt + 1, started_at = coalesce(r.started_at, now())
+FROM next WHERE r.tenant_id = next.tenant_id AND r.id = next.id
+RETURNING r.*;
+```
+*Performance:* served by the partial index `runs_claimable`; `SKIP LOCKED` lets N workers claim concurrently without blocking each other. The worker role runs with `svc_maintenance` for claiming (cross-tenant), then switches to tenant context for the run's own reads and writes. The fencing token is checked on every subsequent write (`… WHERE fencing_token = $token`), so a worker that lost its lease cannot write.
+
+**Q2 — Exception work queue, keyset pagination.**
+```sql
+SELECT id, type, severity, amount_minor, currency, opened_at, status
+FROM exceptions
+WHERE tenant_id = $1 AND merchant_id = $2 AND status = ANY($3)
+  AND (severity_rank, opened_at, id) < ($4, $5, $6)    -- cursor from the previous page (DESC on rank)
+ORDER BY severity_rank DESC, opened_at, id
+LIMIT 50;
+```
+*Performance:* note the mixed sort direction; the row-comparison cursor is valid only when all keys sort in the same direction. The implementation therefore encodes the cursor as `(−severity_rank, opened_at, id)` and the index on `(tenant_id, merchant_id, status, severity_rank DESC, opened_at, id)` supports the equivalent predicate `severity_rank < $4 OR (severity_rank = $4 AND (opened_at, id) > ($5, $6))`. Cost is O(page size) regardless of page depth; `OFFSET` would be O(offset).
+
+**Q3 — Payout waterfall for the UI (latest completed live run).**
+```sql
+SELECT c.component, c.amount_minor, c.record_count, d.residual_minor, d.status
+FROM scopes s
+JOIN reconciliation_runs r ON r.tenant_id = s.tenant_id AND r.id = s.head_run_id
+JOIN payout_decompositions d ON d.tenant_id = r.tenant_id AND d.run_id = r.id AND d.run_created_at = r.requested_at
+JOIN payout_components c ON c.tenant_id = d.tenant_id AND c.run_id = d.run_id
+                        AND c.payout_id = d.payout_id AND c.run_created_at = d.run_created_at
+WHERE s.tenant_id = $1 AND s.id = $2 AND d.payout_id = $3
+ORDER BY c.amount_minor DESC;
+```
+*Performance:* the equality on `run_created_at` lets the planner prune to one monthly partition per result table; all joins are PK lookups. (`run_created_at` is set from the run's `requested_at`.)
+
+**Q4 — Manual-match candidate search (console, for an unmatched capture).**
+```sql
+SELECT o.id, o.external_id, o.amount_minor, o.ordered_at,
+       abs(o.amount_minor - $3) AS amount_diff,
+       row_number() OVER (ORDER BY abs(o.amount_minor - $3), abs(extract(epoch FROM o.ordered_at - $4)), o.id) AS rank
+FROM orders o
+JOIN record_keys k ON k.tenant_id = o.tenant_id AND k.current_record_id = o.id
+WHERE o.tenant_id = $1 AND o.merchant_id = $2 AND o.currency = $5
+  AND o.ordered_at BETWEEN $4 - interval '7 days' AND $4 + interval '1 day'
+  AND o.amount_minor BETWEEN $3 - $6 AND $3 + $6
+ORDER BY rank
+LIMIT 10;
+```
+*Performance:* the time bounds prune to one or two monthly partitions; the join to `record_keys` restricts to current revisions. This is an **interactive helper** for humans — bulk matching never runs in SQL; the Go engine matches over Parquet snapshots.
+
+**Q5 — Commit a live run (one transaction).**
+```sql
+UPDATE scopes SET head_run_id = $run, head_open_items_hash = $oi, updated_at = now()
+WHERE tenant_id = $t AND id = $scope AND head_run_id IS NOT DISTINCT FROM $base;      -- CAS (INV-R-8)
+-- if 0 rows: mark run superseded and stop; otherwise:
+UPDATE reconciliation_runs SET status = 'completed', result_hash = $rh, … , completed_at = now()
+WHERE tenant_id = $t AND id = $run AND fencing_token = $token;                          -- fencing
+INSERT INTO outbox_events (tenant_id, topic, partition_key, event_type, payload) VALUES (…'recon.runs.v1', $scope, …);
+```
+*Performance and correctness:* the conditional UPDATE is an atomic compare-and-set under READ COMMITTED (the row lock serialises competing commits; the loser re-evaluates its predicate and updates zero rows). No SERIALIZABLE retry loop is needed.
+
+**Q6 — Outbox relay for one shard.**
+```sql
+SELECT pg_try_advisory_lock(hashtext('outbox'), $shard);       -- once, on acquiring the shard
+SELECT id, topic, partition_key, event_type, payload, headers
+FROM outbox_events WHERE shard = $shard AND published_at IS NULL
+ORDER BY id LIMIT 500;
+-- publish to Redpanda (idempotent producer), then:
+UPDATE outbox_events SET published_at = now() WHERE id = ANY($published_ids);
+```
+*Performance:* the partial index `(shard, id) WHERE published_at IS NULL` holds only the backlog. A crash between publish and update re-publishes the batch: acceptable, because every consumer is idempotent on event `id`.
+
+**Q7 — Verify the audit hash chain for a tenant.**
+```sql
+SELECT seq FROM (
+  SELECT seq, prev_hash, lag(hash) OVER (ORDER BY seq) AS expected_prev, seq - lag(seq) OVER (ORDER BY seq) AS step
+  FROM audit_log WHERE tenant_id = $1 AND recorded_at >= $2) t
+WHERE (expected_prev IS NOT NULL AND prev_hash <> expected_prev) OR step <> 1;
+```
+*Performance:* a sequential scan of the tenant's audit partitions in `seq` order; run by the nightly verifier and on demand by auditors. Recomputing each `hash` (SHA-256 over the canonical entry) happens in the verifier process, not SQL. Any returned row is a tamper or gap alarm.
+
+## 8.14 Partitioning
+
+| Table(s) | Key | Granularity | Why this key |
+|---|---|---|---|
+| `provider_transactions` | `occurred_at` | monthly | Queries are time-bounded (windows, ageing); old months become cold and can move to cheaper storage |
+| `orders` | `ordered_at` | monthly | Same |
+| `bank_statement_lines` | `booked_date` | monthly | Same |
+| recon result tables | `run_created_at` | monthly | Retention by dropping whole partitions (results are derivable) |
+| `audit_log` | `recorded_at` | monthly | Retention and verification by period |
+| `webhook_deliveries`, `webhook_attempts` | event time / attempt time | monthly | Retention (deliveries 90 days) |
+
+**Why not partition by tenant?** Tenant sizes are extremely skewed: hash partitioning by tenant gives no pruning for time-window queries, which dominate, and list partitioning per tenant does not scale to many tenants. Tenant locality is already achieved by `tenant_id`-leading indexes. If one tenant becomes large enough to need isolation, the answer is a dedicated database for that tenant (cell architecture, Part 06), not partitioning.
+
+**Partition management:** `ensure_monthly_partitions` is run by a maintenance CronJob to keep three months ahead (pg_partman is an acceptable replacement where available). There is **no default partition**: a row outside existing partitions fails loudly rather than landing in a catch-all partition that later blocks partition creation. Ingestion validates `occurred_at` against a sanity window before insert so a malformed date fails the row, not the transaction.
+
+## 8.15 Transactions, isolation, locking and concurrency
+
+**Isolation level:** READ COMMITTED everywhere. Invariants are enforced by constraints, unique indexes, conditional updates and row locks — mechanisms that are correct under READ COMMITTED — rather than by SERIALIZABLE, which would add retry loops to every write path in three languages for no invariant that needs it. If a future invariant needs predicate locking, that transaction alone runs SERIALIZABLE with a bounded retry.
+
+**The critical transactions:**
+
+| Transaction | Locks taken | Why it is safe |
+|---|---|---|
+| Import commit (ingestion) | `record_keys` rows via upsert, in **ascending natural-key order** | Sorted order prevents deadlocks between concurrent imports touching overlapping keys |
+| Run claim (recon) | One run row, `SKIP LOCKED` | No waiting between workers |
+| Run commit (recon) | Scope row (CAS), run row (fencing) — always scope then run | Fixed order; CAS makes concurrent commits serialise and the loser supersede |
+| Finding sync (exceptions) | Exception rows via `INSERT … ON CONFLICT (tenant_id, scope_id, fingerprint) WHERE status NOT IN (…) DO UPDATE`, in **ascending fingerprint order**, batches of 500 | Sorted batches prevent deadlocks; each batch is idempotent through `exception_occurrences` PK |
+| Resolution approval (exceptions) | Resolution row `FOR UPDATE` + optimistic `version` | Approver-≠-proposer and status checks hold at the moment of change |
+| Audit append (platform) | `audit_chain_heads` row `FOR UPDATE` | Single writer per tenant chain; the topic is partitioned by tenant so one consumer owns a tenant at a time — the lock is a safety net, not a contention point |
+
+**Timeouts:** `lock_timeout = 5s`, `statement_timeout = 30s` for API transactions; batch jobs set their own explicit limits. `idle_in_transaction_session_timeout = 60s` protects against leaked transactions holding locks.
+
+**Deadlock prevention rules:** (1) lock in a documented global order (scope → run → partition; exception rows by fingerprint; record keys by natural key); (2) keep transactions short and never call the network inside one; (3) batch writes in sorted order. Deadlocks that still occur are retried once and counted in a metric that alerts on increase.
+
+## 8.16 Data retention and lifecycle
+
+| Data | Online retention | After | Rationale |
+|---|---|---|---|
+| Canonical records, imports, payouts | Tenant `financial_retention_years` (default 7) | Partition detached and archived to object storage (Parquet), then dropped | Financial record-keeping; never hard-deleted by application code |
+| Raw uploads (object store) | 90 days default (tenant-configurable) | Object lifecycle expiry | Contains raw data incl. possible PII; snapshots retain the normalised content |
+| Live run results | 13 months | Partition drop; regenerable by replay | Derivable data (determinism) |
+| What-if results | 90 days (object lifecycle) | Expire | Exploratory |
+| Run rows, directives, rule versions | Same as financial records | — | Needed for replay and audit |
+| Exceptions, resolutions, transitions | Same as financial records | — | Audit evidence |
+| Audit log | Tenant retention, minimum 7 years | Archive then drop | Compliance |
+| Outbox (published) | 7 days | Delete (maintenance) | Events are in Redpanda; outbox is a transport |
+| Inbox | 30 days (≥ longest event retention + replay window) | Delete | De-duplication window |
+| Idempotency records | 24 h | Delete | API contract |
+| Webhook deliveries / attempts | 90 days | Partition drop | Operational |
+| AI investigations | 1 year | Delete (citations keep evidence refs only) | Cost and privacy |
+
+**Tenant offboarding:** export → 30-day grace → per-table deletion job by `tenant_id` (the one sanctioned delete path, run as `svc_maintenance`, audited) → object-store prefix deletion → crypto-shredding of tenant data keys. Partitioned tables make this a set of index-driven deletes rather than full scans.
+
+## 8.17 Migration strategy
+
+- **Tool:** `golang-migrate` with plain SQL, one migrations directory per service (`db/<service>`), executed as a pre-deploy Kubernetes Job (Part 14). Shared files are applied first.
+- **Expand / contract only.** Every change is backward-compatible with the previous application version for at least one release:
+  1. *Expand:* add nullable column / new table / new index `CONCURRENTLY` (in a non-transactional migration).
+  2. *Deploy* code that writes both old and new shapes, reads old.
+  3. *Backfill* in batches (by partition, by primary-key range) with throttling.
+  4. *Deploy* code that reads new.
+  5. *Contract:* add `NOT NULL` via a `NOT VALID` CHECK then `VALIDATE CONSTRAINT`; drop old columns a release later.
+- **Never edit an applied migration.** CI checks that migration files on `main` are append-only.
+- **Constraint additions on large tables** use `NOT VALID` + `VALIDATE` to avoid long exclusive locks; index builds always `CONCURRENTLY`.
+- **CI gate:** `db/validate.sh` runs on every PR touching `db/`, plus a migration-compatibility test that runs the previous release's test suite against the new schema.
+
+## 8.18 DynamoDB design (AWS deployments) — edge idempotency and webhook de-duplication
+
+**Role and its limit.** Effects are made idempotent **in Postgres** (inbox and `idempotency_records` in the same transaction as the effect); that is the only place exactly-once *effects* can be guaranteed, because a DynamoDB write and a Postgres transaction cannot commit atomically. DynamoDB is the **edge layer**: it answers duplicates and concurrent retries in single-digit milliseconds at the gateway and at the provider-webhook receiver, so retry storms and webhook floods do not consume Postgres connections. If DynamoDB is unavailable, requests fall through to Postgres (slower, still correct).
+
+**Table `commerceos-edge` (single-table design, on-demand capacity, TTL on `expires_at`).**
+
+| Access pattern | PK | SK | Attributes | Operation |
+|---|---|---|---|---|
+| Reserve an API idempotency key | `T#<tenant>#IDEM#<scope>#<key>` | `IDEM` | `request_hash`, `status` (`IN_PROGRESS`/`COMPLETED`), `lock_expires_at`, `response_ref`, `expires_at` | `PutItem` with `attribute_not_exists(PK) OR (status = IN_PROGRESS AND lock_expires_at < :now)` |
+| Replay a completed response | same | same | `response_status`, `response_body` (≤ 350 KB, else `response_ref`) | `GetItem` (consistent read) |
+| De-duplicate a provider webhook at ingress | `T#<tenant>#WH#<provider>#<event_id>` | `WH` | `received_at`, `expires_at` (+30 days) | `PutItem` with `attribute_not_exists(PK)`; on conflict return 200 immediately |
+
+No GSIs: every access is by full key. Hot-partition risk is negligible because keys are high-cardinality by construction. **Self-hosted deployments** use the Redis adapter of the same port (`SET key value NX PX ttl` + a Lua script for the conditional takeover), selected by configuration.
+
+## 8.19 Redis key design
+
+Redis Cluster; keys use hash tags `{tenant}` where multi-key atomicity per tenant is needed.
+
+| Purpose | Key | Type / TTL | Notes |
+|---|---|---|---|
+| Rate limiting (gateway, via Envoy global rate-limit service) | `rl:{<tenant>}:<api_key>:<window>` | counter, TTL = window | Token-bucket semantics per tenant and key; limits in Part 09 |
+| Live run progress | `run:{<tenant>}:<run_id>:progress` | hash (`partitions_done`, `items`, `phase`), TTL 24 h | Workers update; platform streams to the console via SSE from pub/sub channel `run-progress:{<tenant>}` |
+| Scheduler leader election | `leader:recon-scheduler` + `fence:recon-scheduler` | `SET NX PX 15000`; `INCR` for fencing token | Only optimises duplicate scheduling; correctness relies on the Postgres unique index and CAS |
+| Permission cache | `authz:{<tenant>}:<principal>` | string (serialised grants), TTL 60 s | Invalidated by tenancy events; a miss falls back to the local replica tables |
+| Edge idempotency (self-hosted adapter) | `idem:{<tenant>}:<scope>:<key>` | hash, TTL 24 h | See §8.18 |
+
+Redis holds no data whose loss affects correctness; a flush degrades latency and rate limiting only. Memory policy: `volatile-lru` (every key has a TTL).
+
+## 8.20 ClickHouse analytics model
+
+Fed by the `analytics` projector from events plus findings and results files (claim check). **Every table is rebuildable**: drop, then replay from Redpanda retention plus object-store results.
+
+| Table | Engine | ORDER BY / PARTITION BY | Purpose |
+|---|---|---|---|
+| `record_reconciliation_state` | `ReplacingMergeTree(run_seq)` | `(tenant_id, scope_id, record_id)` / `toYYYYMM(business_date)` | Latest verdict per record (later live runs replace earlier) — match-rate and ageing dashboards |
+| `payout_components_fact` | `MergeTree` | `(tenant_id, merchant_id, payout_date, provider)` / `toYYYYMM(payout_date)` | Fee, refund and dispute analytics by provider and month |
+| `payout_components_monthly` | `AggregatingMergeTree` via materialised view | `(tenant_id, merchant_id, month, provider, component)` | Pre-aggregated waterfalls for reports |
+| `exceptions_state` | `ReplacingMergeTree(version)` | `(tenant_id, merchant_id, exception_id)` | Exception volume, ageing, time-to-resolve |
+| `run_stats` | `MergeTree` | `(tenant_id, scope_id, completed_at)` | Throughput and duration trends (also ops dashboards) |
+
+Queries over `ReplacingMergeTree` use `FINAL` or `argMax` patterns for exactness; dashboards tolerate projection lag (SLO in Part 04). Tenant isolation in ClickHouse: row policies on `tenant_id` plus the query API injecting the tenant filter — the analytics query API never accepts raw SQL from clients.
+
+## 8.21 Object-store layout (snapshots and results)
+
+```
+s3://<bucket>/tenants/<tenant_id>/
+  raw/<file_sha256>                         # original uploads, SSE-KMS, 90-day lifecycle
+  snapshots/<hh>/<snapshot_hash>.parquet    # canonical records of one import (hh = first byte, spreads prefixes)
+  open-items/<scope_id>/<hash>.parquet      # carried-forward state per live run
+  runs/<run_id>/results-<hash>.parquet      # full results (what-if: 90-day lifecycle)
+  runs/<run_id>/findings-<hash>.parquet     # claim-check payload for the exceptions service
+  runs/<run_id>/partitions/<n>-<hash>.parquet
+```
+
+- **Content hash ≠ file hash.** `snapshot_hash` is SHA-256 over a **canonical row encoding** (sorted rows, fixed field order, length-prefixed values), not over Parquet bytes, because Parquet output varies with writer library versions and compression settings. Determinism must not depend on a library upgrade.
+- Rows are sorted by `(record_kind, account_id, external_id, revision)` — the same order the engine needs, so reading is a merge, not a sort.
+- Buckets: versioning on, object lock (governance mode) for `snapshots/` and `open-items/` in production, public access blocked, SSE-KMS with a per-environment key.
+- **Orphan handling:** ingestion writes the snapshot *before* committing the import row (an idempotent, content-addressed write). A crash in between leaves an unreferenced object; a weekly sweeper deletes snapshot objects older than 7 days that no committed import references.
+
+## 8.22 Future use cases that could justify other NoSQL stores
+
+| Future need | Candidate | Trigger to adopt |
+|---|---|---|
+| Multi-region active-active idempotency for a hosted offering | DynamoDB Global Tables | A hosted multi-region service exists and cross-region duplicate requests are observed |
+| Very high-volume webhook delivery logs (≫ 100M rows/month) | DynamoDB with TTL, or ScyllaDB | Delivery-log partitions dominate Postgres storage or vacuum cost |
+| Per-tenant raw provider event archive with flexible schema | Object store + Iceberg tables (queried with Trino/DuckDB) | Users ask to query raw provider payloads historically |
+| Semantic search over exception notes and investigation summaries | pgvector first; dedicated vector store only if pgvector latency targets fail | AI retrieval needs similarity search (Part 12) |
+| Time-series operational metrics per tenant | Prometheus (already present) / Mimir | Already covered; no new store |
+
+## 8.23 Validation evidence
+
+`db/validate.sh` starts a throwaway `postgres:18` container, applies `bootstrap.sql`, the shared files and every service's migrations into separate databases, then runs `db/tests/*_test.sql`.
+
+**[MEASURED: PostgreSQL 18.7 in Docker (OrbStack) on the author's Mac, 2026-12-19]** — all six schemas applied (platform 13, ingestion 18, recon 23, exceptions 13, dispatcher 10, ai 11 tables including shared and replica tables), and **39 invariant checks passed**, each rejected by the intended constraint, trigger, privilege or RLS policy:
+
+- Tenancy: settlement time zone required; last admin cannot be revoked (deferred trigger); RLS hides other tenants and blocks cross-tenant inserts; audit log is append-only for the app role.
+- Ingestion: sign by kind (M1.5); `net = gross + fee` (M1.6); FX evidence complete (M5.1); records immutable; payout sign (M1.4); every import row accounted (INV-I-3); one provider action per resolution (INV-I-7); built-in vs tenant CSV profile visibility under RLS; partition helper idempotent.
+- Recon: rule versions immutable; one active live run per scope; completed runs carry result hashes; head CAS succeeds once and rejects a stale base; INV-R-1; INV-R-4; INV-R-2 both row-level and across rows; directives idempotent per resolution.
+- Exceptions: INV-E-1 (and reopening after closure allowed); closure consistency; four eyes; notes required; refunds always approved; decision fields immutable; approval cannot be skipped.
+
+Not yet covered (tracked for Part 15): concurrency tests (parallel claimers, competing CAS commits, deadlock-order tests under load), migration compatibility tests, and query-plan assertions for Q1–Q7 at realistic data volumes.
