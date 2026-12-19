@@ -1,12 +1,14 @@
 # 00 — Critical Evaluation of the Product Direction
 
-> Status: **Draft v0.1** (batch A) · Owner: majhar-nayem · Last updated: 2026-12-19
+> Status: **Draft v0.2** (batch A; scope widened in batch B1) · Owner: majhar-nayem · Last updated: 2026-12-20
 > Evidence labels used throughout this spec:
 > **[FACT]** verifiable now from public docs or first principles ·
 > **[HYPOTHESIS]** believed true, must be validated with users or data ·
 > **[TO VERIFY]** a factual claim about a third party that must be re-checked against its current docs before publication (author knowledge is current only to mid-2026).
 
 ---
+
+> **Update 2026-12-20 — scope widened.** The project owner chose to build CommerceOS as a full open-source commerce platform (catalog through support) with reconciliation built in. §9 re-evaluates the direction for that scope. §§1–8 are kept unchanged as the record of the original reasoning; their analysis of reconciliation still governs the reconciliation core, which must remain usable on its own.
 
 ## 1. The question
 
@@ -118,7 +120,10 @@ These assumptions, if false, change the product. Each maps to discovery work in 
 | V5 | Rule what-if replay is valued, not just interesting | Differentiator 2 | Show a clickable mock to ops/finance leads | Users prefer a fixed rule set they never touch |
 | V6 | Engineers at fintech/platform teams would embed the engine (library/CLI) | Contributor and adoption path | Publish the engine design for feedback; count qualified responses | No interest outside end-merchants |
 
-## 8. Recommendation
+## 8. Recommendation (original, 2026-12-19)
+
+*Scope superseded by §9. The reconciliation recommendation below still stands for the reconciliation core; the non-goals "inventory" and "storefront" are withdrawn.*
+
 
 **Proceed with CommerceOS Reconcile, narrowed to three-way payout reconciliation**, with:
 
@@ -127,3 +132,92 @@ These assumptions, if false, change the product. Each maps to discovery work in 
 - **Architecture:** event-driven services aligned to bounded contexts — API gateway + identity (TypeScript), ingestion (Go), reconciliation engine (Go), exceptions & workflow (TypeScript), webhook dispatcher (Go), AI investigation (Python), analytics projector (Python), web console (React). Postgres per service, Redpanda event backbone with transactional outbox, gRPC for synchronous queries, Redis, DynamoDB, ClickHouse, S3-compatible snapshot store; Kubernetes (EKS) via Helm, Terraform and GitOps. Details in Parts 05, 06 and 08.
 - **Explicit non-goals for v0.x:** general ledger, payment routing/orchestration, card data handling (no PAN, ever), GL close, inventory, storefront.
 - **Gate:** if V1 and V2 fail in discovery, stop and re-scope before building beyond the CLI prototype. The CLI prototype is cheap and doubles as the discovery demo.
+
+## 9. Re-evaluation for the full commerce scope (2026-12-20)
+
+### 9.1 The decision being evaluated
+
+CommerceOS becomes an **open-source, self-hostable commerce platform with reconciliation built in**. The 18 modules (catalog, search, pricing & promotions, tax, inventory, cart & checkout, payments, orders, fulfilment, returns, customers, support, notifications, reconciliation, AI, analytics, storefront, admin) run as 15 services ([ADR-002](../adr/002-module-to-service-mapping.md)).
+
+This section states honestly what the wider scope costs, what can still make the project distinctive, and the signals that would show the decision was wrong.
+
+### 9.2 The commerce market is crowded
+
+| Project / product | What it is | License / model **[TO VERIFY all]** |
+|---|---|---|
+| Medusa | Headless commerce, TypeScript/Node, modular | MIT |
+| Saleor | Headless commerce, Python/Django, GraphQL | BSD-3-Clause |
+| Vendure | Headless commerce, TypeScript/NestJS | GPL-3.0 core with a commercial licence option |
+| Sylius | Commerce framework, PHP/Symfony | MIT |
+| Spree / Solidus | Commerce frameworks, Ruby on Rails | BSD-3-Clause |
+| Bagisto, WooCommerce | Laravel / WordPress commerce | MIT / GPL |
+| Shopify, commercetools, BigCommerce | Hosted commerce platforms | Proprietary SaaS |
+| Zammad, Chatwoot, FreeScout, osTicket | Open-source help desks (support module neighbours) | AGPL / MIT / AGPL / GPL |
+
+**[FACT]** Each mature open-source platform above has years of catalog, checkout and plugin work, plus an existing community. **[HYPOTHESIS]** None ships three-way reconciliation of its own orders against provider settlements and bank deposits as a core feature. They stop at "payment captured" and leave settlement to accounting tools. Discovery task D-02 (Part 20) re-checks this before any public claim.
+
+**Implication:** CommerceOS will not win on catalog depth, theme ecosystem or plugin count, and must not try. **Feature parity with mature platforms is an explicit non-goal.**
+
+### 9.3 Differentiation thesis for the full scope
+
+All points are **[HYPOTHESIS]** until validated.
+
+| # | Differentiator | Why only an integrated platform can do it well |
+|---|---|---|
+| H1 | **Money-correct by construction.** Every order's money is traced from checkout → capture → payout → bank deposit, with an exception raised for anything that does not arrive. | The platform owns both the order and the payment, so each order matches its capture by ID instead of by heuristic rules |
+| H2 | **Explainable money everywhere.** Price quotes, discounts and tax are deterministic and carry a stored explanation ("why did this customer pay 1,234.50?"), using the same trace discipline as reconciliation. | Pricing is computed in one service from versioned rules, so a quote can be replayed exactly like a reconciliation run |
+| H3 | **Support with money evidence.** A ticket such as "charged but not refunded" links to the order, the payment intent, the refund and the reconciliation exception: one evidence chain from complaint to bank. | The help desk lives on the same event backbone as payments and reconciliation |
+| H4 | **Adopt one module at a time.** Reconciliation runs standalone on Shopify, WooCommerce or any CSV export, without the store. The store runs without reconciliation. | Bounded contexts communicate only through published events and contracts (ADR-001) |
+| H5 | **South Asian payments first-class.** SSLCommerz (and later bKash) supported in checkout *and* in reconciliation. | Most global open-source platforms treat these as third-party plugins **[TO VERIFY]** |
+
+**One-line positioning (revised):**
+> *The open-source commerce platform that can prove where every unit of money went: from checkout to bank deposit, explained, replayable and auditable. Adopt the whole store, or just the reconciliation engine alongside the store you already run.*
+
+### 9.4 Two adoption paths, ranked honestly
+
+| Path | Who | Realistic adoption **[HYPOTHESIS]** |
+|---|---|---|
+| **A. Reconciliation standalone** (`cos` CLI, or reconciliation services next to an existing store) | Existing multi-provider merchants, fintech and platform teams | **Most likely source of real users.** No re-platforming; the original wedge from §§1–8 is unchanged |
+| **B. Full platform** | New stores, agencies starting new builds, developers studying the reference architecture | Smaller and slower. Moving a store to a new platform is expensive, and incumbents are strong |
+
+Path A stays the primary route to real-world validation. Path B is built fully and is the main showcase of the architecture, but its success is not measured by migrations from incumbents.
+
+### 9.5 Costs of the wider scope
+
+| Cost | Size | Mitigation |
+|---|---|---|
+| Specification and build effort | Roughly 3× the reconciliation-only scope **[estimate, not measured]** | Releases R1–R3 (Part 01 §1.15); each release is complete and demonstrable on its own |
+| Single-maintainer bus factor | Worse: 15 services | Hexagonal layout and one template per language; contributor docs per service; recruit a co-maintainer for the commerce modules |
+| PCI and security surface | Checkout handles payments | Hosted fields / hosted page only; no card data on CommerceOS servers; `payments` is the only money mover (ADR-003) |
+| Shopper-facing quality expectations (performance, accessibility, SEO) | New compared with the reconciliation-only scope | The reference storefront is deliberately minimal and headless. Core Web Vitals and WCAG 2.2 AA targets in Part 04 |
+| Focus dilution away from the differentiator | High | Reconciliation stays the core subdomain (Part 05 §5.1); every commerce module must publish the events reconciliation needs |
+
+### 9.6 Additional assumptions to validate
+
+| # | Assumption | How to validate | Kill / pivot signal |
+|---|---|---|---|
+| V7 | Merchants or agencies would start a *new* store on an open-source platform because it reconciles money | 6–8 interviews with agencies and new merchants; show the money-trail demo | Nobody ranks reconciliation in their top three platform-choice criteria |
+| V8 | Support agents value order-and-money evidence inside the ticket | Show the evidence-panel mock to 3–5 support leads | They already get it from their store admin and would not switch tools |
+| V9 | Deterministic, explainable pricing matters to merchants (disputes about promotion stacking, tax) | Ask merchants about the last pricing complaint they could not explain | No recurring pricing disputes reported |
+| V10 | The integrated platform does not slow the reconciliation-standalone path | Track time-to-first-reconciliation for the CLI path across releases | The CLI quickstart regresses because of platform coupling |
+
+**If V7 fails**, the commerce modules continue as a reference implementation and showcase, and positioning puts path A first. **If V10 fails**, that is a defect: fix it before shipping any further commerce module.
+
+### 9.7 Recommendation (current)
+
+**Proceed with the full CommerceOS platform**, with these constraints:
+
+- **Core subdomain:** reconciliation and money correctness remain the core subdomain and get the most design rigour. Commerce modules are supporting subdomains that *feed* it (Part 05 §5.1).
+- **Release order:**
+  - **R1:** the buy flow, payments and reconciliation of its own orders.
+  - **R2:** post-purchase operations and support.
+  - **R3:** marketplace, B2B, subscriptions and the AI additions.
+- **Non-goals:**
+  - feature parity with mature commerce platforms;
+  - a theme or plugin marketplace;
+  - a general ledger;
+  - payment routing or orchestration across providers;
+  - storing card data (no PAN, ever);
+  - acting as a payment processor;
+  - GL close.
+- **Gate:** V1, V2 and V10 still gate path A exactly as in §7. V7 decides how prominently path B is positioned, not whether it is built.

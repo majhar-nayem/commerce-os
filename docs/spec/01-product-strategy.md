@@ -1,19 +1,25 @@
 # 01 — Product Strategy
 
-> Status: **Draft v0.1** (batch A) · Depends on: [00 — Critical evaluation](00-critical-evaluation.md), [Glossary](glossary.md)
+> Status: **Draft v0.2** (batch A; scope widened in batch B1, 2026-12-20) · Depends on: [00 — Critical evaluation](00-critical-evaluation.md), [Glossary](glossary.md)
 > Evidence labels: **[FACT]**, **[HYPOTHESIS]**, **[TO VERIFY]** — see Part 00.
 
 ---
 
 ## 1.1 Product vision
 
-**Long term (CommerceOS):** an open-source, self-hostable operations layer for commerce money flows — from order to payment to payout to bank — that any team can adopt one module at a time, without replacing the systems they already run.
+**CommerceOS:** an open-source, self-hostable commerce platform (catalog, checkout, payments, orders, fulfilment, returns, customers and support) that can **prove where every unit of money went**, from the shopper's checkout to the merchant's bank deposit. Each module can be adopted on its own. In particular, the reconciliation engine runs alongside a store the merchant already has (Part 00 §9.4, path A).
 
-**First product (CommerceOS Reconcile):** every unit of money a merchant expects is either *accounted for* or *explained as an open exception with evidence* — across every provider, every payout and every bank deposit.
+**The promise:** every unit of money a merchant expects is either *accounted for* or *explained as an open exception with evidence*, across every provider, payout and bank deposit. Every price a shopper pays, and every support answer about money, can be traced to that same evidence.
 
-Vision test: a finance lead can open any bank deposit and, within one minute, see exactly which orders, fees, refunds and disputes produced it, and which items are still unexplained and why.
+Vision tests:
+
+- A finance lead opens any bank deposit and, within one minute, sees exactly which orders, fees, refunds and disputes produced it, and which items are still unexplained and why.
+- A support agent opens a "charged but not refunded" ticket and sees the order, payment, refund and its settlement status on one screen, without opening the provider dashboard.
+- A merchant asks "why did this customer pay this price?" and gets the price list, promotions and tax rules that produced it, replayed exactly.
 
 ## 1.2 Problem statement
+
+**Commerce platforms stop at "payment captured".** **[HYPOTHESIS, consistent with Part 00 §9.2]** Settlement, fees, refunds that land in later payouts, disputes, bank deposits, and the support conversations about all of them happen outside the store, in provider dashboards, spreadsheets and separate help-desk tools. CommerceOS is a store that treats the rest of the money's journey as part of the product. The rest of this section describes the reconciliation problem, which remains the core of that journey.
 
 Merchants and platforms that accept payments through more than one provider receive **net settlements**. One bank credit can bundle hundreds or thousands of captures, minus provider fees, refunds, chargebacks and reserves, plus or minus FX conversion and adjustments — settled on provider-specific schedules, cut-off times and time zones. The merchant's own order system knows none of this.
 
@@ -36,6 +42,9 @@ Problem statement in one sentence:
 | S2 Fintech and platform engineering teams | Marketplaces, payment facilitators, fintechs operating money flows on behalf of others | Need an embeddable, auditable engine; likely contributors | **Primary** |
 | S3 Agencies and freelance developers serving merchants | Build and maintain commerce stacks for clients | Distribution channel; build connectors | Secondary |
 | S4 Accountants / bookkeepers | Serve several small merchants | Value exports and reports; low technical capacity | Later |
+| S5 New stores and the agencies that build them | Starting a store, or rebuilding one, and choosing a platform | Full-platform adoption path (Part 00 §9.4, path B); validates V7 | **Primary for the platform** |
+| S6 Support teams at merchants | Answer shopper questions about orders, delivery, returns and money | Support module; validates V8 | Secondary |
+| End users (not buyers) | Shoppers using the storefront | Their experience determines whether merchants adopt the platform: speed, accessibility, trust | Served through S1/S5 |
 | Out of scope | Enterprises with ERP-native close tools; single-provider Stripe-only merchants with simple flows | Well served or low incremental value | — |
 
 GMV bands are **[HYPOTHESIS]**: below the lower band, volume is often too small for reconciliation to hurt; above the upper band, enterprise tools are affordable.
@@ -73,6 +82,28 @@ Personas are **constructed hypotheses**, not research results. Each will be repl
 - Internal or external auditor who must verify that a period's reconciliation is complete and that resolutions were authorised.
 - **Needs:** immutable audit trail, who-did-what-when, reproducible run results.
 
+### P5 — Rina, shopper (end user)
+
+- Buys on a phone over a mobile connection; pays with a local card or a mobile wallet (SSLCommerz), sometimes an international card.
+- **Jobs:** find a product, pay safely, know when it arrives, return it easily, get her refund.
+- **Frustrations:** slow pages; checkout failing after payment was taken; refunds that "were sent" but do not appear for weeks with no explanation.
+- **Success looks like:** fast pages, clear prices including tax and shipping, and a refund status that shows where her money is.
+
+### P6 — Tanvir, support agent (S6)
+
+- Answers 60–100 tickets a day by email and chat for a mid-size store.
+- **Jobs:** answer "where is my order / my refund?" quickly and correctly; start returns; escalate payment problems.
+- **Frustrations:** switching between the store admin, the provider dashboard and the help desk; telling a customer "the refund was sent" without being able to prove it.
+- **Success looks like:** order, shipment, payment and refund status on the ticket; replies that cite real data; refunds started from the ticket under the approval rules.
+- **Constraints:** must not see card data; must not be able to refund above the approval threshold alone.
+
+### P7 — Kamal, store manager (S5)
+
+- Runs the catalog, prices, promotions and stock for a new online store built by an agency.
+- **Jobs:** publish products, run a promotion without losing money, avoid overselling, see sales.
+- **Frustrations:** promotions that stack unexpectedly; stock that goes negative during a sale.
+- **Success looks like:** a promotion preview ("what will this cost us if 1,000 orders use it?"), stock that cannot oversell, and a dashboard he trusts.
+
 ## 1.5 Existing alternatives
 
 Summarised from Part 00 §4; all third-party claims **[TO VERIFY]**.
@@ -86,6 +117,9 @@ Summarised from Part 00 §4; all third-party claims **[TO VERIFY]**.
 | Enterprise close suites (BlackLine, Trintech, ReconArt) | Complete close process | Enterprise price and implementation projects |
 | Open-source ledgers / stacks (Blnk, Formance, Hyperswitch) | Open, developer-friendly | Reconciliation tied to adopting their ledger or routing |
 | In-house scripts | Fit the exact need | Brittle, no audit trail, owned by one engineer |
+| Open-source commerce platforms (Medusa, Saleor, Vendure, Sylius, Spree/Solidus) | Mature catalog and checkout, plugins, community | Stop at payment capture; no built-in settlement-to-bank reconciliation **[HYPOTHESIS]** |
+| Hosted platforms (Shopify, BigCommerce, commercetools) | Fully managed, very large ecosystems | Not self-hostable; money reconciliation left to apps or accounting tools; per-order fees |
+| Help desks (Zendesk, Freshdesk; open-source Zammad, Chatwoot, FreeScout) | Strong ticketing | Order context via integrations; no link to settlement or reconciliation data |
 
 ## 1.6 Competitive differentiation
 
@@ -98,6 +132,10 @@ The four differentiators in Part 00 §5, restated as testable product claims:
 | D3 | A proposed rule change can be replayed against history and diffed before adoption | What-if run produces a diff (newly matched, newly unmatched, changed matches) without mutating live state |
 | D4 | Every decision is explainable | Every reconciliation item has a non-empty decision trace that references a rule version and evidence fields |
 | D5 | Useful without a server | `cos reconcile` runs on CSV exports offline and writes a report |
+| D6 | Orders placed in CommerceOS reconcile without heuristic matching | For the sandbox store, 100% of captures link to their order by ID; every unsettled order after its settlement window raises an exception |
+| D7 | Every price is explainable and replayable | Re-pricing a stored quote with its recorded inputs (price-list version, promotion versions, tax-rule version, cart) reproduces the same totals and quote hash |
+| D8 | Stock cannot oversell | Concurrent-checkout test (Part 15): N buyers racing for the last k units yields exactly k confirmed orders, under failure injection |
+| D9 | Support tickets carry money evidence | A ticket linked to an order shows the payment, refund and reconciliation status, each a link to its source record |
 
 ## 1.7 Core value proposition
 
@@ -107,6 +145,9 @@ The four differentiators in Part 00 §5, restated as testable product claims:
 | Engineers (P2) | "A deterministic, auditable reconciliation engine you can self-host, extend with connectors, and trust in a security review." |
 | Developers (P3) | "Add reconciliation to any client stack in an afternoon." |
 | Auditors (P4) | "Every result reproducible; every resolution attributed and justified." |
+| Shoppers (P5) | "Fast checkout, clear prices, and a refund you can follow." |
+| Support agents (P6) | "Answer money questions with proof, from one screen." |
+| Store managers (P7) | "Run promotions and stock without surprises, and know they reconcile." |
 
 ## 1.8 Why developers and businesses would adopt it
 
@@ -182,6 +223,10 @@ Instrumentation note: the self-hosted product sends **no telemetry by default**.
 | Adoption | External contributors with a merged PR | 1 | 10 |
 | Ecosystem | Provider connectors / CSV profiles | 3 | 8, at least half contributed externally |
 | Quality | Median time to first response on issues | < 3 days | < 2 days |
+| Platform | Stores taking real (non-test) orders on the full platform | 0 (R1 is sandbox-only) | 2 |
+| Platform | Orders from the sandbox store that reconcile automatically (D6) | 100% of settled sandbox orders | 100% on partner stores, or an explained exception |
+| Platform | Oversell incidents (D8) | 0 under the concurrency test suite | 0 in production; each one gets a postmortem |
+| Support | Share of money-related tickets showing linked payment evidence (D9) | Measured on the demo tenant | ≥ 90% on partner data |
 
 Explicitly **not** a success metric on its own: GitHub stars.
 
@@ -194,11 +239,15 @@ Explicitly **not** a success metric on its own: GitHub stars.
 | R3 | An open-source neighbour ships the same differentiators | Medium | Medium | Re-verify competition (D-02); differentiate on payout decomposition + replay + local providers |
 | R4 | A false match causes a user to make a wrong financial decision | Low | Critical | Conservative defaults (no fuzzy auto-match above tolerance), decision traces, review queue for low-confidence matches, correctness test suite, clear disclaimer |
 | R5 | Security incident in a self-hosted deployment (leaked financial data) | Low–medium | Critical | Secure defaults, threat model, no PAN storage, tenant isolation tests, signed releases, SECURITY.md process |
-| R6 | Scope creep toward "platform" before the wedge works | High | High | This spec's non-goals; roadmap gates; every new module needs an ADR and user evidence |
+| R6 | Scope creep beyond the R1–R3 module list | High | High | Platform scope was accepted deliberately (Part 00 §9). Anything beyond §1.15 needs an ADR and user evidence; feature parity with incumbents is a non-goal |
 | R7 | Single-maintainer bus factor | High | Medium | Documentation, design docs, ADRs, contributor onboarding; recruit a co-maintainer by v0.3 |
 | R8 | Employer IP conflict | Low–medium | High | Clean-room policy; author confirms employment terms before publishing |
 | R9 | Provider terms of service restrict API use or report redistribution | Low | Medium | Use official APIs and user-supplied exports only; never redistribute provider data; review provider ToS **[TO VERIFY]** |
 | R10 | AI features erode trust (hallucinated numbers) | Medium | High | AI is optional, read-only, citation-verified, evaluated with a published dataset |
+| R11 | The platform's breadth makes every module shallow | High | High | Release gates: a module ships only when its acceptance criteria (Part 03) and invariants (Part 05) pass; R1 is deliberately narrow |
+| R12 | A checkout defect loses shoppers' money or oversells stock | Medium | Critical | Checkout saga with compensation; inventory reservations with an enforced no-oversell invariant; payment intents with idempotency keys; chaos tests on the buy path |
+| R13 | PCI scope creeps (card data reaches CommerceOS) | Low | Critical | Hosted fields / hosted page only; CI check that no API accepts card-number-shaped fields; `payments` is the only money mover (ADR-003) |
+| R14 | Shopper personal data (addresses, tickets) is leaked or retained too long | Medium | High | Per-field data classification; retention per module; GDPR export/erasure workflow across services; support text redaction |
 
 ## 1.14 Assumptions to validate with real users
 
@@ -215,6 +264,10 @@ Facts vs hypotheses for this part:
 | South Asian providers are poorly served by existing tools | **[HYPOTHESIS]** — V4 |
 | Rule what-if replay is valued | **[HYPOTHESIS]** — V5 |
 | Engineers would embed the engine | **[HYPOTHESIS]** — V6 |
+| Open-source commerce platforms do not reconcile settlements to bank deposits | **[HYPOTHESIS, TO VERIFY]** — D-02 |
+| New stores would choose a platform because it reconciles money | **[HYPOTHESIS]** — V7 |
+| Support agents value money evidence in tickets | **[HYPOTHESIS]** — V8 |
+| Explainable pricing matters to merchants | **[HYPOTHESIS]** — V9 |
 | GMV band USD 0.5M–50M is the sweet spot | **[HYPOTHESIS]** — refine from interviews |
 | Apache-2.0 maximises adoption for this audience | **[HYPOTHESIS, well supported by common practice]** |
 
@@ -228,3 +281,38 @@ Facts vs hypotheses for this part:
 6. What tools have you tried? Why did you stop?
 7. Where are you allowed to process this data? Would you run software on your own machine or server?
 8. If a rule change could be tested against last month before applying it, when would you have used that?
+
+## 1.15 Module scope and releases
+
+Modules map to services as in [ADR-002](../adr/002-module-to-service-mapping.md). Each release is complete and demonstrable on its own. Features listed are *product* scope; numbered requirements with acceptance criteria are in Part 03.
+
+| Module (service) | R1 — buy flow and money trail | R2 — post-purchase and support | R3 — scale-out business models |
+|---|---|---|---|
+| **Catalog** (`catalog`) | Products, variants and options; categories and collections; attributes; media; drafts and publishing; CSV import/export | Scheduled publishing; bundles; SEO fields and sitemaps | Multi-store catalogs; per-channel availability |
+| **Search** (`catalog-indexer`) | Full-text search, filters and facets, sorting | Typo tolerance, synonyms, merchandising rules | Semantic search (with `ai`) |
+| **Pricing & promotions** (`pricing`) | Price lists; multi-currency presentment; discount codes; explainable quotes | Automatic discounts (buy X get Y, tiered, free shipping); usage limits; promotion preview; gift cards and store credit | Customer-group and B2B contract prices |
+| **Tax** (`pricing`) | Tax rules by region; inclusive and exclusive pricing | Exemptions; plug-in port for external tax services | Marketplace facilitator rules **[TO VERIFY per jurisdiction]** |
+| **Inventory** (`inventory`) | Stock per location; reservations with expiry; no oversell | Backorders and pre-orders; low-stock alerts; stock movement history | Multi-warehouse allocation; transfers |
+| **Cart & checkout** (`checkout`) | Guest and signed-in carts; cart merge; shipping and tax quote; checkout saga | Saved carts; abandoned-cart signals | Quotes and purchase orders (B2B) |
+| **Payments** (`payments`) | Stripe and SSLCommerz (sandbox); hosted fields / hosted page; authorise, capture, void; 3-D Secure; webhooks; idempotency | Partial capture on shipment; refunds to card; refund status for shoppers | Split payments for marketplaces; subscriptions billing |
+| **Orders** (`orders`) | Order lifecycle; cancellation before fulfilment; timeline; invoice PDF | Order edits; notes; tags | Marketplace sub-orders per seller |
+| **Fulfilment** (`fulfilment`) | Shipping zones and flat/weight rates | Shipments, partial fulfilment, carrier connector (sandbox), labels, tracking, click-and-collect | Multi-warehouse routing |
+| **Returns** (`orders`) | — | Return requests (RMA), reasons, restocking, exchanges, refund to original method, gift card or store credit; self-service returns portal | Return logistics integrations |
+| **Customers** (`platform`) | Accounts, addresses, order history; GDPR export and erasure | Customer groups; wishlists; marketing consent | B2B company accounts |
+| **Support** (`support`) | — | Email and form channels; tickets with statuses, priority, tags, assignment, merge/split, notes, macros; order and money evidence panel; refunds and returns from a ticket under approval rules; SLAs with business hours; routing rules; help centre; CSAT; reports | Chat widget; AI suggested replies, classification and thread summaries (agent-approved) |
+| **Notifications** (`dispatcher`) | Order confirmation and payment emails; outgoing merchant webhooks | Shipping, return and refund messages; SMS port; template editor | Per-locale templates |
+| **Reconciliation** (`ingestion`, `recon`, `exceptions`) | Everything in Parts 02 and 05 for the reconciliation core; first-party orders and payments as a source; `cos` CLI standalone | Exceptions linked to support tickets | Marketplace split-payout reconciliation |
+| **AI** (`ai`) | — | Exception investigation (milestone M8) | Semantic search, recommendations, product-description drafts (human-approved), support suggested replies |
+| **Analytics** (`analytics`) | Reconciliation reports; basic sales dashboard | Funnel, cohorts, AOV, inventory turnover, support metrics | Seller-level marketplace reports |
+| **Storefront** (app) | Headless Next.js reference store: listing, product page, cart, checkout, account | Order tracking; returns portal; help centre pages | Multi-locale, multi-store |
+| **Admin console** (app) | Catalog, prices, stock, orders, customers, reconciliation screens | Promotions, returns, support agent workspace | Marketplace seller portal |
+
+## 1.16 Non-goals
+
+- **Feature parity with mature commerce platforms**, or a theme or plugin marketplace.
+- **A general ledger**, GL close, or accounting beyond journal-ready exports.
+- **Payment routing or orchestration** across providers. A checkout offers the providers the merchant enables; it does not route for cost or authorisation rate.
+- **Card data on CommerceOS servers:** no PAN and no sensitive authentication data, ever (ADR-003).
+- **Acting as a payment processor**, payment facilitator or merchant of record.
+- **Autonomous AI actions:** the AI never moves money, issues refunds or sends replies to shoppers without a human approving each one.
+

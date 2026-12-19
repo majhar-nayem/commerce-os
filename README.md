@@ -1,9 +1,11 @@
 # CommerceOS
 
-**CommerceOS Reconcile** — an open-source, explainable reconciliation engine: decompose every payout across providers, match deterministically and replayably, and know why — as a CLI on CSVs or a self-hosted service, alongside the stack you already have.
+The open-source commerce platform that can prove where every unit of money went: from checkout to bank deposit, explained, replayable and auditable. Catalog, checkout, payments, orders, fulfilment, returns, customers and support, with reconciliation built in.
+
+Adopt the whole store, or run just the reconciliation engine (**CommerceOS Reconcile**: a CLI on CSV exports or a self-hosted service) alongside the store you already have.
 
 > **Status: specification phase.** No code yet. The specification in [`docs/spec`](docs/spec/README.md) is the source of truth.
 
 - Specification index: [docs/spec/README.md](docs/spec/README.md)
-- Architecture decision records: [docs/adr](docs/adr) *(batch G)*
+- Architecture decision records: [docs/adr](docs/adr/README.md) *(ADR-001–003 now; the full set in batch G)*
 - License: Apache-2.0 *(LICENSE file added before the repository is made public)*

@@ -1,6 +1,6 @@
 # CommerceOS Specification — Index
 
-> The specification is the source of truth while CommerceOS Reconcile is built. Code that disagrees with the spec is a bug in one of them; fix whichever is wrong, in the same PR.
+> The specification is the source of truth while CommerceOS is built. Code that disagrees with the spec is a bug in one of them; fix whichever is wrong, in the same PR.
 > Evidence labels used everywhere: **[FACT]**, **[HYPOTHESIS]**, **[TO VERIFY]**, and for numbers **[MEASURED: hardware, dataset, commit]** vs **[TARGET]**. No benchmark number appears without one of the last two labels.
 
 ## Status
