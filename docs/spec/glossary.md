@@ -20,7 +20,7 @@
 | Term | Definition | Code identifier |
 |---|---|---|
 | **Provider** | An external party that holds or moves the merchant's money: a payment service provider (Stripe, SSLCommerz), a wallet (bKash), or a bank. | `provider` |
-| **Provider account** | A merchant's specific account at a provider (e.g. one Stripe account, one bank account). Amounts are signed relative to an account. | `provider_account` |
+| **Provider account** | A merchant's specific account at a provider (e.g. one Stripe account, one bank account). Amounts are signed relative to an account. The merchant's own order system is also registered as an account (`account_kind = order_source`) so that every record belongs to exactly one account. | `provider_account`, `account_kind` ∈ `psp`, `wallet`, `bank`, `order_source` |
 | **Connector** | Code that obtains data from a provider — via API, webhook, or file — and translates it into CommerceOS records through an anti-corruption layer. | `connector` |
 | **CSV profile** | A declarative mapping from a file format (columns, date formats, sign conventions, decimal handling) to CommerceOS records. A connector for file-only providers. | `csv_profile` |
 | **Source** | The origin type of a record set: `orders`, `provider_transactions`, `payouts`, `bank_statement`. | `source_kind` |
@@ -28,14 +28,14 @@
 | **Snapshot** | The content-addressed set of records produced by one import, stored as Parquet in the snapshot store. Identified by a SHA-256 hash over normalised records. | `snapshot_hash` |
 | **External ID** | The identifier a provider or the merchant's system assigns to a record (e.g. Stripe `txn_…`). Unique per *(provider account, record kind, external ID)*. | `external_id` |
 | **Order** | The merchant's own record of a sale, as exported from their order system. CommerceOS does not manage orders in v0.x; it imports them. | `order` |
-| **Provider transaction** | Any event that changes the merchant's balance at a provider account: capture, refund, fee, dispute, dispute reversal, reserve hold/release, adjustment, FX, payout. Corresponds to a "balance transaction" in some providers. | `provider_transaction` |
+| **Provider transaction** | Any event, other than a payout, that changes the merchant's balance at a provider account: `capture`, `refund`, `refund_failure`, `fee`, `dispute`, `dispute_reversal`, `reserve_hold`, `reserve_release`, `payout_return` (funds of a failed payout returned to the balance), `adjustment`. Currency conversion is recorded as FX attributes on the transaction, not as a separate kind. Corresponds to a "balance transaction" in some providers. | `provider_transaction`, `kind` |
 | **Capture** | A provider transaction that moves a customer's payment into the merchant's provider balance. (Authorisations that never capture do not affect balance and are not provider transactions.) | `kind = capture` |
 | **Refund** | Return of captured funds to the customer; decreases the provider balance. May be partial; may settle in a later payout than its capture. | `kind = refund` |
 | **Dispute (chargeback)** | A customer-initiated reversal; debits the balance (`dispute`) and may later credit it back (`dispute_reversal`). | `kind = dispute`, `dispute_reversal` |
 | **Fee** | A provider charge. Either embedded in a transaction (`fee_minor` on a capture) or a standalone transaction (monthly fee, dispute fee). | `fee_minor`, `kind = fee` |
 | **Reserve** | Funds held back by the provider (`reserve_hold`) and later released (`reserve_release`). | `kind = reserve_hold`, `reserve_release` |
 | **Adjustment** | Any other provider-initiated balance change, with a provider-supplied reason. | `kind = adjustment` |
-| **Payout** | Transfer of funds from the provider balance to a bank account. Appears as a negative provider transaction on the provider account and (later) as a positive bank statement line. A payout *contains* the provider transactions it settles. | `payout` |
+| **Payout** | Transfer of funds from the provider balance to a bank account. A record type of its own (not a provider-transaction kind), with a non-positive amount on the provider account and, later, a positive bank statement line on the bank account. A payout *contains* the provider transactions it settles (membership via `payout_external_id`). | `payout` |
 | **Settlement** | The provider's grouping of transactions into a payout. Used informally; the modelled concept is the payout and its member transactions. | — |
 | **Bank statement line** | One credit or debit on a bank account, from a bank export or feed. | `bank_statement_line` |
 | **Settlement date** | The calendar date on which the provider considers a transaction settled, in the provider's settlement time zone. | `settlement_date` |
