@@ -62,7 +62,7 @@ SRC=$(uid 00000000d0d9)     # first-party order source
 LOC=$(uid 00000000d101)     # stock location
 IMP=$(uid 00000000d0f1)     # import that brought the race order in
 
-for db in inventory pricing payments ingestion; do
+for db in inventory pricing payments ingestion checkout; do
   sql "$db" "INSERT INTO replica_merchants VALUES ('$T', '$M', 'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '$(uid 00000000d0e1)', now())"
 done
 for db in payments ingestion; do
@@ -198,6 +198,37 @@ read -r ok bad dl oos < <(race ingestion "
 check "INV-O-1 $WORKERS sessions each add a full tender to an unpaid order: exactly 1 succeeds" "$ok" 1
 check "INV-O-1 tender total after the race" \
   "$(sql ingestion "SELECT sum(amount_minor) FROM order_tenders WHERE order_id = '$(uid 00000000c601)'")" 10000
+
+# ---------------------------------------------------------------------------
+# checkout: at most one order per checkout (INV-CK-1) — after an ambiguous PlaceOrder, every orchestrator
+# replica resumes the same checkout and records "its" order. Naive writers, no WHERE guard on status.
+# ---------------------------------------------------------------------------
+CK=$(uid 00000000c701)
+sql checkout "
+  BEGIN;
+  INSERT INTO checkouts (tenant_id, id, merchant_id, cart_ref, cart_version, idempotency_key, currency, expires_at)
+    VALUES ('$T', '$CK', '$M', 'cart#race', 1, 'start:race', 'BDT', now() + interval '30 minutes');
+  INSERT INTO checkout_steps (tenant_id, checkout_id, step, idempotency_key, state)
+    SELECT '$T', '$CK', s, 'checkout:$CK:' || s, 'succeeded' FROM unnest(ARRAY['quote', 'reserve_stock', 'create_payment_intent']) s;
+  UPDATE checkouts SET quote_id = '$(uid 00000000c711)', quote_hash = sha256('race-q'), quote_total_minor = 5000,
+         quote_expires_at = now() + interval '15 minutes', payment_intent_id = '$(uid 00000000c721)', status = 'awaiting_payment'
+   WHERE id = '$CK';
+  UPDATE checkouts SET status = 'placing_order', payment_status_seen = 'authorised', payment_amount_seen_minor = 5000
+   WHERE id = '$CK';
+  INSERT INTO checkout_steps (tenant_id, checkout_id, step, idempotency_key, state, error_code)
+    VALUES ('$T', '$CK', 'place_order', 'checkout:$CK:place_order', 'started', NULL);
+  UPDATE checkout_steps SET state = 'unknown', error_code = 'deadline_exceeded' WHERE checkout_id = '$CK' AND step = 'place_order';
+  COMMIT;" >/dev/null
+read -r ok bad dl oos < <(race checkout "
+  BEGIN;
+  UPDATE checkout_steps SET state = 'succeeded', remote_ref = 'ord_{i}' WHERE checkout_id = '$CK' AND step = 'place_order';
+  UPDATE checkouts SET status = 'completed', order_id = ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid, placed_at = now()
+   WHERE id = '$CK';
+  COMMIT;")
+check "INV-CK-1 $WORKERS replicas each record an order for one checkout: exactly 1 succeeds" "$ok" 1
+check "INV-CK-1 the step log and the checkout name the same single order" \
+  "$(sql checkout "SELECT (SELECT remote_ref FROM checkout_steps WHERE checkout_id = '$CK' AND step = 'place_order')
+                      = 'ord_' || ltrim(right(order_id::text, 12), '0') FROM checkouts WHERE id = '$CK'")" t
 
 if (( fails > 0 )); then
   echo "concurrency: $fails race check(s) failed"; exit 1
