@@ -3,6 +3,8 @@
 > Status: **Draft v0.1** (batch B) · Depends on: [05 — Domain model](05-domain-model.md), [08 — Database design](08-database-design.md), [Glossary](glossary.md)
 > Workflow IDs (`WF-nn`) are referenced by feature IDs in Part 03 and by end-to-end tests in Part 15. Personas P1–P4 are defined in Part 01 §1.4.
 > All time and size targets in acceptance criteria are **[TARGET]** values until measured (Part 17).
+>
+> **Pending (batch B3):** commerce and support workflows. Where a workflow below has ingestion execute a refund, the executor is now `payments` ([ADR-003](../adr/003-payments-owns-money-movement.md)).
 
 ---
 

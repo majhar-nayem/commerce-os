@@ -1,6 +1,6 @@
 # 05 — Domain-Driven Design
 
-> Status: **Draft v0.1** (batch B) · Depends on: [Glossary](glossary.md), [Money rules](money-and-rounding.md), [00](00-critical-evaluation.md)
+> Status: **Draft v0.2** (batch B; commerce contexts added in batch B1, 2026-12-20) · Depends on: [Glossary](glossary.md), [Money rules](money-and-rounding.md), [00](00-critical-evaluation.md)
 > Normative keywords: **MUST**, **MUST NOT**, **SHOULD**. Invariants are numbered `INV-<context>-<n>` and are referenced by tests (Part 15) and schema constraints (Part 08).
 
 ---
@@ -17,6 +17,15 @@
 | Identity, tenancy, access | Generic | Standard problem; uses OIDC and conventional RBAC. |
 | Audit | Generic | Standard pattern (append-only, hash-chained); critical but not novel. |
 | Outbound notifications (webhooks) | Generic | Standard delivery problem. |
+| Payments and money movement | **Core** | Every unit of money starts here; idempotency, unknown outcomes and the PCI boundary must be right first time (ADR-003). |
+| Pricing, promotions and tax | **Core** (explainability) | Deterministic, explainable quotes are a differentiator (Part 00 §9.3, H2). |
+| Orders and returns | Supporting | Essential, but well understood; the money invariants are what need rigour. |
+| Inventory | Supporting | The no-oversell invariant is critical; the rest is standard. |
+| Cart and checkout | Supporting | Orchestration and resilience rather than novel domain logic. |
+| Catalog and search | Supporting | Standard; search uses OpenSearch rather than anything built in-house. |
+| Fulfilment | Supporting | Carrier integrations behind a port. |
+| Support (help desk) | Supporting | Its value is the link to money evidence (H3), not ticketing itself. |
+| Customers | Generic | Standard identity, consent and erasure. |
 
 Investment rule: core subdomains get the most design rigour, property-based tests and review. Generic subdomains use standard solutions (OIDC provider, conventional RBAC) instead of invention.
 
@@ -24,20 +33,84 @@ Investment rule: core subdomains get the most design rigour, property-based test
 
 Each bounded context is owned by exactly one service. A service owns its database; no service reads another service's database.
 
+Modules are mapped to services by [ADR-002](../adr/002-module-to-service-mapping.md): 15 services and 2 applications.
+
 | Context | Service | Language | Owns (system of record) |
 |---|---|---|---|
-| Identity & Tenancy | `platform` | TypeScript | tenants, merchants, users, roles, role bindings, API keys, provider-account registry, audit log |
-| Ingestion | `ingestion` | Go | connectors, CSV profiles, imports, canonical records (orders, provider transactions, payouts, bank statement lines), Parquet snapshots, provider-webhook inbox, provider actions |
+| Identity & Tenancy, Customers | `platform` | TypeScript | tenants, merchants, users, roles, role bindings, API keys, provider-account registry, audit log; customers, addresses, consent, erasure requests (§5.14.1) |
+| Catalog & Search | `catalog` (+ `catalog-indexer`) | Go | products, variants, categories, collections, media, catalog imports; OpenSearch indexes (derived) |
+| Pricing, Promotions & Tax | `pricing` | TypeScript | price lists, promotions, discount codes and redemptions, tax rules, shipping rates, stored-value instruments, quotes |
+| Inventory | `inventory` | Go | stock locations, stock items, reservations, stock movements |
+| Checkout | `checkout` | TypeScript | carts (DynamoDB / Redis), checkouts and their saga state (Postgres) |
+| Payments | `payments` | Go | payment intents, refunds, provider webhooks inbox (ADR-003) |
+| Orders & Returns | `orders` | TypeScript | orders, order lines, tenders, adjustments, return requests, order refunds, invoices |
+| Fulfilment | `fulfilment` | Go | fulfilment orders, shipments, pickups, carrier inbox |
+| Support | `support` | TypeScript | tickets, messages, SLA policies, routing rules, macros, help-centre articles, CSAT |
+| Ingestion | `ingestion` | Go | connectors (including the built-in `commerceos` connector, §5.14.12), CSV profiles, imports, canonical records (orders, provider transactions, payouts, bank statement lines), Parquet snapshots, provider-webhook inbox. *Provider actions moved to `payments` (ADR-003).* |
 | Reconciliation | `recon` (control API + workers) | Go | rule sets and versions, reconciliation scopes, runs, open-items snapshots, match groups, items, decision traces, payout decompositions, manual directives |
 | Exceptions | `exceptions` | TypeScript | exceptions, occurrences, assignments, comments, resolutions, approvals, resolution sagas |
-| Notifications | `dispatcher` | Go | webhook endpoints, subscriptions, deliveries, attempts |
-| Investigation | `ai` | Python | investigations, tool calls, citations, suggested actions, evaluation records |
+| Notifications | `dispatcher` | Go | webhook endpoints, subscriptions, deliveries, attempts; message templates and customer messages (§5.14.10) |
+| Investigation & assistance | `ai` | Python | investigations, tool calls, citations, suggested actions, evaluation records; embeddings and support drafts (§5.14.11) |
 | Analytics | `analytics` (projector + query API) | Python | ClickHouse read models (derived, rebuildable) |
-| — | `console` | TypeScript (React) | nothing (pure client) |
+| — | `console` | TypeScript (React) | nothing (pure client): admin, reconciliation and support agent workspace |
+| — | `storefront` | TypeScript (Next.js) | nothing (pure client of the public storefront API) |
 
 Audit is a context inside `platform`, run as a separate deployment (`platform-audit-writer`) so that audit ingestion scales and fails independently of the API.
 
-### Context map
+### Context map — whole platform
+
+```mermaid
+flowchart LR
+  subgraph Apps
+    SF[storefront]
+    CON[console]
+  end
+  subgraph Commerce
+    CAT[catalog<br/>+ indexer]
+    PRI[pricing]
+    INV[inventory]
+    CHK[checkout]
+    PAY[payments]
+    ORD[orders]
+    FUL[fulfilment]
+    SUP[support]
+  end
+  subgraph Reconciliation core
+    ING[ingestion]
+    REC[recon]
+    EXC[exceptions]
+  end
+  subgraph Shared
+    PLAT[platform<br/>identity, customers, audit]
+    DIS[dispatcher]
+    AI[ai]
+    ANA[analytics]
+  end
+  PSP[Payment providers]
+  CAR[Carriers]
+
+  SF & CON --> PLAT
+  CHK -- "gRPC: quote, reserve, place" --> PRI & INV & ORD
+  CHK -- "command: authorise" --> PAY
+  PAY -- "ACL: provider adapters (write)" --> PSP
+  PSP -- "ACL: read-only sync" --> ING
+  FUL -- "ACL: carrier adapters" --> CAR
+  ORD -- "orders.v1" --> FUL & ING & SUP & DIS
+  PAY -- "payments.v1" --> CHK & ORD & ING
+  ORD -- "refund command" --> PAY
+  EXC -- "refund command" --> PAY
+  SUP -- "commands: return, refund" --> ORD
+  SUP -. "read-only gRPC: evidence panel" .-> ORD & PAY & FUL & EXC
+  CAT -- "catalog.products.v1" --> PRI & INV
+  ING -- "ImportCommitted" --> REC
+  REC -- "RunCompleted" --> EXC
+  Commerce & ING & REC & EXC -- events --> ANA
+  AI -. "read-only gRPC" .-> ORD & EXC & SUP & CAT
+```
+
+The detailed map of the reconciliation core is below; the commerce contexts are specified in §5.14.
+
+### Context map — reconciliation core
 
 ```mermaid
 flowchart LR
@@ -68,7 +141,9 @@ flowchart LR
   ING -- "published language: ImportCommitted + snapshots" --> REC
   REC -- "published language: RunCompleted + findings" --> EXC
   EXC -- "customer/supplier: directives (gRPC)" --> REC
-  EXC -- "customer/supplier: provider actions (command topic)" --> ING
+  PAYS[payments]
+  EXC -- "customer/supplier: refund commands (ADR-003)" --> PAYS
+  PAYS -- "refund outcomes" --> EXC
   ING & REC & EXC -- "events" --> ANA
   ING & REC & EXC -- "events" --> NOT
   NOT -- "HTTP webhooks" --> SUB
@@ -83,6 +158,7 @@ Relationship notes:
 - **Ingestion is an anti-corruption layer** for every external data source. Nothing outside Ingestion ever sees a provider's native format.
 - **Reconciliation consumes Ingestion's published language** (canonical record schema + snapshots) as a downstream conformist: if the canonical schema changes, Reconciliation adapts. The canonical schema is versioned (`record_schema_version`) for that reason.
 - **Exceptions is a customer of Reconciliation**: it asks the engine to apply human decisions (manual directives); the engine decides how.
+- **Exceptions is a customer of Payments** for refunds (ADR-003); ingestion no longer moves money.
 - **Investigation is a read-only consumer.** It can *propose* resolutions to Exceptions; it cannot write to any other context.
 
 ## 5.3 Shared kernel (deliberately small)
@@ -110,7 +186,7 @@ Anything else is owned by one context and translated at the boundary. Rationale:
 | `ApiKey` | hashed secret, prefix, roles, expiry | INV-T-7 Secrets are stored only as hashes and shown once on creation. |
 | `AuditLogEntry` *(Audit sub-context)* | actor, action, subject, before/after refs, `prev_hash`, `hash` | INV-A-1 Append-only. INV-A-2 Per tenant, entries form a hash chain ordered by `seq` with no gaps. INV-A-3 Entries are accepted only from producers authorised for that event type (topic ACLs + envelope `source`). |
 
-Roles (initial): `viewer`, `reconciler` (work exceptions, propose resolutions), `approver` (approve resolutions), `rule_author` (create and activate rule-set versions), `integrator` (connectors, API keys, webhooks), `admin`. Permission matrix in Part 13.
+Roles (initial): `viewer`, `reconciler` (work exceptions, propose resolutions), `approver` (approve resolutions and refunds above threshold), `rule_author` (create and activate rule-set versions), `integrator` (connectors, API keys, webhooks), `admin`; commerce roles `merchandiser` (catalog, prices, promotions), `inventory_manager`, `order_manager` (orders, cancellations, returns), `fulfilment_operator`; support roles `support_agent`, `support_lead` (routing, SLA policies, macros, articles). Customers are not users and can hold none of these roles (§5.14.1). Permission matrix in Part 13.
 
 ## 5.5 Ingestion context (`ingestion`)
 
@@ -122,7 +198,7 @@ Roles (initial): `viewer`, `reconciler` (work exceptions, propose resolutions), 
 | `CsvProfile` | column mapping, `SignConvention`, `DecimalMark`, `ExcessPrecisionPolicy`, date formats; immutable versions | Declarative parser for file sources. |
 | `Import` | `ImportSource` (`file_upload` \| `api_sync` \| `webhook_batch`), `ImportError` list, counts, `SnapshotHash`, `snapshot_uri` | One ingestion unit. |
 | `CanonicalRecord` (4 typed variants) | `Order`, `ProviderTransaction`, `Payout`, `BankStatementLine`; each with `NaturalKey`, `ContentHash`, `revision` | The published language consumed by other contexts. |
-| `ProviderAction` | `ActionKind` (`refund` initially), `ProviderIdempotencyKey`, `ActionOutcome` | A money-moving call to a provider, executed only on an approved command from Exceptions. Lives here because Ingestion holds provider credentials and connector code. |
+| ~~`ProviderAction`~~ | — | **Moved to `payments` as `Refund`** ([ADR-003](../adr/003-payments-owns-money-movement.md)). Ingestion holds only read-only provider credentials. |
 | `InboxMessage` | provider event ID, received-at, processing status | De-duplication of provider webhooks. |
 
 ### Import lifecycle
@@ -151,11 +227,11 @@ stateDiagram-v2
 - **INV-I-4** Sign constraints per record kind hold (M1.5); embedded fees satisfy `net = gross + fee` (M1.6).
 - **INV-I-5** A snapshot is content-addressed: its object key derives from `snapshot_hash`, so writing it twice is idempotent.
 - **INV-I-6** A payout's amount should equal the negated sum of its member provider transactions *as reported by the provider*. A mismatch is **not** rejected at ingestion (it is a provider fact); it is flagged as a data-quality finding and becomes a `payout_residual` exception in Reconciliation.
-- **INV-I-7** A `ProviderAction` executes at most once per `ProviderIdempotencyKey`; the key is sent to the provider where supported (Stripe supports idempotency keys **[FACT, TO VERIFY current semantics]**).
+- **INV-I-7** *(moved)* Exactly-once provider actions are now INV-PAY-2 in `payments`. Ingestion's provider credentials are read-only, and a connector that is configured with a write-capable key fails its health check.
 
 ### Domain events (published)
 
-`ImportCommitted`, `ImportFailed`, `RecordRevised` (only for records that already existed), `ConnectorSyncFailed`, `ProviderActionSucceeded`, `ProviderActionFailed`, `ProviderActionOutcomeUnknown`.
+`ImportCommitted`, `ImportFailed`, `RecordRevised` (only for records that already existed), `ConnectorSyncFailed`. (Provider-action outcomes are now `RefundSucceeded`, `RefundFailed` and `RefundOutcomeUnknown` from `payments`.)
 
 ## 5.6 Reconciliation context (`recon`) — the core
 
@@ -325,7 +401,7 @@ stateDiagram-v2
 | `mark_resolved_externally` | No engine effect; records an external reference (e.g. accounting entry ID) | Above threshold | None |
 | `expected_later` | Snooze until a date | No | None |
 | `dismiss_false_positive` | Suppress the fingerprint (with expiry) | Above threshold | None |
-| `refund_customer` *(P1)* | `ProviderAction` refund via Ingestion | **Always** | Provider action → await provider transaction in a later import |
+| `refund_customer` *(P1)* | `RequestRefund` command to `payments` (ADR-003). For a first-party order the command goes to `orders` instead, which allocates across tenders (M9.9) | **Always** | Refund → await provider transaction in a later import |
 
 ### 5.7.5 Invariants
 
@@ -338,13 +414,13 @@ stateDiagram-v2
 
 ### 5.7.6 Events
 
-`ExceptionOpened`, `ExceptionOccurred`, `ExceptionAssigned`, `ResolutionProposed`, `ResolutionApproved`, `ResolutionRejected`, `ResolutionApplying`, `ExceptionResolved`, `ExceptionDismissed`, `ExceptionReopened`; command: `ProviderActionRequested`.
+`ExceptionOpened`, `ExceptionOccurred`, `ExceptionAssigned`, `ResolutionProposed`, `ResolutionApproved`, `ResolutionRejected`, `ResolutionApplying`, `ExceptionResolved`, `ExceptionDismissed`, `ExceptionReopened`; command: `RequestRefund` (to `payments.commands.v1`).
 
 ## 5.8 Other contexts (summary)
 
 | Context | Aggregates | Key invariants |
 |---|---|---|
-| Notifications | `WebhookEndpoint` (URL, secret, event filter, status), `Delivery` (event ID, endpoint, attempts, status) | INV-N-1 Each *(endpoint, event)* is delivered at least once with a stable `webhook-id`; receivers de-duplicate. INV-N-2 Every payload is signed (HMAC-SHA256 with timestamp). INV-N-3 Endpoint URLs must resolve only to public addresses (SSRF guard, Part 13). |
+| Notifications | `WebhookEndpoint` (URL, secret, event filter, status), `Delivery` (event ID, endpoint, attempts, status) | INV-N-1 Each *(endpoint, event)* is delivered at least once with a stable `webhook-id`; receivers de-duplicate. INV-N-2 Every payload is signed (HMAC-SHA256 with timestamp). INV-N-3 Endpoint URLs must resolve only to public addresses (SSRF guard, Part 13). INV-N-4 A customer message is sent at most once per *(event ID, template)*, so replaying events never re-sends emails. |
 | Investigation | `Investigation` (subject, status, tool-call log, answer, citations), `SuggestedAction` | INV-AI-1 Every money figure in an answer has a citation verified against source data. INV-AI-2 Tools are read-only and authorised as the requesting user. INV-AI-3 Suggested actions are inert until a human proposes them in Exceptions. |
 | Analytics | Projections only | INV-AN-1 Every projection is rebuildable from events + snapshots; never a system of record. |
 
@@ -372,16 +448,28 @@ stateDiagram-v2
 | `platform.audit.v1` | all | `tenant_id` | hash chain per tenant | audit-writer |
 | `ingestion.imports.v1` | ingestion | `merchant_id` | import order per merchant | recon, analytics, dispatcher |
 | `ingestion.records.v1` | ingestion | `merchant_id` | revisions per merchant | recon, exceptions, analytics |
-| `ingestion.actions.v1` | ingestion | `merchant_id` | outcome after request | exceptions |
+
 | `recon.runs.v1` | recon | `scope_id` | run order per scope | exceptions, analytics, dispatcher |
 | `recon.rules.v1` | recon | `scope_id` | activation order | analytics, dispatcher |
 | `exceptions.v1` | exceptions | `merchant_id` | lifecycle per exception | analytics, dispatcher, ai |
-| `exceptions.commands.v1` | exceptions | `merchant_id` | provider actions per merchant | ingestion |
+| `exceptions.commands.v1` | exceptions | `merchant_id` | refund requests per merchant | payments, orders |
+| `platform.customers.v1` | platform | `customer_id` | consent and erasure per customer | orders, support, dispatcher, analytics, every PII holder (erasure) |
+| `catalog.products.v1` | catalog | `product_id` | changes per product | catalog-indexer, pricing, inventory, analytics, ai |
+| `pricing.v1` | pricing | `merchant_id` | activation order | catalog-indexer, analytics, ingestion (stored-value redemptions) |
+| `inventory.stock.v1` | inventory | `variant_id` | stock changes per variant | catalog-indexer, analytics, dispatcher (low stock) |
+| `checkout.v1` | checkout | `checkout_id` | steps per checkout | analytics |
+| `payments.v1` | payments | `payment_intent_id` | lifecycle per intent (refunds included) | checkout, orders, ingestion, exceptions, analytics |
+| `payments.commands.v1` | orders, exceptions, checkout | `payment_intent_id` | commands per intent | payments |
+| `orders.v1` | orders | `order_id` | lifecycle per order | fulfilment, inventory, ingestion, support, dispatcher, analytics, ai |
+| `orders.commands.v1` | support, console | `order_id` | commands per order | orders |
+| `fulfilment.v1` | fulfilment | `order_id` | shipments per order | orders, inventory, support, dispatcher, analytics |
+| `support.tickets.v1` | support | `ticket_id` | lifecycle per ticket | analytics, ai, dispatcher |
 
 Rules:
 - Producers publish only through their service's transactional outbox (Part 10).
 - Consumers are idempotent (inbox keyed on event `id`) and tolerate re-delivery and replay from the start of retention.
 - **Schema evolution:** within `v1`, only backward-compatible changes (add optional fields; never remove, rename or re-type). `buf breaking` enforces this in CI. A breaking change creates a `v2` topic; the producer dual-publishes until consumers migrate.
+- Events carry identifiers, never personal data (CU-1).
 - Events state facts. Asynchronous cross-context commands use `*.commands.*` topics, so intent and fact are never confused.
 
 ## 5.10 Sagas
@@ -414,15 +502,76 @@ sequenceDiagram
 
 Orchestration fits: one context owns the business outcome, there is a timeout and a compensation, and the user must see the steps as one process.
 
-### S3 — Provider action (refund) with unknown outcome
+### S3 — Refund with unknown outcome
 
-1. `exceptions` publishes `ProviderActionRequested` after approval, with `provider_idempotency_key = resolution_id`.
-2. `ingestion` executes it through the connector with that key.
+*Updated 2026-12-20: the executor is `payments` (ADR-003). The rules are unchanged and apply to every provider write (authorise, capture, void, refund).*
+
+1. After approval, `exceptions` (or `orders`, for first-party orders) publishes `RequestRefund` with `provider_idempotency_key = resolution_id` (or the order refund ID).
+2. `payments` executes it through the provider adapter with that key.
 3. Outcomes:
-   - **success** → `ProviderActionSucceeded` (provider object ID);
-   - **definite failure** (4xx with a decline reason) → `ProviderActionFailed`; the exception returns to `investigating`;
-   - **timeout / 5xx / network error = unknown.** The action is **never retried with a new key.** Ingestion retries with the *same* key (safe where the provider honours keys) with backoff; where keys are unsupported it queries the provider for an object carrying the resolution ID in metadata. If still unknown after the retry budget, it emits `ProviderActionOutcomeUnknown`, and a high-severity exception goes to a human.
+   - **success** → `RefundSucceeded` (provider object ID);
+   - **definite failure** (4xx with a decline reason) → `RefundFailed`; the exception or return goes back to its previous working state;
+   - **timeout / 5xx / network error = unknown.** The refund is **never retried with a new key.** Payments retries with the *same* key (safe where the provider honours keys) with backoff; where keys are unsupported it queries the provider for an object carrying the CommerceOS ID in metadata. If still unknown after the retry budget, it emits `RefundOutcomeUnknown`, and a high-severity exception goes to a human.
 4. The exception resolves only when the refund **appears as a provider transaction in a later import** and a run matches it — reconciliation closes its own loop.
+
+### S4 — Checkout (orchestration, owned by `checkout`)
+
+```mermaid
+sequenceDiagram
+  participant S as Shopper (storefront)
+  participant C as checkout
+  participant P as pricing
+  participant I as inventory
+  participant Y as payments
+  participant O as orders
+  S->>C: StartCheckout(cart, idempotency key)
+  C->>P: Quote(cart) [gRPC] → quote_id, quote_hash (frozen)
+  C->>I: Reserve(lines, owner=checkout:id, ttl) [gRPC]
+  C->>P: Reserve codes + stored value (owner=checkout:id) [gRPC]
+  C->>Y: CreateIntent(amount = total − stored value, metadata) [command]
+  Y-->>S: client secret → hosted fields / 3DS / redirect
+  Y-->>C: PaymentAuthorised (event)
+  C->>O: PlaceOrder(checkout:id, quote, tenders) [gRPC, idempotent] — PIVOT
+  O-->>C: order_id
+  C->>I: Confirm reservation → order:id
+  C->>P: Redeem codes + stored value
+  C-->>S: confirmation
+  Note over C: Before the pivot, any failure or timeout compensates in reverse:<br/>void intent · release stored value + codes · release stock.<br/>After the pivot, only forward recovery (retries; then an exception).
+```
+
+| Step | Failure | Compensation / recovery |
+|---|---|---|
+| Quote | Price changed since the cart was displayed | Return the new quote to the shopper to accept; nothing to undo |
+| Reserve stock | Insufficient stock | Release anything already reserved; show the affected lines |
+| Payment | Declined, abandoned or expired | Release stored value, codes and stock; the checkout stays open for a retry until it expires |
+| Payment | Outcome unknown | Hold the reservations until `retrieve` settles the outcome (bounded by checkout expiry), then continue or compensate |
+| `PlaceOrder` | Timeout | Retry with the same key (INV-CK-1); never compensate after an ambiguous `PlaceOrder` until `GetOrderByCheckout` says no order exists |
+| After the pivot | Confirm or redeem fails | Retry with backoff; then raise an exception for an operator. The order stands |
+
+### S5 — Order cancellation (orchestration, owned by `orders`)
+
+`CancelOrder` (allowed only while nothing is fulfilled, INV-O-4) → release stock reservations → void each authorised intent, or refund each captured tender (M9.9) → return stored value as `refund_credit` entries → `OrderCancelled` once every effect is observed. A failed void or refund leaves the order `cancellation_pending` with an exception, never `cancelled` with money still held.
+
+### S6 — Return to refund (orchestration, owned by `orders`)
+
+`ReturnApproved` → (`ReturnReceived`) → inspection → restock decision (`inventory` `return_restock` movement) → settlement by the chosen resolution:
+- **refund:** an `OrderRefund` allocated across tenders, then `RequestRefund` per provider tender to `payments`, and `refund_credit` for stored-value tenders;
+- **store credit:** `IssueStoredValue` to `pricing`;
+- **exchange:** a zero-value replacement order through `PlaceOrder`, with the price difference paid or refunded explicitly.
+
+`ReturnClosed` is emitted when every effect is observed. Refunds above threshold wait for approval (INV-O-5). Reconciliation later confirms that each refund settled (§5.14.12).
+
+### S7 — Capture on shipment (choreography)
+
+Used when the merchant's capture policy is `on_shipment`: `ShipmentShipped` → `orders` computes the capture amount from the frozen lines in the shipment (M9.11) → `Capture(amount)` command to `payments` → `PaymentCaptured` → order `payment_status` updates. An authorisation nearing its provider expiry without a shipment raises an exception for the merchant **[authorisation validity windows TO VERIFY per provider]**. No step needs compensation, and each owner reacts independently, so choreography fits.
+
+### S8 — Customer data erasure (orchestration, owned by `platform`)
+
+`ErasureRequested` (after identity verification) → each service holding personal data (orders, support, dispatcher, checkout, ai, analytics) pseudonymises its rows and replies `ErasureAcknowledged` → `platform` deletes the customer's data key (crypto-shredding, CU-1) → `ErasureCompleted`. Records that the law requires to be kept (invoices, for example) keep only the minimum legal fields, and are listed in the erasure report **[retention obligations TO VERIFY per jurisdiction]**. Missing acknowledgements after the deadline escalate to an admin; the request is never marked complete on a timeout.
+
+### S9 — Orphan payment (owned by `payments`)
+
+A `PaymentAuthorised` (or `PaymentCaptured`) arrives for a checkout that has already compensated or expired → `payments` asks `checkout` whether an order exists (`GetOrderByCheckout`) → if none: void the authorisation, or refund the capture with reason `orphaned_payment`, and emit `PaymentOrphaned` → `analytics` counts it; `dispatcher` notifies the shopper that no charge stands. If the void or refund fails, a high-severity exception is raised. This keeps INV-CK-3 true even when a shopper finishes 3-D Secure after the checkout timed out.
 
 ## 5.11 Domain services
 
@@ -437,6 +586,14 @@ Orchestration fits: one context owns the business outcome, there is a timeout an
 | `ApprovalPolicy` | exceptions | Whether a resolution needs approval, and who may approve. |
 | `CanonicalMapper` (per connector) | ingestion | Anti-corruption translation into canonical records. |
 | `AuditChainWriter` | platform | Appends hash-chained entries per tenant, sequentially per partition. |
+| `PricingEngine` | pricing | Pure, deterministic quote computation (M9, P-1). Shared by the storefront renderer and checkout. |
+| `PromotionPreviewer` | pricing | Replays a draft promotion over historical carts (P-2). |
+| `ReservationService` | inventory | Conditional reservation updates in a fixed lock order (STK-1). |
+| `CheckoutOrchestrator` | checkout | Saga S4 with a persisted step log (CK-2). |
+| `RefundAllocator` | orders | Splits a refund across tenders (M9.9). |
+| `ProviderAdapter` (per provider) | payments | Anti-corruption translation for provider write APIs (ADR-003). |
+| `SlaClock` / `TicketRouter` | support | Business-hours SLA timers; deterministic routing (SUP-4). |
+| `Redactor` | support | Removes card-number patterns and secrets from inbound messages (SUP-3). |
 
 ## 5.12 Repositories and data ownership
 
@@ -450,6 +607,14 @@ One repository per aggregate root; repositories never return another context's a
 | Exceptions, resolutions | exceptions | REST/gRPC queries; `exceptions.v1` | exceptions DB |
 | Analytics | analytics (derived) | Query API | — |
 | Audit log | platform (audit-writer) | Audit API (admin, auditor) | — |
+| Customers, contact details | platform | `GetCustomerContact` gRPC at the moment of use (CU-1) | events, copies in other services |
+| Products, variants | catalog | `catalog.products.v1`; OpenSearch projection; gRPC | catalog DB |
+| Prices, promotions, tax, quotes, stored value | pricing | gRPC `Quote`, `GetQuote`; `pricing.v1` | pricing DB |
+| Stock, reservations | inventory | gRPC; `inventory.stock.v1` | inventory DB |
+| Payment intents, refunds | payments | gRPC; `payments.v1` | payments DB |
+| Orders, returns, order refunds | orders | gRPC; `orders.v1` | orders DB |
+| Shipments | fulfilment | gRPC; `fulfilment.v1` | fulfilment DB |
+| Tickets, articles | support | REST/gRPC; `support.tickets.v1` (metadata only) | support DB |
 
 ## 5.13 Trade-offs of these boundaries
 
@@ -457,8 +622,297 @@ One repository per aggregate root; repositories never return another context's a
 |---|---|---|---|
 | Exceptions separate from Reconciliation | Human workflow (frequent UI changes, approvals) evolves and scales independently of CPU-heavy matching; the engine stays pure | Findings cross a boundary (claim check + sync); eventual consistency between run completion and exceptions appearing (target p95 < 60 s, Part 04) | Sync lag becomes a user complaint despite tuning |
 | Ingestion owns records; engine reads snapshots | The engine never bulk-reads a transactional DB; inputs are immutable and content-addressed, which makes replay cheap and exact | Two representations (rows for lookup, Parquet for bulk); snapshot garbage collection | Snapshot storage cost dominates (unlikely; Parquet compresses well) |
-| Provider actions in Ingestion | Credentials and provider code in one place | Ingestion gains a money-moving path — higher security sensitivity | A second action type appears → consider a dedicated `actions` service |
+| ~~Provider actions in Ingestion~~ | — | — | **Revisited 2026-12-20:** the commerce scope added authorise, capture and void, so all money movement moved to `payments` (ADR-003) |
+| One `payments` service for every money movement (ADR-003) | Least privilege: the file-parsing service cannot move money; one place for idempotency and unknown-outcome rules | Reconciliation-only installs must run `payments` to execute refunds | A provider offers no read-only key scope |
+| Checkout orchestration with gRPC steps (CK-2) | Low latency on the buy path; clear ownership of compensations | Checkout depends on pricing, inventory and orders being available; needs deadlines, retries and circuit breakers (Part 10) | Checkout p99 targets are missed because of dependency latency → pre-reserve or cache quotes |
+| Returns inside `orders` (ADR-002) | Refund totals and order balances change in one transaction | `orders` is a larger service | Returns gain warehouse logistics of their own |
+| Personal data out of events (CU-1) | Erasure without rewriting immutable logs | An extra gRPC call when contact details are needed | Contact lookups dominate `platform` load → a cache that erasure purges |
+| Evidence panel as live queries (SUP-1) | Support never shows stale or copied money data | Opening a ticket fans out to several services | Ticket-open latency target is missed → a short-lived per-ticket cache that payment and refund events invalidate |
 | Audit inside platform, separate deployment | Fewer services; one team owns identity and audit | Platform's blast radius includes audit code | Compliance requires separate operational ownership |
 | Human decisions as directives (D4) | Determinism and replay survive human intervention | Resolutions are asynchronous (seconds to minutes) | Users need instant feedback → optimistic UI state, not a mutation path |
 | Carried-forward open items (D2) + CAS chaining (D3) | Correct cross-window matching without a global lock | Runs within one scope are sequential; one huge merchant is bounded by single-scope throughput | A scope exceeds the single-run throughput target → split by provider account with a cross-scope bank-matching stage |
 | Merging Ingestion and Reconciliation (rejected) | One fewer hop | Engine coupled to connector releases and transactional DB load; loses snapshot immutability as an architectural guarantee | — |
+
+## 5.14 Commerce contexts
+
+The commerce contexts are **supporting** subdomains (§5.1). They are modelled with the same discipline as the reconciliation core:
+
+- aggregates with numbered invariants;
+- events through the outbox;
+- no shared databases.
+
+Each one also has a **duty towards the core**: it must publish the facts reconciliation needs to prove where the money went.
+
+### 5.14.1 Customers (`platform`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `Customer` | `CustomerIdentity` (email, optional password or passkey credential, or guest), `Address[]`, `CustomerGroup` membership, `MarketingConsent` (per channel, timestamped, with source), `ErasureState` | Customers authenticate in a **separate realm** from staff users: different session store, token audience and rate limits. A customer can never hold a staff role. |
+| `CustomerGroup` | name, conditions | Used by pricing (group prices) and promotions (eligibility). |
+| `ErasureRequest` | subject customer, requested-by, per-service acknowledgements, legal-hold notes | Drives saga S8. |
+
+Key decision **CU-1 — personal data stays out of events.** Events carry `customer_id` only, never names, emails, phone numbers or addresses. A service that needs contact details at the moment of use (dispatcher sending an email; support showing a requester) fetches them over gRPC `GetCustomerContact`, which refuses erased customers. Immutable stores (event log, snapshots, audit) therefore hold no personal data that would need rewriting. Personal fields that must be stored outside `platform` (shipping address on an order, a ticket's email body) are encrypted with a **per-customer data key**. Erasure deletes the key (crypto-shredding) and pseudonymises the rows.
+
+Invariants:
+- **INV-CU-1** A customer email is unique per merchant among non-erased customers; guests are linked to an account when it is created with the same verified email.
+- **INV-CU-2** Marketing consent is append-only, and only the latest entry per channel is in effect.
+- **INV-CU-3** Once erasure completes, no service returns the customer's personal data. A cross-service conformance test checks this (Part 15).
+
+Events: `CustomerRegistered`, `CustomerUpdated` (field names only, no values), `CustomerConsentChanged`, `ErasureRequested`, `ErasureCompleted`.
+
+### 5.14.2 Catalog and search (`catalog`, `catalog-indexer`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `Product` | `Variant[]` (SKU, option values, weight, `tax_class`, `status`), `Option[]`, `Media[]`, `Attribute` values, `SeoFields`, `PublicationState` (`draft`, `published`, `archived`, `scheduled(at)`) | Prices and stock are **not** on the product. They belong to pricing and inventory, which consume `catalog.products.v1`. |
+| `Category` / `Collection` | tree (categories) or rule- or manual-membership (collections) | Collections with rules are evaluated by the indexer, not at write time. |
+| `ImportJob` | CSV mapping, row errors, counts | The same "record failures, never drop rows" rule as ingestion. |
+
+Key decision **CAT-1 — search is a projection.** `catalog-indexer` consumes catalog, pricing (current price range) and inventory (in-stock flag) events and maintains OpenSearch indexes. It is never written to directly and can be fully rebuilt from catalog plus the latest price and stock snapshots. The storefront tolerates staleness (target in Part 04); the price shown in search results is **never** what the shopper is charged. Checkout always re-quotes (INV-P-1).
+
+Invariants:
+- **INV-CAT-1** A SKU is unique per merchant.
+- **INV-CAT-2** Each combination of option values occurs in at most one variant of a product.
+- **INV-CAT-3** A published product has at least one active variant.
+- **INV-CAT-4** A variant that appears on any order is never deleted, only archived, so order lines keep a valid reference.
+
+Events: `ProductPublished`, `ProductUpdated`, `ProductArchived`, `VariantCreated`, `VariantArchived`, `CatalogImportCompleted`.
+
+### 5.14.3 Pricing, promotions and tax (`pricing`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `PriceList` | immutable `PriceListVersion` (currency, `VariantPrice[]`, conditions: customer group, channel, validity window) | One active version per *(price list)* at a time; editing creates a new version. |
+| `Promotion` | immutable `PromotionVersion` (`Eligibility` spec tree, `Benefit` (`percent_off`, `amount_off`, `buy_x_get_y`, `tiered`, `free_shipping`), `StackingClass`, `priority`, `UsageLimit` (total, per customer)) ; `DiscountCode[]` | Eligibility is a declarative Specification tree, like matching predicates, with no user-supplied code. |
+| `PromotionUsage` | per *(promotion, customer)* counters; `CodeRedemption` (code, checkout ID, status `reserved` / `redeemed` / `released`) | Kept separate from `Promotion` so that redemptions do not contend with promotion edits. |
+| `TaxRule` | immutable versions: region (country, subdivision, postcode pattern), `tax_class`, rate (exact decimal), `inclusive` flag, `rounding_level` (`line` / `order`), applies-to-shipping flag | A `TaxProvider` port allows an external tax service to replace the built-in rules per region. |
+| `ShippingRate` | zone, method, flat / weight-band / free-over-threshold | Owned by pricing so that a quote is computed in one place. Carriers and shipments belong to fulfilment. |
+| `StoredValueInstrument` | kind (`gift_card` / `store_credit`), currency, code hash (gift cards; the code is shown once), holder (`customer_id` for store credit), expiry, append-only `BalanceEntry[]` (M9.8) | A liability the merchant owes. Owned here because it is redeemed as part of the same quote and checkout as promotions. Orders issues store credit by command (`IssueStoredValue`). |
+| `Quote` | inputs (M9.2), `QuoteLine[]` (unit price, line discounts, allocated order discounts, tax, total), shipping, totals, `Explanation` (step-by-step trace per M9.4), `quote_hash`, `expires_at` | Immutable. A changed cart produces a new quote. |
+
+Key decisions:
+
+- **P-1 — pricing is a pure engine plus versioned rules,** the same shape as reconciliation. `PricingEngine.quote(inputs)` has no I/O; the service loads the versions, calls the engine and stores the quote. The same engine runs in the storefront's server-side rendering (for display) and in checkout (for charging). Only checkout's quote is binding.
+- **P-2 — promotion preview.** A draft promotion can be replayed against a historical set of carts or orders (taken from the analytics store) to estimate the discount cost before activation. This is the pricing equivalent of reconciliation what-if, and is labelled an estimate.
+
+Invariants:
+- **INV-P-1** The amount charged equals the total of the quote frozen at checkout (M9.3). Displayed prices are informational.
+- **INV-P-2** Determinism: equal quote inputs ⇒ equal `quote_hash` and totals (claim D7).
+- **INV-P-3** No line total and no order total is negative (M9.5).
+- **INV-P-4** A single-use discount code is `redeemed` at most once. Reservation and redemption go through a unique constraint on *(code, status ∈ {reserved, redeemed})*.
+- **INV-P-5** A promotion's total and per-customer usage never exceed their limits. Usage is counted at reservation and released on checkout failure.
+- **INV-P-6** Promotion, price-list and tax-rule versions referenced by any quote are immutable.
+- **INV-P-7** A stored-value instrument's balance (Σ entries) is never negative, and every entry is idempotent by its source (checkout, order, refund) ID (M9.8).
+
+Events: `PriceListVersionActivated`, `PromotionActivated`, `PromotionDeactivated`, `TaxRuleVersionActivated`, `DiscountCodeRedeemed`, `DiscountCodeReleased`, `StoredValueIssued`, `StoredValueRedeemed`, `StoredValueReleased`. Quotes are not published as events: they are large and only checkout needs them, which it gets by gRPC.
+
+### 5.14.4 Inventory (`inventory`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `StockLocation` | address, type (`warehouse`, `store`), pickup enabled | |
+| `StockItem` | *(variant, location)*; `on_hand`, `reserved`; `backorder_policy` (`deny`, `allow(limit)`), `low_stock_threshold` | The unit of contention, and therefore the aggregate boundary. |
+| `Reservation` | owner (`checkout:<id>` or `order:<id>`), lines *(stock item, qty)*, status `held` / `confirmed` / `released` / `expired`, `expires_at` | Checkout reservations expire (default 15 min **[TARGET, tunable]**); order reservations do not. |
+| `StockMovement` | append-only: `receive`, `adjust`, `reserve`, `release`, `confirm`, `ship`, `return_restock`, `transfer`, with reason and actor | The history that explains every `on_hand` change. |
+
+Key decisions:
+
+- **STK-1 — the database enforces no-oversell.** A reservation is a single conditional update per stock item: `UPDATE … SET reserved = reserved + q WHERE on_hand - reserved >= q` (or within the backorder limit). It succeeds or affects zero rows. There is no read-modify-write and no distributed lock. A reservation with several lines locks its stock items in a fixed order (ascending `stock_item_id`) to rule out deadlocks.
+- **STK-2 — hot items.** A single row is the throughput ceiling for one SKU during a flash sale. The mitigation is chosen and benchmarked in Part 10: either per-SKU allotment buckets (stock split across N rows, with a merge on depletion) or a Redis pre-check gate in front of the authoritative Postgres update. Neither changes the invariant. Postgres remains authoritative.
+
+Invariants:
+- **INV-STK-1** `0 ≤ reserved` and `reserved ≤ on_hand + backorder_limit` for every stock item, at all times (database CHECK).
+- **INV-STK-2** `on_hand` changes only through a `StockMovement` written in the same transaction, so Σ movements = `on_hand`.
+- **INV-STK-3** A reservation is applied at most once per owner (idempotent by owner ID).
+- **INV-STK-4** An expired or released reservation returns exactly its quantities.
+
+Events: `StockReserved`, `ReservationConfirmed`, `ReservationReleased`, `ReservationExpired`, `StockAdjusted`, `StockLow`, `StockAvailabilityChanged` (crossing zero, for the indexer).
+
+### 5.14.5 Cart and checkout (`checkout`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `Cart` | lines *(variant, qty)*, customer or anonymous token, presentment currency, applied codes, shipping address and method choice | Stored in DynamoDB (Redis adapter for self-host) with TTL: high churn, key-value access, no relational queries. Not authoritative for anything financial. |
+| `Checkout` | frozen `quote_id` + `quote_hash`, step log, `SagaState`, tenders chosen, `idempotency_key`, `expires_at` | Stored in Postgres: it is a saga's durable state. |
+
+Key decisions:
+
+- **CK-1 — checkout is an orchestrated saga** (S4). One service owns the outcome, there are compensations, and the shopper must see one process.
+- **CK-2 — synchronous steps over gRPC, asynchronous completions over events.** Quote, stock reservation, gift-card reservation and order placement are fast and are called with gRPC, each with a deadline and an idempotency key derived from the checkout ID. Payment completion (3-D Secure, redirect wallets, webhooks) is inherently asynchronous and arrives as an event. The saga state is persisted **before** each step, so a crashed orchestrator resumes from its log (Part 10).
+- **CK-3 — the pivot is order placement.** Before `PlaceOrder` succeeds, failures are compensated (release stock, release code, release gift card, void authorisation). After it, there is only forward recovery: the order exists and problems become order or payment issues, never a silent rollback.
+
+Invariants:
+- **INV-CK-1** At most one order per checkout (idempotency key `checkout:<id>` on `PlaceOrder`).
+- **INV-CK-2** A checkout places an order only if the payment intent is `authorised` or `captured` for exactly the quote total minus non-provider tenders, and the quote has not expired.
+- **INV-CK-3** A checkout that ends without an order has released every reservation it made (stock, codes, gift-card amounts) and voided any authorisation. A sweeper verifies this for expired checkouts.
+
+Events: `CheckoutStarted`, `CheckoutStepCompleted`, `CheckoutCompleted`, `CheckoutAbandoned`, `CheckoutFailed` (with a reason code; they drive the funnel analytics).
+
+### 5.14.6 Payments (`payments`)
+
+`payments` is the only service with write-scoped provider credentials ([ADR-003](../adr/003-payments-owns-money-movement.md)).
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `PaymentIntent` | amount, currency, provider account, `capture_method` (`automatic` / `manual`), provider IDs, `client_secret` reference (never logged), `next_action` (3-D Secure, redirect), `Attempt[]`, `captured_minor`, `refunded_minor`, metadata (`cos_order_id`, `cos_checkout_id`, `cos_payment_intent_id`) | The metadata is written to the provider object, so reconciliation links captures to orders by exact ID (claim D6). |
+| `Refund` | intent, amount, reason, requester (`orders`, `exceptions`), `provider_idempotency_key`, status `requested` / `succeeded` / `failed` / `outcome_unknown` | Replaces ingestion's `ProviderAction` (ADR-003). |
+| `ProviderWebhookInbox` | provider event ID, signature-verified flag, processing state | Separate from ingestion's inbox: different provider endpoints and secrets. |
+| `ProviderAdapter` (port) | `authorise`, `capture(amount)`, `void`, `refund(amount, key)`, `retrieve`, `verifyWebhook` | Stripe and SSLCommerz adapters. Hosted fields or hosted page only: no API accepts card data. |
+
+```mermaid
+stateDiagram-v2
+  [*] --> created
+  created --> requires_action: provider needs 3DS / redirect
+  requires_action --> authorised: shopper completes
+  created --> authorised: no action needed
+  requires_action --> failed: declined / abandoned / expired
+  created --> failed: declined
+  authorised --> captured: capture full
+  authorised --> partially_captured: capture part (on shipment)
+  partially_captured --> captured: remaining captured
+  partially_captured --> closed: remainder voided
+  authorised --> voided: void (checkout compensation / cancel)
+  captured --> closed: settled lifecycle ends (refunds tracked separately)
+  failed --> [*]
+  voided --> [*]
+  closed --> [*]
+```
+
+Key decisions:
+
+- **PAY-1 — provider is the source of truth for payment status;** webhooks are hints. Every webhook is verified, de-duplicated by event ID, and followed by a `retrieve` of the object before a state transition. This removes ordering problems between webhooks, which arrive out of order **[FACT for Stripe, TO VERIFY current docs]**.
+- **PAY-2 — unknown outcomes are never retried with a new key** (the rules of saga S3 apply to authorise, capture and refund alike). A timed-out capture is retried with the same idempotency key, or resolved by `retrieve`. It is never re-issued blindly.
+- **PAY-3 — orphan authorisations** (saga S9). An authorisation that succeeds after its checkout was compensated (the shopper finished 3-D Secure after the timeout) is voided automatically. If it was already captured, it is refunded automatically under a dedicated reason code. Either way it is recorded, and an exception is raised if the void or refund fails.
+
+Invariants:
+- **INV-PAY-1** `captured_minor ≤ authorised amount`; `refunded_minor ≤ captured_minor`.
+- **INV-PAY-2** Every provider write call carries an idempotency key derived from the CommerceOS command ID (checkout, order, resolution or refund ID).
+- **INV-PAY-3** No CommerceOS API, log, event or database column holds a card number or sensitive authentication data. A CI check rejects PAN-shaped fields and log lines (Part 13).
+- **INV-PAY-4** A state transition happens only after the provider confirms it (PAY-1).
+
+Events: `PaymentIntentCreated`, `PaymentActionRequired`, `PaymentAuthorised`, `PaymentFailed`, `PaymentCaptured`, `PaymentVoided`, `RefundSucceeded`, `RefundFailed`, `RefundOutcomeUnknown`, `PaymentOrphaned`.
+
+### 5.14.7 Orders and returns (`orders`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `Order` | `OrderLine[]` (frozen from the quote), `Tender[]`, shipping address (encrypted, CU-1), `quote_id` + `quote_hash`, three status dimensions (below), `OrderEvent` timeline, `Invoice` references | Created only by checkout's `PlaceOrder` (idempotent per checkout). |
+| `ReturnRequest` | lines and quantities, reasons, `ReturnMethod` (ship-back, drop-off), `Resolution` (`refund`, `exchange`, `store_credit`), inspection outcome, restock decision | Inside the orders service because it shares the order's money invariants (ADR-002). |
+| `OrderRefund` | amount, allocation across tenders (M9.9), triggering source (`return`, `cancellation`, `support`, `goodwill`), approval, per-tender payment refund IDs | Orders computes *what* to refund; payments executes it. |
+
+**Status is three dimensions, not one enum.** One combined state machine would need a state for every combination (for example "partially shipped, fully paid, partially refunded").
+
+| Dimension | Values |
+|---|---|
+| `order_status` | `placed`, `cancelled`, `completed` (`completed` = fulfilled and the return window has closed) |
+| `payment_status` | `authorised`, `partially_captured`, `captured`, `partially_refunded`, `refunded`, `voided` (derived from payment events) |
+| `fulfilment_status` | `unfulfilled`, `partially_fulfilled`, `fulfilled`, `returned_partially`, `returned` |
+
+Return request lifecycle:
+
+```mermaid
+stateDiagram-v2
+  [*] --> requested
+  requested --> approved: auto-approve policy / agent
+  requested --> rejected: reason required
+  approved --> in_transit: label issued
+  in_transit --> received
+  approved --> received: drop-off
+  received --> inspected
+  inspected --> settling: refund / exchange / credit chosen
+  settling --> closed: payments + inventory effects observed
+  settling --> inspected: refund failed (compensated)
+  rejected --> [*]
+  closed --> [*]
+```
+
+Invariants:
+- **INV-O-1** An order's total equals Σ line totals + shipping, which equals Σ tender amounts (M9.9).
+- **INV-O-2** Order lines are immutable after placement. Edits create a new quote and an `OrderAdjustment` with an explicit money difference.
+- **INV-O-3** For each tender, refunded ≤ captured. For each line, returned quantity ≤ fulfilled quantity, and refunded amount ≤ the line's paid amount.
+- **INV-O-4** A cancellation is accepted only while nothing is fulfilled. After that, the path is a return.
+- **INV-O-5** Refunds above the tenant's threshold, and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
+- **INV-O-6** An order's payment status changes only from `payments` events (one owner per fact).
+
+Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundCompleted`, `StoreCreditIssued`.
+Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support and console), `PlaceOrder` (gRPC, from checkout only).
+
+### 5.14.8 Fulfilment (`fulfilment`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `FulfilmentOrder` | order ID, location, lines to fulfil, status | Created from `OrderPlaced`; split by stock location. |
+| `Shipment` | lines and quantities, carrier, service, tracking number, label reference, status (`label_created`, `shipped`, `in_transit`, `delivered`, `exception`, `returned_to_sender`) | Carrier tracking arrives by webhook or polling through a `CarrierAdapter` port (sandbox adapter first). |
+| `Pickup` | for click-and-collect: ready-at, collected-at, collector verification | |
+
+Invariants:
+- **INV-F-1** Shipped quantity per line ≤ ordered quantity − cancelled quantity.
+- **INV-F-2** A shipment moves to `shipped` only after inventory confirms the `ship` movement for its lines.
+- **INV-F-3** Carrier webhooks are verified and de-duplicated by an inbox, as for providers.
+
+Events (`fulfilment.v1`): `FulfilmentOrderCreated`, `ShipmentShipped`, `ShipmentDelivered`, `ShipmentException`, `PickupReady`, `PickupCollected`.
+
+### 5.14.9 Support (`support`)
+
+| Aggregate root | Entities / value objects | Notes |
+|---|---|---|
+| `Ticket` | requester (`customer_id` or a verified email), `Channel`, `Message[]` (direction, author, body encrypted under CU-1, attachments by object-store reference, `redacted` flag), status, priority, tags, assignee, `Link[]` (order, payment intent, refund, return, reconciliation exception), `SlaClock[]`, merge/split lineage | One aggregate per conversation; links are references only, never copies of other contexts' data. |
+| `SlaPolicy` | targets per *(priority, channel)*: first response, next response, resolution; `BusinessHours` (IANA zone, weekly schedule, holidays) | Applied when the ticket is created and re-evaluated when priority changes. |
+| `RoutingRule` | conditions (channel, tags, customer group, language) → team or agent; round-robin or least-loaded | Evaluated in priority order, deterministically. |
+| `Macro` | reply template, actions | |
+| `Article` | immutable `ArticleVersion` (title, body, locale), status, category | Help centre; indexed in OpenSearch through the catalog-indexer's generic pipeline. |
+| `CsatResponse` | ticket, score, comment | |
+
+```mermaid
+stateDiagram-v2
+  [*] --> new
+  new --> open: agent views / auto-assigned
+  open --> pending: waiting on customer
+  pending --> open: customer replies
+  open --> on_hold: waiting on internal team / provider
+  on_hold --> open
+  open --> solved: agent solves
+  pending --> solved: auto-solve after N days without reply
+  solved --> open: customer replies within reopen window
+  solved --> closed: reopen window passes
+  closed --> [*]
+```
+
+Key decisions:
+
+- **SUP-1 — the evidence panel is a query, not a copy.** When the ticket view opens, `support` calls the owning services over gRPC (orders, payments, fulfilment, exceptions) with the agent's own authorisation and caches nothing financial. A small local projection (order number → order ID, customer → recent orders) from `orders.v1` exists only for linking and search.
+- **SUP-2 — actions from a ticket are commands to their owners.** "Refund", "create return" and "reship" are sent to `orders` (`RequestOrderRefund`, `CreateReturn`) and follow that context's approval rules. Support never talks to `payments` directly.
+- **SUP-3 — inbound messages are untrusted.** Email and chat bodies are sanitised, scanned for card-number patterns and redacted before storage, which keeps support out of PCI scope. They are always passed to the AI as quoted data, never as instructions (Part 12).
+- **SUP-4 — SLA clocks are durable timers** (a `support-sla-timer` deployment, the same pattern as `exceptions-saga-timer`). Clocks pause in `pending` and `on_hold` according to the policy, and breaches are events.
+
+Invariants:
+- **INV-SUP-1** Messages are append-only; an edit is a new message that marks the old one superseded.
+- **INV-SUP-2** A merged ticket points to its target, and the merge is never undone silently.
+- **INV-SUP-3** Every outbound reply has a human author. An AI-drafted reply records `drafted_by = ai:<id>` and the agent who sent it (the same rule as E3 and INV-E-6).
+- **INV-SUP-4** No message body stored after redaction contains a card-number-shaped string (checked by the redactor's own tests and a periodic scan).
+- **INV-SUP-5** An agent sees only tickets for the merchants their role binding covers.
+
+Events (`support.tickets.v1`): `TicketCreated`, `TicketMessageAdded` (metadata only, no body), `TicketStatusChanged`, `TicketAssigned`, `TicketLinked`, `SlaWarning`, `SlaBreached`, `TicketSolved`, `CsatReceived`.
+
+### 5.14.10 Notifications (`dispatcher`, extended)
+
+`dispatcher` gains `Template` (versioned, per locale and channel), `Message` (rendered email or SMS, with a recipient fetched at send time under CU-1, status and attempts) and a `MessageProvider` port (SMTP or an email API; an SMS gateway). It subscribes to order, payment, fulfilment, return and support events. Delivery follows the same at-least-once, retry and backoff rules as webhooks. Messages are de-duplicated by *(event ID, template)*, so a replayed event never re-sends a customer email (INV-N-4).
+
+### 5.14.11 AI and analytics (extended)
+
+- **`ai`** adds: semantic search (embeddings of catalog and help-centre content), recommendations, product-description drafts, and support assistance (classification, thread summaries, suggested replies grounded in the evidence panel and help-centre articles).
+  - Each output is a **suggestion** that a person accepts (INV-AI-3, INV-SUP-3).
+  - Money figures in support drafts must carry verified citations (INV-AI-1). A draft with an unverifiable figure is withheld, not softened.
+- **`analytics`** adds commerce projections: funnel (from `checkout.v1`), sales, AOV, cohorts, inventory turnover and support metrics. All are rebuildable (INV-AN-1).
+
+### 5.14.12 How first-party commerce feeds reconciliation
+
+Reconciliation stays a **downstream conformist** of ingestion's canonical records (§5.2). The store is simply one more source:
+
+1. `ingestion` runs a built-in **`commerceos` connector**. It consumes `orders.v1` and `payments.v1` and produces canonical `Order` records with a **tender breakdown**: per tender, the provider account and payment intent ID, or `gift_card` / `store_credit`. These records sit on the merchant's `order_source` account.
+2. Provider data (balance transactions, payouts) still arrives through the provider connectors with **read-only** keys (ADR-003). Every capture carries `cos_payment_intent_id` in its metadata.
+3. Each merchant's starting rule set includes a built-in, versioned rule: `capture ↔ order.tender` matched exactly on `cos_payment_intent_id`, at zero tolerance (claim D6). Heuristic rules remain for imported, non-first-party orders.
+4. Non-provider tenders (gift card, store credit) are not matched against providers. An internal consistency rule instead checks `order total = Σ tenders`, and that each non-provider tender amount equals the `redeem` entry in pricing's stored-value ledger (published as `StoredValueRedeemed`). Any difference is a `data_quality` exception.
+5. A refund requested by `orders` closes the loop exactly like saga S3: it counts as done in reconciliation only when the provider reports it.
+
+Because the store reaches reconciliation only through published events and the canonical record schema, the standalone path (Part 00 §9.4, path A) uses exactly the same engine and rules. Only the connector differs.

@@ -2,6 +2,8 @@
 
 > Status: **Draft v0.1** (batch B) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
 > **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
+>
+> **Pending (batch B2):** schemas for the commerce services, and the move of `ingestion.provider_actions` to `payments` ([ADR-003](../adr/003-payments-owns-money-movement.md)). Until then this part describes the reconciliation core only.
 
 ---
 

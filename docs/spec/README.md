@@ -8,7 +8,7 @@
 | Batch | Parts | Status |
 |---|---|---|
 | A | 00 Critical evaluation · 01 Product strategy · Glossary · Money & rounding · Clean-room policy | **Draft v0.1** |
-| B | 05 Domain model · 08 Database design · 02 User workflows (+ validated SQL in `db/`) | **Draft v0.1** (reconciliation scope; widened in B1–B3) |
+| B | 05 Domain model · 08 Database design · 02 User workflows (+ validated SQL in `db/`) | **05: Draft v0.2** (commerce contexts, B1) · 08 and `db/`: v0.1, commerce schemas in B2 · 02: v0.1, commerce workflows in B3 |
 | C | 03 Functional requirements · 04 Non-functional requirements · 09 API design | Not started |
 | D | 06 System architecture · 07 Technology stack · 10 Distributed systems · 11 Design patterns | Not started |
 | E | 12 AI engineering · 13 Security architecture · 14 DevOps & cloud | Not started |
