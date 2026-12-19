@@ -3,7 +3,7 @@
 > Status: **Draft v0.2** (batch B; commerce databases being added in batch B2) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
 > **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
 >
-> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers. Pending: catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher messages, and the NoSQL designs for the commerce scope.
+> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers, catalog. Pending: pricing, inventory, checkout, orders, fulfilment, support, dispatcher messages, and the NoSQL designs for the commerce scope.
 
 ---
 
@@ -446,7 +446,7 @@ s3://<bucket>/tenants/<tenant_id>/
 
 `db/validate.sh` starts a throwaway `postgres:18` container, applies `bootstrap.sql`, the shared files and every service's migrations into separate databases, then runs `db/tests/*_test.sql`.
 
-**[MEASURED: PostgreSQL 18.7 in Docker (OrbStack) on the author's Mac, 2026-12-20]** — seven schemas applied (platform 22, ingestion 18, recon 23, exceptions 13, dispatcher 10, ai 11, payments 12 tables including shared and replica tables), **71 invariant checks passed**, each rejected by the intended constraint, trigger, privilege or RLS policy, plus one schema-wide conformance scan. *(Correction: the batch B text said 39 checks; the committed suite had 38.)*
+**[MEASURED: PostgreSQL 18.7 in Docker (OrbStack) on the author's Mac, 2026-12-20]** — eight schemas applied (platform 22, ingestion 18, recon 23, exceptions 13, dispatcher 10, ai 11, payments 12, catalog 17 tables including shared and replica tables), **86 invariant checks passed**, each rejected by the intended constraint, trigger, privilege or RLS policy, plus one schema-wide conformance scan. *(Correction: the batch B text said 39 checks; the committed suite had 38.)*
 
 - Tenancy (8): settlement time zone required; last admin cannot be revoked (deferred trigger); RLS hides other tenants and blocks cross-tenant inserts; audit log is append-only for the app role.
 - Customers (12): email unique per merchant, case-insensitive (INV-CU-1); argon2id password hashes only; an erased customer keeps no personal data (INV-CU-3); the latest consent entry is in effect, and consent history is append-only (INV-CU-2); one open erasure request per customer; erasure completes only with every acknowledgement **and** the data key destroyed; an erased email can register again; the consent view respects RLS; tenant isolation.
@@ -454,6 +454,7 @@ s3://<bucket>/tenants/<tenant_id>/
 - Recon (11): rule versions immutable; one active live run per scope; completed runs carry result hashes; head CAS succeeds once and rejects a stale base; INV-R-1; INV-R-4; INV-R-2 both row-level and across rows; directives idempotent per resolution.
 - Exceptions (9): INV-E-1 (and reopening after closure allowed); closure consistency; four eyes; notes required; refunds always approved; decision fields immutable; approval cannot be skipped.
 - Payments (19): idempotency key unique; authorised ≤ amount; captured ≤ authorised for manual capture; full capture for `captured`; illegal transitions rejected (transition table), legal ones bump the version; amounts immutable; provider write calls carry a key; one refund per business decision; refunds in flight ≤ captured, and a failed refund frees its amount; succeeded refund needs the provider ID; unverified webhooks never processed; webhooks recorded once; call log append-only; tenant isolation.
+- Catalog (15): a product and its first variant publish in one transaction; a published product keeps an active variant (INV-CAT-3, both directions); SKU unique per merchant, case-insensitive (INV-CAT-1); option combination unique per product (INV-CAT-2); option values cannot forge the key separator; a variant belongs to its product's merchant and cannot move; categories need a parent and subtree queries use `ltree`; imports account for every row; variants are never deleted (INV-CAT-4); tenant isolation.
 - Conformance (all databases): no column named like card data (PAN, card number, CVV/CVC, track data, PIN block, expiry) — INV-PAY-3.
 
 Not yet covered (tracked for Part 15): concurrency tests (parallel claimers, competing CAS commits, deadlock-order tests under load), migration compatibility tests, and query-plan assertions for Q1–Q7 at realistic data volumes.
@@ -499,4 +500,25 @@ Design notes:
 - **Why `citext` and a partial unique index.** Shoppers type emails in any case, and an erased customer must free the address for a new sign-up. `UNIQUE (tenant, merchant, email) WHERE status <> 'erased'` gives both without application checks.
 - **Why encrypt in the application, not with database encryption.** Transparent encryption protects disks, not queries, backups exported by an operator or copies in other services. Field-level encryption under a per-customer key is what makes crypto-shredding possible across services, logs and object storage (CU-1).
 - **What erasure cannot remove.** Event payloads and snapshots never contained personal data (CU-1). Records kept by law (invoices in `orders`) are pseudonymised and listed in the acknowledgement's `legal_hold_note`.
+
+### 8.24.3 `catalog` database
+
+Source: [`db/catalog/0001_init.sql`](../../db/catalog/0001_init.sql). Tests: [`db/tests/catalog_test.sql`](../../db/tests/catalog_test.sql).
+
+| Table | Purpose | Notable constraints / invariants | Indexes |
+|---|---|---|---|
+| `products` | Merchandised item with handle, status and free-form attributes | handle unique per merchant (`citext`); scheduled ⇒ `publish_at`; **published ⇒ at least one active variant** (INV-CAT-3, deferred) | published partial; due-to-publish partial |
+| `product_options` | Up to three option names (Colour, Size, …) | position 1–3; name unique per product | PK |
+| `variants` | The SKU: what is priced, stocked and ordered | SKU unique per merchant (INV-CAT-1); generated `option_key` unique per product (INV-CAT-2); merchant matches the product's (composite FK); `product_id`, `merchant_id` immutable; **no `DELETE` privilege** (INV-CAT-4) | — |
+| `media` | Images and video per product or variant | allowed content types; position unique per product | — |
+| `categories`, `product_categories` | Category tree as an `ltree` materialised path | path unique per merchant; ≤ 8 levels; **parent must exist** (deferred, so a subtree can be moved in one transaction) | GiST on `path` |
+| `collections`, `collection_products` | Manual or rule-based collections | rule collections carry a rule, manual ones do not | — |
+| `import_jobs`, `import_job_errors` | CSV catalogue imports | completed ⇒ every row created, updated, unchanged or failed; errors keep a hash of the raw row | — |
+
+Design notes:
+
+- **What the catalogue does not hold.** No prices and no stock. Pricing and inventory own those (Part 05 §5.14.3–4) and key them by variant ID; the storefront joins them in the read model, never in this database.
+- **Why `ltree`, not an adjacency list.** "Everything under Clothing" is the most common category query. `path <@ 'clothing'` is a single GiST index scan, whereas a parent-ID table needs a recursive CTE per request. Moving a subtree is one `UPDATE … SET path = new || subpath(path, nlevel(old))`. The trade-off is that a path label is restricted to `[A-Za-z0-9_-]`, so the display name lives in `name`.
+- **Why a generated option key.** A unique constraint cannot index an array's contents directly in a way that matches "same combination". The generated column joins values with U+001F (rejected inside values), so `UNIQUE (product, option_key)` is exact. `array_to_string` is only STABLE in PostgreSQL, so the column uses a small IMMUTABLE wrapper, which is safe for `text[]`.
+- **Search is a projection.** OpenSearch documents are built by `catalog-indexer` from `catalog.products.v1` plus prices and stock events, and can be rebuilt from this database (CAT-1); the index mapping is covered with the NoSQL designs.
 
