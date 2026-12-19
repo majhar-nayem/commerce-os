@@ -8,7 +8,7 @@
 | Batch | Parts | Status |
 |---|---|---|
 | A | 00 Critical evaluation · 01 Product strategy · Glossary · Money & rounding · Clean-room policy | **Draft v0.1** |
-| B | 05 Domain model · 08 Database design · 02 User workflows | Not started |
+| B | 05 Domain model · 08 Database design · 02 User workflows (+ validated SQL in `db/`) | **Draft v0.1** (reconciliation scope; widened in B1–B3) |
 | C | 03 Functional requirements · 04 Non-functional requirements · 09 API design | Not started |
 | D | 06 System architecture · 07 Technology stack · 10 Distributed systems · 11 Design patterns | Not started |
 | E | 12 AI engineering · 13 Security architecture · 14 DevOps & cloud | Not started |
@@ -26,13 +26,13 @@ Batches are written foundations-first: later parts reference the glossary, domai
 | — | [Glossary](glossary.md) | Ubiquitous language — normative for code, API, schema, UI |
 | — | [Money, currency, rounding & time](money-and-rounding.md) | Normative correctness rules for all three languages |
 | — | [Clean-room policy](clean-room-policy.md) | IP boundary for contributions |
-| 02 | User workflows | *Batch B* |
+| 02 | [User workflows](02-user-workflows.md) | WF-01..WF-19: actors, flows, failures, measurable acceptance criteria |
 | 03 | Functional requirements | *Batch C* |
 | 04 | Non-functional requirements | *Batch C* |
-| 05 | Domain-driven design | *Batch B* |
+| 05 | [Domain-driven design](05-domain-model.md) | Bounded contexts → services, aggregates, invariants, events, sagas |
 | 06 | System architecture | *Batch D* |
 | 07 | Technology stack | *Batch D* |
-| 08 | Database design | *Batch B* |
+| 08 | [Database design](08-database-design.md) | Postgres per service (DDL in [`db/`](../../db), validated), DynamoDB, Redis, ClickHouse, object store |
 | 09 | API design | *Batch C* |
 | 10 | Distributed systems engineering | *Batch D* |
 | 11 | Design patterns | *Batch D* |
