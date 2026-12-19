@@ -168,8 +168,12 @@ DECLARE
   cap        bigint;
   cur        char(3);
 BEGIN
+  -- FOR NO KEY UPDATE, not FOR SHARE: share locks do not block each other, so concurrent refunders would
+  -- each sum only committed refunds and all commit (db/concurrency.sh caught 35,000 refunded on 6,000).
+  -- This lock queues them per intent; the SUM below runs after the lock is granted and, under READ
+  -- COMMITTED, sees every refund committed before it.
   SELECT captured_minor, currency INTO cap, cur
-    FROM payment_intents WHERE tenant_id = NEW.tenant_id AND id = NEW.payment_intent_id FOR SHARE;
+    FROM payment_intents WHERE tenant_id = NEW.tenant_id AND id = NEW.payment_intent_id FOR NO KEY UPDATE;
   IF NEW.currency <> cur THEN
     RAISE EXCEPTION 'refund % currency % differs from payment currency %', NEW.id, NEW.currency, cur
       USING ERRCODE = 'check_violation';

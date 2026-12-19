@@ -337,6 +337,17 @@ WHERE (expected_prev IS NOT NULL AND prev_hash <> expected_prev) OR step <> 1;
 | Resolution approval (exceptions) | Resolution row `FOR UPDATE` + optimistic `version` | Approver-≠-proposer and status checks hold at the moment of change |
 | Audit append (platform) | `audit_chain_heads` row `FOR UPDATE` | Single writer per tenant chain; the topic is partitioned by tenant so one consumer owns a tenant at a time — the lock is a safety net, not a contention point |
 
+**Cross-row checks and write skew.** A deferred trigger that checks a *sum or existence across rows* ("refunds ≤ captured", "tenders = order amount", "at least one admin") is not safe under READ COMMITTED on its own: two transactions can each see only committed rows plus their own, both pass, and together break the rule. Every such check therefore first takes a lock on the *parent* that serialises writers, then runs its query; under READ COMMITTED that query takes a new snapshot after the lock is granted and sees every row committed before it.
+
+| Check | Serialising lock | Why this lock |
+|---|---|---|
+| Refunds ≤ captured (payments) | intent row `FOR NO KEY UPDATE` | the app role may update intents; `FOR SHARE` would not block other refunders |
+| Tenders = order amount (ingestion) | `pg_advisory_xact_lock(hash(tenant, order))` | the app role has no `UPDATE` on imported orders, which `SELECT … FOR UPDATE` requires |
+| Last admin (platform, INV-T-5) | tenant row `FOR NO KEY UPDATE` | revocations of one tenant are rare; serialising them is free |
+| Promotion limits, stored value, stock (pricing, inventory) | the counter row itself, via the `UPDATE` in the trigger | the counter's CHECK is the rule, so the row lock is already the serialisation point |
+
+The first three were found by review and confirmed with the race harness (§8.23); in a negative control without the locks, 40 concurrent sessions left a tenant with **zero** admins and booked **350,000** of tenders on a 10,000 order. Single-writer aggregates (a recon run's payout decomposition, written by the run that owns the scope) do not need the extra lock.
+
 **Timeouts:** `lock_timeout = 5s`, `statement_timeout = 30s` for API transactions; batch jobs set their own explicit limits. `idle_in_transaction_session_timeout = 60s` protects against leaked transactions holding locks.
 
 **Deadlock prevention rules:** (1) lock in a documented global order (scope → run → partition; exception rows by fingerprint; record keys by natural key); (2) keep transactions short and never call the network inside one; (3) batch writes in sorted order. Deadlocks that still occur are retried once and counted in a metric that alerts on increase.
@@ -474,13 +485,13 @@ Source: [`db/payments/0001_init.sql`](../../db/payments/0001_init.sql). Tests: [
 | `payment_status_transitions` | The allowed status graph, as data | read by the transition trigger; the docs and the trigger share one source | PK |
 | `payment_intents` | One attempt to collect money for a checkout or order | INV-PAY-1 as CHECKs (`authorised ≤ amount`, `captured ≤ authorised` for manual capture, `refunded ≤ captured`); `captured` ⇒ full amount; non-initial states ⇒ provider ID; identity and amount columns immutable; `order_id` set once; every update bumps `version` | unique provider ID per account; by checkout; by order; open intents |
 | `payment_attempts` | Log of every provider API call | write calls must carry an idempotency key (INV-PAY-2); **append-only** (app role has no `UPDATE`) | by intent and time |
-| `refunds` | Refund requests and outcomes (moved from `ingestion.provider_actions`) | one per *(requester, source)* business decision; idempotency key unique; succeeded ⇒ provider refund ID; **Σ non-failed refunds ≤ captured** (deferred trigger, row-locks the intent `FOR SHARE`) | due partial index; by intent |
+| `refunds` | Refund requests and outcomes (moved from `ingestion.provider_actions`) | one per *(requester, source)* business decision; idempotency key unique; succeeded ⇒ provider refund ID; **Σ non-failed refunds ≤ captured** (deferred trigger, locks the intent `FOR NO KEY UPDATE`) | due partial index; by intent |
 | `provider_webhook_inbox` | Provider webhooks, verified and de-duplicated | PK `(tenant, account, provider event ID)`; `processed` ⇒ signature verified (PAY-1); raw payload kept in the object store, only its SHA-256 here | pending partial index |
 
 Design notes:
 
 - **Why a transition table, not an enum check.** Status values alone cannot stop `captured → authorised`. A trigger checks each change against `payment_status_transitions`, so an illegal transition fails even when written by a buggy worker or a manual fix (DB-5). Automatic capture is modelled as `created`/`requires_action` → `captured` directly, because providers report it that way.
-- **Why refunds are checked at commit.** Orders and exceptions can request refunds concurrently against the same intent. The deferred trigger takes a `FOR SHARE` lock on the intent row and sums every refund that has not definitively failed, so two concurrent requests that together exceed the captured amount cannot both commit. A `failed` refund releases its amount; `outcome_unknown` does **not** (the money may have moved, saga S3).
+- **Why refunds are checked at commit.** Orders and exceptions can request refunds concurrently against the same intent. The deferred trigger takes a `FOR NO KEY UPDATE` lock on the intent row, then sums every refund that has not definitively failed, so two concurrent requests that together exceed the captured amount cannot both commit. (The first version took `FOR SHARE`, which does not block other sharers; the concurrency harness booked 35,000 of refunds against 6,000 captured before the fix. See §8.15.) A `failed` refund releases its amount; `outcome_unknown` does **not** (the money may have moved, saga S3).
 - **No card data, by construction.** No column can hold PAN or sensitive authentication data, and `validate.sh` scans every database's column names to keep it that way (INV-PAY-3). Card entry happens in the provider's hosted fields.
 
 ### 8.24.2 `platform` database — customers (migration 0002)

@@ -324,6 +324,10 @@ DECLARE
   tender_sum   bigint;
   mixed        boolean;
 BEGIN
+  -- Serialise tender writers per order (write skew: two sessions each adding a full-amount tender to an
+  -- order with none would each see only their own). A transaction-scoped advisory lock needs no UPDATE
+  -- privilege on orders; the SUM below runs after it is granted and sees every committed tender.
+  PERFORM pg_advisory_xact_lock(hashtextextended('order_tenders:' || NEW.tenant_id || ':' || NEW.order_id, 0));
   SELECT amount_minor, currency INTO order_amount, order_ccy
     FROM orders WHERE tenant_id = NEW.tenant_id AND id = NEW.order_id AND ordered_at = NEW.ordered_at;
   SELECT sum(amount_minor), bool_or(currency <> order_ccy) INTO tender_sum, mixed

@@ -128,6 +128,9 @@ CREATE INDEX role_bindings_by_principal ON role_bindings (tenant_id, principal_t
 CREATE FUNCTION assert_tenant_has_admin() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  -- Lock the tenant first (write skew: two sessions each revoking a different admin would each still see
+  -- the other one active). Revocations then queue per tenant, and the EXISTS below sees committed ones.
+  PERFORM 1 FROM tenants WHERE id = OLD.tenant_id FOR NO KEY UPDATE;
   IF NOT EXISTS (
     SELECT 1 FROM role_bindings
     WHERE tenant_id = OLD.tenant_id AND role = 'admin' AND merchant_id IS NULL
