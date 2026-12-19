@@ -3,7 +3,7 @@
 > Status: **Draft v0.2** (batch B; commerce databases being added in batch B2) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
 > **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
 >
-> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)). Pending: platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher messages, and the NoSQL designs for the commerce scope.
+> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers. Pending: catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher messages, and the NoSQL designs for the commerce scope.
 
 ---
 
@@ -446,9 +446,10 @@ s3://<bucket>/tenants/<tenant_id>/
 
 `db/validate.sh` starts a throwaway `postgres:18` container, applies `bootstrap.sql`, the shared files and every service's migrations into separate databases, then runs `db/tests/*_test.sql`.
 
-**[MEASURED: PostgreSQL 18.7 in Docker (OrbStack) on the author's Mac, 2026-12-20]** — seven schemas applied (platform 13, ingestion 18, recon 23, exceptions 13, dispatcher 10, ai 11, payments 12 tables including shared and replica tables), **59 invariant checks passed**, each rejected by the intended constraint, trigger, privilege or RLS policy, plus one schema-wide conformance scan. *(Correction: the batch B text said 39 checks; the committed suite had 38.)*
+**[MEASURED: PostgreSQL 18.7 in Docker (OrbStack) on the author's Mac, 2026-12-20]** — seven schemas applied (platform 22, ingestion 18, recon 23, exceptions 13, dispatcher 10, ai 11, payments 12 tables including shared and replica tables), **71 invariant checks passed**, each rejected by the intended constraint, trigger, privilege or RLS policy, plus one schema-wide conformance scan. *(Correction: the batch B text said 39 checks; the committed suite had 38.)*
 
 - Tenancy (8): settlement time zone required; last admin cannot be revoked (deferred trigger); RLS hides other tenants and blocks cross-tenant inserts; audit log is append-only for the app role.
+- Customers (12): email unique per merchant, case-insensitive (INV-CU-1); argon2id password hashes only; an erased customer keeps no personal data (INV-CU-3); the latest consent entry is in effect, and consent history is append-only (INV-CU-2); one open erasure request per customer; erasure completes only with every acknowledgement **and** the data key destroyed; an erased email can register again; the consent view respects RLS; tenant isolation.
 - Ingestion (12): sign by kind (M1.5); `net = gross + fee` (M1.6); FX evidence complete (M5.1); records immutable; payout sign (M1.4); every import row accounted (INV-I-3); provider tenders name account and intent; tenders sum to the order amount; a balanced card + gift-card order is accepted; built-in vs tenant CSV profile visibility under RLS; partition helper idempotent.
 - Recon (11): rule versions immutable; one active live run per scope; completed runs carry result hashes; head CAS succeeds once and rejects a stale base; INV-R-1; INV-R-4; INV-R-2 both row-level and across rows; directives idempotent per resolution.
 - Exceptions (9): INV-E-1 (and reopening after closure allowed); closure consistency; four eyes; notes required; refunds always approved; decision fields immutable; approval cannot be skipped.
@@ -478,4 +479,24 @@ Design notes:
 - **Why a transition table, not an enum check.** Status values alone cannot stop `captured → authorised`. A trigger checks each change against `payment_status_transitions`, so an illegal transition fails even when written by a buggy worker or a manual fix (DB-5). Automatic capture is modelled as `created`/`requires_action` → `captured` directly, because providers report it that way.
 - **Why refunds are checked at commit.** Orders and exceptions can request refunds concurrently against the same intent. The deferred trigger takes a `FOR SHARE` lock on the intent row and sums every refund that has not definitively failed, so two concurrent requests that together exceed the captured amount cannot both commit. A `failed` refund releases its amount; `outcome_unknown` does **not** (the money may have moved, saga S3).
 - **No card data, by construction.** No column can hold PAN or sensitive authentication data, and `validate.sh` scans every database's column names to keep it that way (INV-PAY-3). Card entry happens in the provider's hosted fields.
+
+### 8.24.2 `platform` database — customers (migration 0002)
+
+Source: [`db/platform/0002_customers.sql`](../../db/platform/0002_customers.sql). Tests: the customers block in [`db/tests/platform_test.sql`](../../db/tests/platform_test.sql).
+
+| Table | Purpose | Notable constraints / invariants |
+|---|---|---|
+| `customer_data_keys` | One data key per customer, stored only wrapped by a KMS key | key present ⇔ not destroyed; destroying it is the crypto-shredding step of erasure |
+| `customers` | Shoppers (registered or guest), separate from staff `users` | `citext` email, unique among non-erased customers per merchant (INV-CU-1); name and phone stored as ciphertext; argon2id password hashes only; guests have no password; **erased ⇒ every personal column NULL** (INV-CU-3) |
+| `customer_credentials` | WebAuthn passkeys | public keys only; credential ID unique |
+| `customer_addresses` | Saved addresses | only `country` in clear (tax and shipping zones need it); the rest is one ciphertext with its key version; one default per customer |
+| `customer_groups`, `customer_group_members` | Groups for group prices and promotion eligibility | unique group name per merchant |
+| `consent_entries` + view `current_consent` | Marketing consent history and the consent in effect | **append-only** (no `UPDATE` for the app role, INV-CU-2); the view picks the latest entry per channel and is `security_invoker`, so RLS still applies through it |
+| `erasure_requests`, `erasure_acks` | Saga S8 state | one open request per customer; **completion is a deferred check**: every required service has acknowledged, the data key is destroyed and the customer row is erased |
+
+Design notes:
+
+- **Why `citext` and a partial unique index.** Shoppers type emails in any case, and an erased customer must free the address for a new sign-up. `UNIQUE (tenant, merchant, email) WHERE status <> 'erased'` gives both without application checks.
+- **Why encrypt in the application, not with database encryption.** Transparent encryption protects disks, not queries, backups exported by an operator or copies in other services. Field-level encryption under a per-customer key is what makes crypto-shredding possible across services, logs and object storage (CU-1).
+- **What erasure cannot remove.** Event payloads and snapshots never contained personal data (CU-1). Records kept by law (invoices in `orders`) are pseudonymised and listed in the acknowledgement's `legal_hold_note`.
 

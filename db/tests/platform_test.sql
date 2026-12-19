@@ -34,3 +34,79 @@ SELECT pg_temp.expect_fail('audit log cannot be deleted by the app role',
   $q$DELETE FROM audit_log WHERE true$q$);
 RESET app.tenant_id;
 RESET ROLE;
+
+-- ---------------------------------------------------------------------------
+-- Customers, consent, erasure (migration 0002, Part 05 §5.14.1)
+-- ---------------------------------------------------------------------------
+INSERT INTO customers (tenant_id, id, merchant_id, kind, email, name_ciphertext)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c11',
+        '00000000-0000-7000-8000-0000000000a1', 'registered', 'Rina@Example.com', '\x01');
+INSERT INTO customer_data_keys (tenant_id, customer_id, kms_key_ref, wrapped_key)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c11', 'kms://test', '\xaa');
+
+SELECT pg_temp.expect_fail('INV-CU-1 email unique per merchant, case-insensitive',
+  $q$INSERT INTO customers (tenant_id, merchant_id, kind, email)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'guest', 'rina@example.COM')$q$);
+
+SELECT pg_temp.expect_fail('password hash must be argon2id',
+  $q$UPDATE customers SET password_hash = 'md5abc' WHERE id = '00000000-0000-7000-8000-000000000c11'$q$);
+
+SELECT pg_temp.expect_fail('INV-CU-3 an erased customer keeps no personal data',
+  $q$UPDATE customers SET status = 'erased', email = NULL, erased_at = now()
+     WHERE id = '00000000-0000-7000-8000-000000000c11'$q$);
+
+INSERT INTO consent_entries (tenant_id, customer_id, channel, granted, source) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c11', 'email', true,  'checkout'),
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c11', 'email', false, 'account');
+SELECT pg_temp.expect_eq('INV-CU-2 the latest consent entry is in effect',
+  (SELECT count(*) FROM current_consent WHERE channel = 'email' AND granted), 0);
+
+-- Erasure saga S8: required acknowledgements from orders and support.
+INSERT INTO erasure_requests (tenant_id, id, customer_id, requested_by, required_services, deadline)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000e11',
+        '00000000-0000-7000-8000-000000000c11', 'customer', ARRAY['orders', 'support'], now() + interval '30 days');
+
+SELECT pg_temp.expect_fail('one open erasure request per customer',
+  $q$INSERT INTO erasure_requests (tenant_id, customer_id, requested_by, required_services, deadline)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c11', 'customer',
+       ARRAY['orders'], now())$q$);
+
+UPDATE customers SET status = 'erased', email = NULL, name_ciphertext = NULL, erased_at = now()
+  WHERE id = '00000000-0000-7000-8000-000000000c11';
+INSERT INTO erasure_acks (tenant_id, request_id, service, rows_pseudonymised) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000e11', 'orders', 3);
+
+SELECT pg_temp.expect_fail('erasure cannot complete without every acknowledgement',
+  $q$UPDATE erasure_requests SET status = 'completed', completed_at = now()
+     WHERE id = '00000000-0000-7000-8000-000000000e11'$q$);
+
+INSERT INTO erasure_acks (tenant_id, request_id, service, rows_pseudonymised, legal_hold_note) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000e11', 'support', 2, NULL);
+
+SELECT pg_temp.expect_fail('erasure cannot complete while the data key exists (crypto-shredding)',
+  $q$UPDATE erasure_requests SET status = 'completed', completed_at = now()
+     WHERE id = '00000000-0000-7000-8000-000000000e11'$q$);
+
+UPDATE customer_data_keys SET wrapped_key = NULL, destroyed_at = now()
+  WHERE customer_id = '00000000-0000-7000-8000-000000000c11';
+UPDATE erasure_requests SET status = 'completed', completed_at = now()
+  WHERE id = '00000000-0000-7000-8000-000000000e11';
+SELECT pg_temp.expect_eq('erasure completes once acknowledged and the key is destroyed',
+  (SELECT count(*) FROM erasure_requests WHERE status = 'completed'), 1);
+
+-- After erasure the same email can register again.
+INSERT INTO customers (tenant_id, merchant_id, kind, email)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'registered', 'rina@example.com');
+SELECT pg_temp.expect_eq('an erased email is free to register again',
+  (SELECT count(*) FROM customers WHERE email = 'RINA@example.com'), 1);
+
+SET ROLE app_rw;
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+SELECT pg_temp.expect_fail('INV-CU-2 consent history is append-only for the app role',
+  $q$UPDATE consent_entries SET granted = true WHERE true$q$);
+SELECT pg_temp.expect_eq('consent view respects RLS for the owning tenant', (SELECT count(*) FROM current_consent), 1);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
+SELECT pg_temp.expect_eq('tenant B sees no customers or consent',
+  (SELECT count(*) FROM customers) + (SELECT count(*) FROM current_consent), 0);
+RESET app.tenant_id;
+RESET ROLE;
