@@ -153,9 +153,14 @@ SELECT pg_temp.expect_fail('a released redemption cannot be revived',
 -- ---------------------------------------------------------------------------
 -- Stored value (M9.8, INV-P-7): gift card issued 5,000
 -- ---------------------------------------------------------------------------
-INSERT INTO stored_value_accounts (tenant_id, id, merchant_id, kind, currency, code_sha256, code_last4)
+-- code_hmac is computed by the service with a KMS key; the fixture stands in with a fixed 32-byte value.
+INSERT INTO stored_value_accounts (tenant_id, id, merchant_id, kind, currency, code_hmac, code_key_ref, code_last4)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000401',
-        '00000000-0000-7000-8000-0000000000a1', 'gift_card', 'BDT', sha256('GC-TEST-0001'), '0001');
+        '00000000-0000-7000-8000-0000000000a1', 'gift_card', 'BDT', sha256('fixture-hmac-0001'), 'kms://test/giftcard/v1', '0001');
+SELECT pg_temp.expect_fail('a gift card code needs the key that keyed it',
+  $q$INSERT INTO stored_value_accounts (tenant_id, merchant_id, kind, currency, code_hmac)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'gift_card', 'BDT',
+       sha256('fixture-hmac-0002'))$q$);
 INSERT INTO stored_value_entries (tenant_id, account_id, kind, amount_minor, source_kind, source_id, actor)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000401', 'issue', 5000, 'purchase', 'ord-gc-1', 'system');
 INSERT INTO stored_value_entries (tenant_id, account_id, kind, amount_minor, source_kind, source_id, actor)

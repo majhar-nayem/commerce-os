@@ -98,8 +98,8 @@ sql pricing "
   INSERT INTO promotion_codes (tenant_id, id, promotion_id, merchant_id, code, single_use)
     VALUES ('$T', '$(uid 00000000c411)', '$(uid 00000000c401)', '$M', 'RACE-ONCE', true),
            ('$T', '$(uid 00000000c412)', '$(uid 00000000c402)', '$M', 'RACE-FIVE', false);
-  INSERT INTO stored_value_accounts (tenant_id, id, merchant_id, kind, currency, code_sha256)
-    VALUES ('$T', '$(uid 00000000c421)', '$M', 'gift_card', 'BDT', sha256('RACE-GC'));
+  INSERT INTO stored_value_accounts (tenant_id, id, merchant_id, kind, currency, code_hmac, code_key_ref)
+    VALUES ('$T', '$(uid 00000000c421)', '$M', 'gift_card', 'BDT', sha256('race-hmac'), 'kms://test/giftcard/v1');
   INSERT INTO stored_value_entries (tenant_id, account_id, kind, amount_minor, source_kind, source_id, actor)
     VALUES ('$T', '$(uid 00000000c421)', 'issue', 5000, 'purchase', 'race', 'race');"
 

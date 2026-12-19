@@ -403,8 +403,11 @@ CREATE TABLE stored_value_accounts (
   merchant_id      uuid        NOT NULL,
   kind             text        NOT NULL CHECK (kind IN ('gift_card', 'store_credit')),
   currency         char(3)     NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
-  code_sha256      bytea       CHECK (octet_length(code_sha256) = 32),   -- gift card code: keyed hash only
-  code_last4       char(4),
+  -- Gift card code: HMAC-SHA256 under a KMS-held key, never the code and never a plain hash (a short code
+  -- space is cheap to brute-force against an unkeyed hash). key_ref names the key so it can be rotated.
+  code_hmac        bytea       CHECK (octet_length(code_hmac) = 32),
+  code_key_ref     text,
+  code_last4       char(4)     CHECK (code_last4 ~ '^[A-Z0-9]{4}$'),
   customer_id      uuid,                                                -- store credit belongs to a customer
   status           text        NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'frozen', 'expired')),
   balance_minor    bigint      NOT NULL DEFAULT 0 CHECK (balance_minor >= 0),               -- INV-P-7
@@ -414,11 +417,12 @@ CREATE TABLE stored_value_accounts (
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, merchant_id) REFERENCES replica_merchants (tenant_id, id),
   CONSTRAINT reserved_within_balance CHECK (reserved_minor <= balance_minor),
-  CONSTRAINT holder_matches_kind CHECK ((kind = 'gift_card' AND code_sha256 IS NOT NULL)
-                                     OR (kind = 'store_credit' AND customer_id IS NOT NULL))
+  CONSTRAINT holder_matches_kind CHECK ((kind = 'gift_card' AND code_hmac IS NOT NULL AND code_key_ref IS NOT NULL)
+                                     OR (kind = 'store_credit' AND customer_id IS NOT NULL)),
+  CONSTRAINT code_parts_together CHECK ((code_hmac IS NULL) = (code_key_ref IS NULL))
 );
-CREATE UNIQUE INDEX gift_card_code_unique ON stored_value_accounts (tenant_id, merchant_id, code_sha256)
-  WHERE code_sha256 IS NOT NULL;
+CREATE UNIQUE INDEX gift_card_code_unique ON stored_value_accounts (tenant_id, merchant_id, code_hmac)
+  WHERE code_hmac IS NOT NULL;
 -- Balances move only through entries; the app role may change status alone.
 CREATE TRIGGER stored_value_accounts_balance_guard BEFORE UPDATE ON stored_value_accounts
   FOR EACH ROW WHEN (pg_has_role(current_user, 'app_rw', 'MEMBER'))
