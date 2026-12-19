@@ -15,15 +15,14 @@ SERVICES=(platform ingestion recon exceptions dispatcher ai payments catalog pri
 docker run --rm -d --name "$NAME" -e POSTGRES_PASSWORD=validate -e POSTGRES_INITDB_ARGS="--locale=C.UTF-8" "$IMAGE" >/dev/null
 trap 'docker stop "$NAME" >/dev/null 2>&1 || true' EXIT
 
-for _ in $(seq 1 60); do
-  if docker exec "$NAME" pg_isready -U postgres -q 2>/dev/null; then break; fi
+# The image first runs a temporary init server on the Unix socket only, then restarts. Probing the socket
+# can succeed in that window and fail a moment later; only the final server listens on TCP, so probe that.
+ready=0
+for _ in $(seq 1 90); do
+  if docker exec "$NAME" psql -h 127.0.0.1 -U postgres -tAc 'select 1' >/dev/null 2>&1; then ready=1; break; fi
   sleep 1
 done
-# pg_isready can succeed during the init-script restart; wait for a real query.
-for _ in $(seq 1 30); do
-  if docker exec "$NAME" psql -U postgres -tAc 'select 1' >/dev/null 2>&1; then break; fi
-  sleep 1
-done
+(( ready )) || { echo "postgres did not become ready" >&2; docker logs "$NAME" 2>&1 | tail -20 >&2; exit 1; }
 
 psql_file() {  # db file
   docker exec -i "$NAME" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -q -X < "$2"
