@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Concurrency tests: many real PostgreSQL sessions race for the same rows, and the outcome must match the
 # invariant exactly. Run by `db/validate.sh --concurrency` after the schemas and invariant tests, against
-# the same throwaway container (it reuses fixtures those tests created).
+# the same throwaway container. It creates its own tenant and fixtures.
 #
 # Every race starts the same way: a holder session takes an exclusive advisory lock, all workers queue on a
 # shared lock of the same key, and the holder releases it. The workers then run at the same instant, which
@@ -53,18 +53,37 @@ check() {  # label actual expected
   fi
 }
 
-T=00000000-0000-7000-8000-00000000000a
-M=00000000-0000-7000-8000-0000000000a1
 uid() { echo "00000000-0000-7000-8000-$1"; }   # 12 hex digits
+# The races use their own tenant and fixtures, so they do not depend on what the invariant tests created.
+T=00000000-0000-7000-8000-00000000000d
+M=$(uid 00000000d0a1)       # merchant
+PSP=$(uid 00000000d0d1)     # card provider account
+SRC=$(uid 00000000d0d9)     # first-party order source
+LOC=$(uid 00000000d101)     # stock location
+IMP=$(uid 00000000d0f1)     # import that brought the race order in
+
+for db in inventory pricing payments ingestion; do
+  sql "$db" "INSERT INTO replica_merchants VALUES ('$T', '$M', 'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '$(uid 00000000d0e1)', now())"
+done
+for db in payments ingestion; do
+  sql "$db" "INSERT INTO replica_provider_accounts VALUES ('$T', '$PSP', '$M', 'stripe', 'psp', 'BDT', 'UTC', 'active', 1, '$(uid 00000000d0e2)', now())"
+done
+sql ingestion "
+  INSERT INTO replica_provider_accounts VALUES ('$T', '$SRC', '$M', 'commerceos', 'order_source', NULL, NULL, 'active', 1, '$(uid 00000000d0e3)', now());
+  SELECT ensure_monthly_partitions('orders', 'timestamptz', '2026-12-01', 1);" >/dev/null
+sql inventory "
+  SELECT ensure_monthly_partitions('stock_movements', 'timestamptz', date_trunc('month', now())::date, 1);
+  INSERT INTO stock_locations (tenant_id, id, merchant_id, code, name, kind, country)
+    VALUES ('$T', '$LOC', '$M', 'RACE-1', 'Race warehouse', 'warehouse', 'BD');" >/dev/null
 
 # ---------------------------------------------------------------------------
 # inventory: no oversell (INV-STK-1) — 10 units, WORKERS shoppers each reserving 1
 # ---------------------------------------------------------------------------
 sql inventory "
   INSERT INTO stock_items (tenant_id, id, merchant_id, variant_id, location_id) VALUES
-    ('$T', '$(uid 00000000c301)', '$M', '$(uid 00000000c3f1)', '$(uid 000000000101)'),
-    ('$T', '$(uid 00000000c302)', '$M', '$(uid 00000000c3f2)', '$(uid 000000000101)'),
-    ('$T', '$(uid 00000000c303)', '$M', '$(uid 00000000c3f3)', '$(uid 000000000101)');
+    ('$T', '$(uid 00000000c301)', '$M', '$(uid 00000000c3f1)', '$LOC'),
+    ('$T', '$(uid 00000000c302)', '$M', '$(uid 00000000c3f2)', '$LOC'),
+    ('$T', '$(uid 00000000c303)', '$M', '$(uid 00000000c3f3)', '$LOC');
   INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, actor) VALUES
     ('$T', '$(uid 00000000c301)', 'receive', 10, 'race'),
     ('$T', '$(uid 00000000c302)', 'receive', 1000, 'race'),
@@ -129,7 +148,7 @@ check "INV-P-7 reserved/balance after the race" \
 # ---------------------------------------------------------------------------
 sql payments "
   INSERT INTO payment_intents (tenant_id, id, merchant_id, provider_account_id, idempotency_key, amount_minor, currency, capture_method)
-    VALUES ('$T', '$(uid 00000000c501)', '$M', '$(uid 0000000000d1)', 'race:auth', 10000, 'BDT', 'manual');
+    VALUES ('$T', '$(uid 00000000c501)', '$M', '$PSP', 'race:auth', 10000, 'BDT', 'manual');
   UPDATE payment_intents SET status = 'authorised', authorised_minor = 10000, provider_intent_id = 'pi_race'
     WHERE id = '$(uid 00000000c501)';
   UPDATE payment_intents SET status = 'partially_captured', captured_minor = 6000
@@ -169,12 +188,12 @@ check "INV-T-5 active admins after the race" \
 sql ingestion "
   INSERT INTO orders (tenant_id, id, ordered_at, merchant_id, order_source_id, external_id, revision, amount_minor,
                       currency, merchant_status, content_hash, import_id)
-  VALUES ('$T', '$(uid 00000000c601)', '2026-12-05 11:00+00', '$M', '$(uid 0000000000d9)', 'COS-RACE', 1, 10000,
-          'BDT', 'placed', sha256('race-order'), '$(uid 0000000000f1)');"
+  VALUES ('$T', '$(uid 00000000c601)', '2026-12-05 11:00+00', '$M', '$SRC', 'COS-RACE', 1, 10000,
+          'BDT', 'placed', sha256('race-order'), '$IMP');"
 read -r ok bad dl oos < <(race ingestion "
   INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
                              payment_intent_ref, amount_minor, currency)
-  VALUES ('$T', '$(uid 00000000c601)', '2026-12-05 11:00+00', {i}, 'provider', '$(uid 0000000000d1)',
+  VALUES ('$T', '$(uid 00000000c601)', '2026-12-05 11:00+00', {i}, 'provider', '$PSP',
           'pi_race_{i}', 10000, 'BDT')")
 check "INV-O-1 $WORKERS sessions each add a full tender to an unpaid order: exactly 1 succeeds" "$ok" 1
 check "INV-O-1 tender total after the race" \

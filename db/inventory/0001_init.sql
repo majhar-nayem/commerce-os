@@ -110,6 +110,8 @@ CREATE TABLE stock_movements (
     (kind IN ('reserve', 'release', 'expire', 'ship')) = (reservation_id IS NOT NULL))
 ) PARTITION BY RANGE (recorded_at);
 CREATE INDEX stock_movements_by_item ON stock_movements (tenant_id, stock_item_id, recorded_at);
+-- inventory_ship's repeat-shipment check and reservation audits look movements up by reservation.
+CREATE INDEX stock_movements_by_reservation ON stock_movements (tenant_id, reservation_id) WHERE reservation_id IS NOT NULL;
 
 -- Reservation movements come only from the reservation functions (which run as the owner); an app-written
 -- 'release' could otherwise free stock that a live reservation still holds. A trigger's WHEN clause sees the
