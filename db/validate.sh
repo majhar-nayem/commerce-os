@@ -10,7 +10,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 IMAGE="${PG_IMAGE:-postgres:18}"
 NAME="commerceos-schema-validate-$$"
-SERVICES=(platform ingestion recon exceptions dispatcher ai payments catalog pricing inventory checkout)
+SERVICES=(platform ingestion recon exceptions dispatcher ai payments catalog pricing inventory checkout orders)
 
 docker run --rm -d --name "$NAME" -e POSTGRES_PASSWORD=validate -e POSTGRES_INITDB_ARGS="--locale=C.UTF-8" "$IMAGE" >/dev/null
 trap 'docker stop "$NAME" >/dev/null 2>&1 || true' EXIT

@@ -62,7 +62,7 @@ SRC=$(uid 00000000d0d9)     # first-party order source
 LOC=$(uid 00000000d101)     # stock location
 IMP=$(uid 00000000d0f1)     # import that brought the race order in
 
-for db in inventory pricing payments ingestion checkout; do
+for db in inventory pricing payments ingestion checkout orders; do
   sql "$db" "INSERT INTO replica_merchants VALUES ('$T', '$M', 'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '$(uid 00000000d0e1)', now())"
 done
 for db in payments ingestion; do
@@ -229,6 +229,56 @@ check "INV-CK-1 $WORKERS replicas each record an order for one checkout: exactly
 check "INV-CK-1 the step log and the checkout name the same single order" \
   "$(sql checkout "SELECT (SELECT remote_ref FROM checkout_steps WHERE checkout_id = '$CK' AND step = 'place_order')
                       = 'ord_' || ltrim(right(order_id::text, 12), '0') FROM checkouts WHERE id = '$CK'")" t
+
+# ---------------------------------------------------------------------------
+# orders: returns and refunds compete for what was shipped and captured (INV-O-3); a cancellation races
+# shipments (INV-O-4)
+# ---------------------------------------------------------------------------
+OR1=$(uid 00000000c801); OR2=$(uid 00000000c802)
+for o in "$OR1:race-o1:CO-RACE-1:$(uid 00000000c811)" "$OR2:race-o2:CO-RACE-2:$(uid 00000000c812)"; do
+  IFS=: read -r oid ck num pi <<<"$o"
+  sql orders "
+    BEGIN;
+    INSERT INTO orders (tenant_id, id, merchant_id, checkout_id, order_number, currency, quote_id, quote_hash, tax_inclusive,
+                        subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor)
+      VALUES ('$T', '$oid', '$M', uuidv7(), '$num', 'BDT', '$(uid 00000000c8fe)', sha256('$ck'), true,
+              40000, 0, 0, 0, 0, 40000);
+    INSERT INTO order_lines (tenant_id, order_id, line_no, tax_inclusive, variant_id, sku, title, quantity, unit_price_minor,
+                             subtotal_minor, discount_minor, tax_minor, total_minor)
+      VALUES ('$T', '$oid', 1, true, '$(uid 00000000c8fd)', 'RACE', 'Race item', 40, 1000, 40000, 0, 0, 40000);
+    INSERT INTO order_tenders (tenant_id, order_id, tender_index, kind, payment_intent_id, amount_minor, authorised_minor)
+      VALUES ('$T', '$oid', 1, 'provider', '$pi', 40000, 40000);
+    COMMIT;" >/dev/null
+done
+sql orders "
+  SELECT orders_apply_payment('race-cap-1', '$OR1', 1, 'captured', 6000);
+  UPDATE order_lines SET fulfilled_qty = 5 WHERE order_id = '$OR1';" >/dev/null
+
+read -r ok bad dl oos < <(race orders "
+  WITH r AS (INSERT INTO return_requests (tenant_id, order_id, method, reason, requested_by)
+             VALUES ('$T', '$OR1', 'drop_off', 'race', 'customer:race') RETURNING id)
+  INSERT INTO return_lines (tenant_id, return_id, order_id, line_no, quantity) SELECT '$T', id, '$OR1', 1, 1 FROM r")
+check "INV-O-3 $WORKERS returns of 1 unit on a line with 5 shipped: exactly 5 succeed" "$ok" 5
+check "INV-O-3 units asked back after the race" \
+  "$(sql orders "SELECT sum(quantity) FROM return_lines WHERE order_id = '$OR1'")" 5
+
+read -r ok bad dl oos < <(race orders "
+  WITH r AS (INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+             VALUES ('$T', '$OR1', 'race-refund-{i}', 'support', 1000, 'race', '$(uid 00000000c8b1)') RETURNING id)
+  INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+  SELECT '$T', id, '$OR1', 1, 1000 FROM r")
+check "INV-O-3 $WORKERS refunds of 1,000 on a tender with 6,000 captured: exactly 6 succeed" "$ok" 6
+check "INV-O-3 amount claimed by refunds after the race" \
+  "$(sql orders "SELECT sum(amount_minor) FROM order_refund_allocations WHERE order_id = '$OR1'")" 6000
+
+# Odd workers start the cancellation, even workers ship one unit. Either the cancellation wins and nothing
+# ships, or a shipment wins and the order can no longer be cancelled; never both.
+race orders "
+  UPDATE orders SET order_status = 'cancellation_pending' WHERE id = '$OR2' AND {i} % 2 = 1;
+  UPDATE order_lines SET fulfilled_qty = fulfilled_qty + 1 WHERE order_id = '$OR2' AND {i} % 2 = 0;" >/dev/null
+check "INV-O-4 cancellation racing $((WORKERS / 2)) shipments: never both cancelled and shipped" \
+  "$(sql orders "SELECT o.order_status || '/' || l.fulfilled_qty FROM orders o JOIN order_lines l ON l.order_id = o.id
+                 WHERE o.id = '$OR2'" | sed -E 's#^cancellation_pending/0$#ok#; s#^placed/'"$((WORKERS / 2))"'$#ok#')" ok
 
 if (( fails > 0 )); then
   echo "concurrency: $fails race check(s) failed"; exit 1
