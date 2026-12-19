@@ -717,7 +717,7 @@ Events: `PriceListVersionActivated`, `PromotionActivated`, `PromotionDeactivated
 
 Key decisions:
 
-- **STK-1 — the database enforces no-oversell.** A reservation is a single conditional update per stock item: `UPDATE … SET reserved = reserved + q WHERE on_hand - reserved >= q` (or within the backorder limit). It succeeds or affects zero rows. There is no read-modify-write and no distributed lock. A reservation with several lines locks its stock items in a fixed order (ascending `stock_item_id`) to rule out deadlocks.
+- **STK-1 — the database enforces no-oversell.** A reservation is a single conditional update per stock item: `reserved` rises by `q` only if `reserved + q ≤ on_hand + backorder_limit`. In the schema the condition is a CHECK constraint on the stock item, so a shortage fails the statement (SQLSTATE `CO001`, mapped to `OUT_OF_STOCK`) and the whole reservation rolls back (Part 08 §8.24.5). There is no read-modify-write and no distributed lock. A reservation with several lines locks its stock items in a fixed order (ascending `stock_item_id`) to rule out deadlocks.
 - **STK-2 — hot items.** A single row is the throughput ceiling for one SKU during a flash sale. The mitigation is chosen and benchmarked in Part 10: either per-SKU allotment buckets (stock split across N rows, with a merge on depletion) or a Redis pre-check gate in front of the authoritative Postgres update. Neither changes the invariant. Postgres remains authoritative.
 
 Invariants:
