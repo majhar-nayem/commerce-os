@@ -167,7 +167,6 @@ CREATE TABLE order_lines (
   fulfilled_qty     int     NOT NULL DEFAULT 0 CHECK (fulfilled_qty >= 0),
   cancelled_qty     int     NOT NULL DEFAULT 0 CHECK (cancelled_qty >= 0),
   returned_qty      int     NOT NULL DEFAULT 0 CHECK (returned_qty >= 0),
-  refunded_minor    bigint  NOT NULL DEFAULT 0 CHECK (refunded_minor >= 0),
   PRIMARY KEY (tenant_id, order_id, line_no),
   FOREIGN KEY (tenant_id, order_id, tax_inclusive) REFERENCES orders (tenant_id, id, tax_inclusive),
   CONSTRAINT line_subtotal CHECK (subtotal_minor = unit_price_minor * quantity),
@@ -175,8 +174,8 @@ CREATE TABLE order_lines (
   CONSTRAINT line_total_formula CHECK (total_minor = subtotal_minor + discount_minor
     + CASE WHEN tax_inclusive THEN 0 ELSE tax_minor END),
   CONSTRAINT fulfil_within_ordered CHECK (fulfilled_qty + cancelled_qty <= quantity),   -- INV-F-1
-  CONSTRAINT returned_within_fulfilled CHECK (returned_qty <= fulfilled_qty),           -- INV-O-3
-  CONSTRAINT refund_within_paid CHECK (refunded_minor <= total_minor)                   -- INV-O-3
+  CONSTRAINT returned_within_fulfilled CHECK (returned_qty <= fulfilled_qty)            -- INV-O-3
+  -- refunded per line = Σ order_refund_lines, checked against total_minor there (INV-O-3)
 );
 
 CREATE TRIGGER order_lines_frozen BEFORE UPDATE ON order_lines
@@ -189,7 +188,7 @@ DECLARE
   st text;
 BEGIN
   IF NEW.fulfilled_qty < OLD.fulfilled_qty OR NEW.returned_qty < OLD.returned_qty
-     OR NEW.cancelled_qty < OLD.cancelled_qty OR NEW.refunded_minor < OLD.refunded_minor THEN
+     OR NEW.cancelled_qty < OLD.cancelled_qty THEN
     RAISE EXCEPTION 'order % line % progress counters never decrease', NEW.order_id, NEW.line_no
       USING ERRCODE = 'check_violation';
   END IF;
@@ -208,7 +207,8 @@ CREATE TRIGGER order_lines_progress BEFORE UPDATE ON order_lines
 
 -- ---------------------------------------------------------------------------
 -- Tenders (M9.9). Amounts are frozen; authorised/captured/refunded/voided move only through
--- orders_apply_payment, which de-duplicates payments events (INV-O-6). The app role cannot UPDATE.
+-- orders_apply_payment, which de-duplicates payments and stored-value events (INV-O-6). The app role
+-- cannot UPDATE.
 -- ---------------------------------------------------------------------------
 CREATE TABLE order_tenders (
   tenant_id                uuid    NOT NULL,
@@ -239,25 +239,40 @@ CREATE TABLE order_tenders (
 CREATE FUNCTION orders_apply_payment(p_event_id text, p_order_id uuid, p_tender_index int, p_kind text, p_amount_minor bigint)
 RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  t_kind text;
 BEGIN
   IF p_kind NOT IN ('authorised', 'captured', 'refunded', 'voided') THEN
     RAISE EXCEPTION 'unknown payment event kind %', p_kind USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  INSERT INTO inbox_messages (consumer, message_id) VALUES ('orders.payments', p_event_id) ON CONFLICT DO NOTHING;
+  SELECT kind INTO t_kind FROM order_tenders
+   WHERE tenant_id = app_current_tenant() AND order_id = p_order_id AND tender_index = p_tender_index
+     FOR NO KEY UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'tender % of order % is not visible in the current tenant context', p_tender_index, p_order_id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Provider tenders follow payments' events. A gift-card or credit tender was redeemed in full at placement,
+  -- so the only later fact is a refund back to it, reported by pricing's stored-value ledger.
+  IF t_kind = 'stored_value' AND p_kind <> 'refunded' THEN
+    RAISE EXCEPTION 'tender % of order % is stored value: only refunds apply, not %', p_tender_index, p_order_id, p_kind
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO inbox_messages (consumer, message_id)
+  VALUES (CASE t_kind WHEN 'provider' THEN 'orders.payments' ELSE 'orders.stored_value' END, p_event_id)
+  ON CONFLICT DO NOTHING;
   IF NOT FOUND THEN
     RETURN false;                                    -- already applied: replays are harmless
   END IF;
   UPDATE order_tenders
-     SET authorised_minor = CASE WHEN p_kind = 'authorised' THEN p_amount_minor ELSE authorised_minor END,
+     -- authorisation only grows (incremental authorisation); a late or out-of-order lower figure never
+     -- undoes a capture, and a reversal arrives as 'voided'
+     SET authorised_minor = CASE WHEN p_kind = 'authorised' THEN greatest(authorised_minor, p_amount_minor)
+                                 ELSE authorised_minor END,
          captured_minor   = captured_minor + CASE WHEN p_kind = 'captured' THEN p_amount_minor ELSE 0 END,
          refunded_minor   = refunded_minor + CASE WHEN p_kind = 'refunded' THEN p_amount_minor ELSE 0 END,
          voided           = voided OR p_kind = 'voided'
-   WHERE tenant_id = app_current_tenant() AND order_id = p_order_id AND tender_index = p_tender_index
-     AND kind = 'provider';
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'provider tender % of order % is not visible in the current tenant context', p_tender_index, p_order_id
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
+   WHERE tenant_id = app_current_tenant() AND order_id = p_order_id AND tender_index = p_tender_index;
   RETURN true;
 END $$;
 REVOKE ALL ON FUNCTION orders_apply_payment(text, uuid, int, text, bigint) FROM PUBLIC;
@@ -524,6 +539,7 @@ CREATE TRIGGER order_refunds_frozen BEFORE UPDATE ON order_refunds
     'amount_minor', 'reason', 'requested_by', 'requires_approval');
 
 -- INV-O-5: approval is required for every goodwill refund and for any refund above the merchant's threshold.
+-- A return refund is accepted only once its return has been inspected (S6).
 CREATE FUNCTION order_refunds_policy() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -532,6 +548,13 @@ BEGIN
   SELECT m.approval_threshold_minor INTO threshold
     FROM orders o JOIN replica_merchants m ON m.tenant_id = o.tenant_id AND m.id = o.merchant_id
    WHERE o.tenant_id = NEW.tenant_id AND o.id = NEW.order_id;
+  -- S6: money for a return moves only once the goods are back and inspected.
+  IF NEW.source = 'return' AND NOT EXISTS (
+       SELECT 1 FROM return_requests r WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.return_id
+          AND r.status IN ('inspected', 'settling') FOR SHARE) THEN
+    RAISE EXCEPTION 'return % is not inspected yet: no refund before the goods are checked', NEW.return_id
+      USING ERRCODE = 'check_violation';
+  END IF;
   NEW.requires_approval := NEW.source = 'goodwill' OR NEW.amount_minor > threshold;
   NEW.status := CASE WHEN NEW.requires_approval THEN 'pending_approval' ELSE 'approved' END;
   NEW.approved_by := NULL;
@@ -572,8 +595,22 @@ CREATE TABLE order_refund_allocations (
 CREATE TRIGGER order_refund_allocations_frozen BEFORE UPDATE ON order_refund_allocations
   FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('order_id', 'tender_index', 'amount_minor');
 
+-- Optional itemisation of a refund by order line (shipping and goodwill refunds may be un-itemised).
+CREATE TABLE order_refund_lines (
+  tenant_id     uuid    NOT NULL,
+  refund_id     uuid    NOT NULL,
+  order_id      uuid    NOT NULL,
+  line_no       int     NOT NULL,
+  amount_minor  bigint  NOT NULL CHECK (amount_minor > 0),
+  PRIMARY KEY (tenant_id, refund_id, line_no),
+  FOREIGN KEY (tenant_id, refund_id, order_id) REFERENCES order_refunds (tenant_id, id, order_id),
+  FOREIGN KEY (tenant_id, order_id, line_no) REFERENCES order_lines (tenant_id, order_id, line_no)
+);
+
 -- Allocations sum to their refund, and per tender, refunds that are not rejected or failed stay within what
--- was captured (INV-O-3). The order row is locked first (§8.15), so concurrent refunds are checked in turn.
+-- was captured (INV-O-3). Line items stay within their refund, and per line, refunds that are not rejected
+-- or failed stay within what the line cost (INV-O-3). The order row is locked first (§8.15), so concurrent
+-- refunds are checked in turn.
 CREATE FUNCTION order_refunds_within_captured() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -603,16 +640,41 @@ BEGIN
     RAISE EXCEPTION 'order % tender % : % claimed by refunds but only % captured (INV-O-3)',
       NEW.order_id, bad.tender_index, bad.claimed, bad.captured_minor USING ERRCODE = 'check_violation';
   END IF;
+  SELECT r.id, r.amount_minor, sum(rl.amount_minor) AS itemised INTO bad
+    FROM order_refund_lines rl
+    JOIN order_refunds r ON r.tenant_id = rl.tenant_id AND r.id = rl.refund_id
+   WHERE rl.tenant_id = NEW.tenant_id AND rl.order_id = NEW.order_id
+   GROUP BY r.id, r.amount_minor
+  HAVING sum(rl.amount_minor) > r.amount_minor
+   LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'refund % itemises % across lines but is for %', bad.id, bad.itemised, bad.amount_minor
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT ol.line_no, ol.total_minor, sum(rl.amount_minor) AS claimed INTO bad
+    FROM order_refund_lines rl
+    JOIN order_refunds r ON r.tenant_id = rl.tenant_id AND r.id = rl.refund_id
+    JOIN order_lines ol ON ol.tenant_id = rl.tenant_id AND ol.order_id = rl.order_id AND ol.line_no = rl.line_no
+   WHERE rl.tenant_id = NEW.tenant_id AND rl.order_id = NEW.order_id AND r.status NOT IN ('rejected', 'failed')
+   GROUP BY ol.line_no, ol.total_minor
+  HAVING sum(rl.amount_minor) > ol.total_minor
+   LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'order % line % : % claimed by refunds but the line cost % (INV-O-3)',
+      NEW.order_id, bad.line_no, bad.claimed, bad.total_minor USING ERRCODE = 'check_violation';
+  END IF;
   RETURN NULL;
 END $$;
 CREATE CONSTRAINT TRIGGER order_refunds_within_captured AFTER INSERT OR UPDATE OF status ON order_refunds
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_refunds_within_captured();
 CREATE CONSTRAINT TRIGGER order_refund_allocations_within_captured AFTER INSERT ON order_refund_allocations
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_refunds_within_captured();
+CREATE CONSTRAINT TRIGGER order_refund_lines_within_paid AFTER INSERT ON order_refund_lines
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_refunds_within_captured();
 
 -- ---------------------------------------------------------------------------
 -- RLS and privileges. Tenders are read-and-insert only (money facts arrive through orders_apply_payment);
--- the timeline is append-only; nothing here is deleted.
+-- the timeline and refund line items are append-only; nothing here is deleted.
 -- ---------------------------------------------------------------------------
 CALL enable_tenant_rls('orders');
 CALL enable_tenant_rls('order_lines');
@@ -623,9 +685,10 @@ CALL enable_tenant_rls('return_requests');
 CALL enable_tenant_rls('return_lines');
 CALL enable_tenant_rls('order_refunds');
 CALL enable_tenant_rls('order_refund_allocations');
+CALL enable_tenant_rls('order_refund_lines');
 
 GRANT SELECT ON order_status_transitions, return_status_transitions, refund_status_transitions TO app_rw;
 GRANT SELECT, INSERT, UPDATE ON orders, order_lines, order_adjustments, return_requests, return_lines,
   order_refunds, order_refund_allocations TO app_rw;
-GRANT SELECT, INSERT ON order_tenders, order_events TO app_rw;
+GRANT SELECT, INSERT ON order_tenders, order_events, order_refund_lines TO app_rw;
 GRANT EXECUTE ON FUNCTION orders_apply_payment(text, uuid, int, text, bigint) TO app_rw;

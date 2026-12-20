@@ -82,6 +82,9 @@ SELECT pg_temp.expect_eq('payment status is derived: captured',
   (SELECT count(*) FROM orders WHERE id = '00000000-0000-7000-8000-000000000501' AND payment_status = 'captured'), 1);
 SELECT pg_temp.expect_fail('cannot capture more than was authorised',
   $q$SELECT orders_apply_payment('evt-cap-2', '00000000-0000-7000-8000-000000000501', 1, 'captured', 1)$q$);
+SELECT orders_apply_payment('evt-auth-late', '00000000-0000-7000-8000-000000000501', 1, 'authorised', 3000);
+SELECT pg_temp.expect_eq('a late, lower authorisation never lowers what was authorised',
+  (SELECT authorised_minor FROM order_tenders WHERE order_id = '00000000-0000-7000-8000-000000000501' AND tender_index = 1), 5800);
 
 -- Fulfilment progress
 UPDATE order_lines SET fulfilled_qty = 1 WHERE order_id = '00000000-0000-7000-8000-000000000501' AND line_no = 1;
@@ -138,6 +141,9 @@ VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000
 INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000801',
         '00000000-0000-7000-8000-000000000501', 1, 1500);
+INSERT INTO order_refund_lines (tenant_id, refund_id, order_id, line_no, amount_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000801',
+        '00000000-0000-7000-8000-000000000501', 1, 1500);
 COMMIT;
 SELECT pg_temp.expect_eq('INV-O-5 a refund under the threshold is approved by policy',
   (SELECT count(*) FROM order_refunds WHERE id = '00000000-0000-7000-8000-000000000801'
@@ -160,6 +166,37 @@ SELECT pg_temp.expect_fail('INV-O-3 refunds of a tender cannot exceed what it ca
          'damaged', '00000000-0000-7000-8000-0000000000b1') RETURNING id, order_id)
      INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
      SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 4500 FROM r$q$);
+SELECT pg_temp.expect_fail('INV-O-3 refunds of a line cannot exceed what the line cost',
+  $q$WITH r AS (
+       INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+       VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000501', 'support:s3', 'support', 2300,
+         'cap faded', '00000000-0000-7000-8000-0000000000b1') RETURNING id, order_id),
+     a AS (
+       INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+       SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 2300 FROM r)
+     INSERT INTO order_refund_lines (tenant_id, refund_id, order_id, line_no, amount_minor)
+     SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 2, 2300 FROM r$q$);
+SELECT pg_temp.expect_fail('a refund''s line items cannot exceed the refund',
+  $q$WITH r AS (
+       INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+       VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000501', 'support:s4', 'support', 1000,
+         'cap faded', '00000000-0000-7000-8000-0000000000b1') RETURNING id, order_id),
+     a AS (
+       INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+       SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 1000 FROM r)
+     INSERT INTO order_refund_lines (tenant_id, refund_id, order_id, line_no, amount_minor)
+     SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 2, 1100 FROM r$q$);
+SELECT pg_temp.expect_fail('a return refund waits until the return has been inspected',
+  $q$WITH rr AS (
+       INSERT INTO return_requests (tenant_id, order_id, method, reason, requested_by)
+       VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000501', 'drop_off', 'changed mind',
+         'customer:c1') RETURNING id, order_id),
+     r AS (
+       INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, return_id, amount_minor, reason, requested_by)
+       SELECT '00000000-0000-7000-8000-00000000000a', order_id, 'return:early', 'return', id, 100, 'early',
+         '00000000-0000-7000-8000-0000000000b1' FROM rr RETURNING id, order_id)
+     INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+     SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 100 FROM r$q$);
 
 -- R2: a 500 goodwill refund from the gift card always needs approval, whatever the caller says.
 BEGIN;
@@ -222,6 +259,36 @@ SELECT pg_temp.expect_eq('S5 cancelled once the authorisation is voided; payment
 SELECT pg_temp.expect_fail('a cancelled order stays cancelled',
   $q$UPDATE orders SET order_status = 'placed' WHERE id = '00000000-0000-7000-8000-000000000502'$q$);
 
+-- Order 03 (tax inclusive, nothing shipped): 1,000 = card 600 + gift card 400, then cancelled (S5).
+BEGIN;
+INSERT INTO orders (tenant_id, id, merchant_id, checkout_id, order_number, currency, quote_id, quote_hash, tax_inclusive,
+                    subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000503', '00000000-0000-7000-8000-0000000000a1',
+        '00000000-0000-7000-8000-000000000c03', 'CO-1003', 'BDT', '00000000-0000-7000-8000-000000000203', sha256('q203'), true,
+        1000, 0, 0, 0, 91, 1000);
+INSERT INTO order_lines (tenant_id, order_id, line_no, tax_inclusive, variant_id, sku, title, quantity, unit_price_minor,
+                         subtotal_minor, discount_minor, tax_minor, total_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000503', 1, true,
+        '00000000-0000-7000-8000-000000000602', 'CAP', 'Cap', 1, 1000, 1000, 0, 91, 1000);
+INSERT INTO order_tenders (tenant_id, order_id, tender_index, kind, payment_intent_id, stored_value_account_id,
+                           amount_minor, authorised_minor, captured_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000503', 1, 'provider',
+        '00000000-0000-7000-8000-000000000303', NULL, 600, 600, 0),
+       ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000503', 2, 'stored_value',
+        NULL, '00000000-0000-7000-8000-000000000403', 400, 400, 400);
+COMMIT;
+UPDATE orders SET order_status = 'cancellation_pending' WHERE id = '00000000-0000-7000-8000-000000000503';
+SELECT orders_apply_payment('evt-void-3', '00000000-0000-7000-8000-000000000503', 1, 'voided', 0);
+SELECT pg_temp.expect_fail('S5 a voided card is not enough while the gift card still holds 400',
+  $q$UPDATE orders SET order_status = 'cancelled' WHERE id = '00000000-0000-7000-8000-000000000503'$q$);
+SELECT pg_temp.expect_fail('a gift-card tender takes refunds only: it was settled at placement',
+  $q$SELECT orders_apply_payment('sv-void-3', '00000000-0000-7000-8000-000000000503', 2, 'voided', 0)$q$);
+SELECT pg_temp.expect_eq('a gift-card refund is recorded on its tender',
+  (SELECT orders_apply_payment('sv-ref-3', '00000000-0000-7000-8000-000000000503', 2, 'refunded', 400))::int, 1);
+UPDATE orders SET order_status = 'cancelled' WHERE id = '00000000-0000-7000-8000-000000000503';
+SELECT pg_temp.expect_eq('S5 an order paid partly by gift card can be cancelled once both are returned',
+  (SELECT count(*) FROM orders WHERE id = '00000000-0000-7000-8000-000000000503' AND order_status = 'cancelled'), 1);
+
 -- Application role
 SET ROLE app_rw;
 SELECT pg_temp.expect_fail('INV-O-6 the app role cannot write the derived payment status',
@@ -230,6 +297,8 @@ SELECT pg_temp.expect_fail('INV-O-6 the app role cannot write tender money facts
   $q$UPDATE order_tenders SET refunded_minor = 5800 WHERE order_id = '00000000-0000-7000-8000-000000000501'$q$);
 SELECT pg_temp.expect_eq('the app role applies payment events through the function',
   (SELECT orders_apply_payment('evt-ref-1', '00000000-0000-7000-8000-000000000501', 1, 'refunded', 1500))::int, 1);
+SELECT pg_temp.expect_eq('the app role records a gift-card refund through the function',
+  (SELECT orders_apply_payment('sv-ref-1', '00000000-0000-7000-8000-000000000501', 2, 'refunded', 500))::int, 1);
 SELECT pg_temp.expect_eq('payment status is derived: partially refunded',
   (SELECT count(*) FROM orders WHERE id = '00000000-0000-7000-8000-000000000501' AND payment_status = 'partially_refunded'), 1);
 SELECT pg_temp.expect_fail('the order timeline is append-only',
