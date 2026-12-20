@@ -237,6 +237,15 @@ CREATE INDEX tracking_events_timeline ON tracking_events (tenant_id, shipment_id
 -- ---------------------------------------------------------------------------
 -- Click and collect
 -- ---------------------------------------------------------------------------
+CREATE TABLE pickup_transitions (
+  from_status  text NOT NULL,
+  to_status    text NOT NULL,
+  PRIMARY KEY (from_status, to_status)
+);
+INSERT INTO pickup_transitions VALUES
+  ('preparing', 'ready'), ('preparing', 'cancelled'),
+  ('ready', 'collected'), ('ready', 'expired'), ('ready', 'cancelled');   -- collected, expired, cancelled are final
+
 CREATE TABLE pickups (
   tenant_id            uuid        NOT NULL,
   id                   uuid        NOT NULL DEFAULT uuidv7(),
@@ -258,6 +267,23 @@ CREATE TABLE pickups (
     = (collected_at IS NOT NULL AND verified_by IS NOT NULL AND verified_by_staff IS NOT NULL))
 );
 CREATE INDEX pickups_ready ON pickups (tenant_id, collect_by) WHERE status = 'ready';
+
+CREATE TRIGGER pickups_identity BEFORE UPDATE ON pickups
+  FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('fulfilment_order_id');
+
+CREATE FUNCTION pickups_transition() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.status <> OLD.status THEN
+    PERFORM 1 FROM pickup_transitions WHERE from_status = OLD.status AND to_status = NEW.status;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'pickup % cannot move from % to %', OLD.id, OLD.status, NEW.status USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER pickups_transition BEFORE UPDATE ON pickups
+  FOR EACH ROW EXECUTE FUNCTION pickups_transition();
 
 -- ---------------------------------------------------------------------------
 -- Carrier webhook inbox (INV-F-3), as for payment providers. Raw payloads live in the object store.
@@ -291,7 +317,7 @@ CALL enable_tenant_rls('tracking_events');
 CALL enable_tenant_rls('pickups');
 CALL enable_tenant_rls('carrier_webhook_inbox');
 
-GRANT SELECT ON fulfilment_order_transitions, shipment_transitions TO app_rw;
+GRANT SELECT ON fulfilment_order_transitions, shipment_transitions, pickup_transitions TO app_rw;
 GRANT SELECT, INSERT, UPDATE ON carrier_accounts, fulfilment_orders, fulfilment_order_lines, shipments, pickups,
   carrier_webhook_inbox TO app_rw;
 GRANT SELECT, INSERT ON shipment_lines, tracking_events TO app_rw;

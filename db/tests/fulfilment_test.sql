@@ -119,6 +119,14 @@ UPDATE pickups SET status = 'ready', ready_at = now(), collect_by = now() + inte
 SELECT pg_temp.expect_fail('a collection is verified by a member of staff',
   $q$UPDATE pickups SET status = 'collected', collected_at = now(), verified_by = 'code'
      WHERE id = '00000000-0000-7000-8000-000000000c11'$q$);
+SELECT pg_temp.expect_fail('a ready pickup does not go back to preparing',
+  $q$UPDATE pickups SET status = 'preparing' WHERE id = '00000000-0000-7000-8000-000000000c11'$q$);
+UPDATE pickups SET status = 'collected', collected_at = now(), verified_by = 'code',
+       verified_by_staff = '00000000-0000-7000-8000-0000000000b1'
+ WHERE id = '00000000-0000-7000-8000-000000000c11';
+SELECT pg_temp.expect_fail('a collected pickup stays collected',
+  $q$UPDATE pickups SET status = 'ready', collected_at = NULL, verified_by = NULL, verified_by_staff = NULL
+     WHERE id = '00000000-0000-7000-8000-000000000c11'$q$);
 
 -- Application role
 SET ROLE app_rw;
