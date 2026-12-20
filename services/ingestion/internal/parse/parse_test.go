@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -332,15 +333,24 @@ func TestBareQuoteDoesNotDesyncTheRecordLimit(t *testing.T) {
 	}
 }
 
+// The scan must stay linear on long digit runs. Wall-clock limits flake on shared CI runners, so
+// this compares sizes instead: 16 times the input may cost about 16 times the time, while a
+// quadratic scan would cost about 256 times. The best of three runs damps scheduler noise.
 func TestContainsPANStaysCheapOnLongDigitRuns(t *testing.T) {
-	long := strings.Repeat("7", 1<<20)
-	start := time.Now()
-	for range 10 {
-		containsPAN(long)
-		containsPAN(strings.Repeat("7 ", 1<<19))
+	cost := func(n int) time.Duration {
+		runs, spaced := strings.Repeat("7", n), strings.Repeat("7 ", n/2)
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			containsPAN(runs)
+			containsPAN(spaced)
+			best = min(best, time.Since(start))
+		}
+		return max(best, time.Microsecond)
 	}
-	if el := time.Since(start); el > 2*time.Second {
-		t.Fatalf("10 MiB of digits took %v", el)
+	small, large := cost(1<<16), cost(1<<20)
+	if ratio := float64(large) / float64(small); ratio > 64 {
+		t.Fatalf("16x the digits cost %.0fx the time (%v vs %v): the scan is not linear", ratio, large, small)
 	}
 	if !containsPAN(strings.Repeat("7", 500) + " 4111111111111111") {
 		t.Fatal("a card number after a long run must still be found")
