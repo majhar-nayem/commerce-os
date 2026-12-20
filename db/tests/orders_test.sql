@@ -299,6 +299,14 @@ SELECT pg_temp.expect_eq('the app role applies payment events through the functi
   (SELECT orders_apply_payment('evt-ref-1', '00000000-0000-7000-8000-000000000501', 1, 'refunded', 1500))::int, 1);
 SELECT pg_temp.expect_eq('the app role records a gift-card refund through the function',
   (SELECT orders_apply_payment('sv-ref-1', '00000000-0000-7000-8000-000000000501', 2, 'refunded', 500))::int, 1);
+SELECT pg_temp.expect_fail('a capture event cannot carry a negative amount',
+  $q$SELECT orders_apply_payment('evt-neg-cap', '00000000-0000-7000-8000-000000000501', 1, 'captured', -100)$q$);
+SELECT pg_temp.expect_fail('a refund event cannot carry a negative amount, which would undo a refund',
+  $q$SELECT orders_apply_payment('sv-neg-ref', '00000000-0000-7000-8000-000000000501', 2, 'refunded', -500)$q$);
+SELECT pg_temp.expect_fail('a refund event of zero is not a refund',
+  $q$SELECT orders_apply_payment('evt-zero-ref', '00000000-0000-7000-8000-000000000501', 1, 'refunded', 0)$q$);
+SELECT pg_temp.expect_fail('a void carries no amount',
+  $q$SELECT orders_apply_payment('evt-void-amt', '00000000-0000-7000-8000-000000000501', 1, 'voided', 100)$q$);
 SELECT pg_temp.expect_eq('payment status is derived: partially refunded',
   (SELECT count(*) FROM orders WHERE id = '00000000-0000-7000-8000-000000000501' AND payment_status = 'partially_refunded'), 1);
 SELECT pg_temp.expect_fail('the order timeline is append-only',

@@ -245,6 +245,12 @@ BEGIN
   IF p_kind NOT IN ('authorised', 'captured', 'refunded', 'voided') THEN
     RAISE EXCEPTION 'unknown payment event kind %', p_kind USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- Amounts are positive, except a void, which carries none: a negative capture or refund would silently
+  -- rewrite the money record (lower a capture, undo a refund).
+  IF (p_kind = 'voided' AND p_amount_minor <> 0) OR (p_kind <> 'voided' AND NOT p_amount_minor > 0) THEN
+    RAISE EXCEPTION 'payment event % of kind % has amount %: % amounts must be %', p_event_id, p_kind, p_amount_minor,
+      p_kind, CASE WHEN p_kind = 'voided' THEN '0' ELSE 'positive' END USING ERRCODE = 'invalid_parameter_value';
+  END IF;
   SELECT kind INTO t_kind FROM order_tenders
    WHERE tenant_id = app_current_tenant() AND order_id = p_order_id AND tender_index = p_tender_index
      FOR NO KEY UPDATE;
