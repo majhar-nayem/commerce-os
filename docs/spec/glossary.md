@@ -99,10 +99,10 @@
 |---|---|---|
 | **Agent** | A staff user who works support tickets. Holds the `support_agent` role (or `support_lead`). | `support_agent` |
 | **Ticket** | One customer conversation about one issue, with messages, status, priority, tags, assignee and links to orders, payments and reconciliation exceptions. | `ticket` |
-| **Channel** | Where a ticket came from or replies go: `email`, `web_form`, `order_page`, `chat`. | `channel` |
-| **Macro** | A reusable reply template, optionally with actions (set tag, set status). | `macro` |
-| **SLA policy** | First-response and resolution targets by priority and channel, measured in business hours. | `sla_policy` |
-| **Business hours** | The support team's working schedule, in an IANA time zone, with holidays. SLA clocks run only inside it. | `business_hours` |
+| **Channel** | Where a ticket came from or replies go: `email`, `web_form`, `chat`, `phone`, `api`. A help form opened from an order page is `web_form` with the order linked. | `channel` |
+| **Macro** | A reusable reply template, optionally with actions (set tags, status, priority or assignee; never anything that moves money). | `macro` |
+| **SLA policy** | First-response, next-response and resolution targets by priority and channel, measured in business hours when the policy has them, otherwise around the clock. | `sla_policy` |
+| **Business hours** | The support team's working schedule, in an IANA time zone, with holidays. The SLA clocks of a policy that names business hours run only inside them. | `business_hours` |
 | **Help-centre article** | A published self-service answer, versioned, searchable, linkable from tickets. | `article` |
 | **CSAT** | Customer-satisfaction rating requested after a ticket is solved. | `csat_response` |
 | **Evidence panel** | The ticket's linked view of the order, shipments, payments, refunds and reconciliation status, each item linking to its source record. | — (UI) |

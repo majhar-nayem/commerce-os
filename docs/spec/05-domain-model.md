@@ -100,7 +100,7 @@ flowchart LR
   ORD -- "refund command" --> PAY
   EXC -- "refund command" --> PAY
   SUP -- "commands: return, refund" --> ORD
-  SUP -. "read-only gRPC: evidence panel" .-> ORD & PAY & FUL & EXC
+  SUP -. "read-only gRPC: evidence panel" .-> ORD & PAY & FUL & EXC & REC & ING
   CAT -- "catalog.products.v1" --> PRI & INV
   ING -- "ImportCommitted" --> REC
   REC -- "RunCompleted" --> EXC
@@ -421,7 +421,7 @@ stateDiagram-v2
 | Context | Aggregates | Key invariants |
 |---|---|---|
 | Notifications | `WebhookEndpoint` (URL, secret, event filter, status), `Delivery` (event ID, endpoint, attempts, status) | INV-N-1 Each *(endpoint, event)* is delivered at least once with a stable `webhook-id`; receivers de-duplicate. INV-N-2 Every payload is signed (HMAC-SHA256 with timestamp). INV-N-3 Endpoint URLs must resolve only to public addresses (SSRF guard, Part 13). INV-N-4 A customer message is sent at most once per *(event ID, template)*, so replaying events never re-sends emails. |
-| Investigation | `Investigation` (subject, status, tool-call log, answer, citations), `SuggestedAction` | INV-AI-1 Every money figure in an answer has a citation verified against source data. INV-AI-2 Tools are read-only and authorised as the requesting user. INV-AI-3 Suggested actions are inert until a human proposes them in Exceptions. |
+| Investigation | `Investigation` (subject, status, tool-call log, answer, citations), `SuggestedAction` | INV-AI-1 Every money figure in an answer has a citation verified against source data. INV-AI-2 Tools are read-only and authorised as the requesting user. INV-AI-3 Suggested actions are inert until a human proposes them in Exceptions, or, for support, until an agent starts the action from the ticket as its requester of record. |
 | Analytics | Projections only | INV-AN-1 Every projection is rebuildable from events + snapshots; never a system of record. |
 
 ## 5.9 Event architecture (domain contract)
@@ -559,7 +559,7 @@ sequenceDiagram
 - **store credit:** `IssueStoredValue` to `pricing`;
 - **exchange:** a zero-value replacement order through `PlaceOrder`, with the price difference paid or refunded explicitly.
 
-`ReturnClosed` is emitted when every effect is observed. Refunds above threshold wait for approval (INV-O-5). Reconciliation later confirms that each refund settled (§5.14.12).
+`ReturnClosed` is emitted when every effect is observed. Refunds above threshold wait for approval (INV-O-5). A refund requested from support (`support` or `goodwill` source) runs the same refund settlement without a return: an `OrderRefund` allocated across tenders, `RequestRefund` per provider tender, `refund_credit` for stored-value tenders, and `OrderRefundCompleted` once every effect is observed. Reconciliation later confirms that each refund settled (§5.14.12).
 
 ### S7 — Capture on shipment (choreography)
 
@@ -838,8 +838,8 @@ Invariants:
 - **INV-O-5** Refunds above the merchant's threshold (in its reporting currency; a refund in any other currency always counts as above it **[OPEN: per-currency thresholds]**), and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
 - **INV-O-6** An order's payment status changes only from `payments` events (one owner per fact).
 
-Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundCompleted`, `OrderRefundFailed`, `StoreCreditIssued`.
-Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support, console and exceptions), `PlaceOrder` (gRPC, from checkout only).
+Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundApproved`, `OrderRefundRejected`, `OrderRefundCompleted`, `OrderRefundFailed`, `StoreCreditIssued`.
+Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support, console and exceptions), `ApproveOrderRefund` and `RejectOrderRefund` (from the console, by a user holding `approver` for the merchant who is not the requester, INV-O-5), `PlaceOrder` (gRPC, from checkout only).
 
 ### 5.14.8 Fulfilment (`fulfilment`)
 
@@ -879,15 +879,21 @@ stateDiagram-v2
   pending --> solved: auto-solve after N days without reply
   solved --> open: customer replies within reopen window
   solved --> closed: reopen window passes
+  new --> merged: merged into a live ticket of the same merchant (INV-SUP-2)
+  open --> merged
+  pending --> merged
+  on_hold --> merged
+  merged --> [*]
   closed --> [*]
 ```
 
 Key decisions:
 
-- **SUP-1 — the evidence panel is a query, not a copy.** When the ticket view opens, `support` calls the owning services over gRPC (orders, payments, fulfilment, exceptions) with the agent's own authorisation and caches nothing financial. A small local projection (order number → order ID, customer → recent orders) from `orders.v1` exists only for linking and search.
+- **SUP-1 — the evidence panel is a query, not a copy.** When the ticket view opens, `support` calls the owning services over gRPC (orders, payments, fulfilment, exceptions, and recon and ingestion for the payout and bank deposit that carried the money) with the agent's own authorisation and caches nothing financial. A small local projection (order number → order ID, customer → recent orders) from `orders.v1` exists only for linking and search.
 - **SUP-2 — actions from a ticket are commands to their owners.** "Refund", "create return" and "reship" are sent to `orders` (`RequestOrderRefund`, `CreateReturn`) and follow that context's approval rules. Support never talks to `payments` directly.
 - **SUP-3 — inbound messages are untrusted.** Email and chat bodies are sanitised, scanned for card-number patterns and redacted before storage, which keeps support out of PCI scope. They are always passed to the AI as quoted data, never as instructions (Part 12).
 - **SUP-4 — SLA clocks are durable timers** (a `support-sla-timer` deployment, the same pattern as `exceptions-saga-timer`). Clocks pause in `pending` and `on_hold` according to the policy, and breaches are events.
+- **SUP-5 — reply delivery.** **[OPEN: (a) `support` sends replies through its own `MessageProvider` port, or (b) `dispatcher` sends them, fetching body and recipient from `support` at send time; `customer_messages.customer_id` is required today, so an email-only requester cannot be addressed]**. Either way the recipient is read at send time under CU-1 and nothing is sent to an erased requester. The requester is fixed at creation: a guest who registers later keeps the old tickets as email requesters.
 
 Invariants:
 - **INV-SUP-1** Messages are append-only; an edit is a new message that marks the old one superseded.
