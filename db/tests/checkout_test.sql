@@ -32,7 +32,7 @@ SELECT '00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-00000000
   FROM unnest(ARRAY['quote', 'reserve_stock', 'reserve_stored_value', 'create_payment_intent']) AS s;
 UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000201', quote_hash = sha256('q201'),
        quote_total_minor = 10000, quote_expires_at = now() + interval '15 minutes', stored_value_minor = 3000,
-       payment_intent_id = '00000000-0000-7000-8000-000000000301', status = 'awaiting_payment'
+       payment_intent_id = '00000000-0000-7000-8000-000000000301'
  WHERE id = '00000000-0000-7000-8000-000000000c01';
 INSERT INTO checkout_stored_value (tenant_id, checkout_id, account_id, amount_minor)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c01',
@@ -40,9 +40,13 @@ VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000
 COMMIT;
 SELECT pg_temp.expect_eq('provider amount = quote total - stored value',
   (SELECT provider_amount_minor FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c01'), 7000);
-
 SELECT pg_temp.expect_fail('stored-value tenders must sum to the declared amount (deferred)',
   $q$UPDATE checkout_stored_value SET amount_minor = 2000 WHERE checkout_id = '00000000-0000-7000-8000-000000000c01'$q$);
+
+UPDATE checkouts SET status = 'awaiting_payment' WHERE id = '00000000-0000-7000-8000-000000000c01';
+SELECT pg_temp.expect_fail('stored-value tenders are frozen once payment starts, even when the sum is kept',
+  $q$UPDATE checkout_stored_value SET account_id = '00000000-0000-7000-8000-000000000402'
+     WHERE checkout_id = '00000000-0000-7000-8000-000000000c01'$q$);
 SELECT pg_temp.expect_fail('the quote is frozen once payment starts',
   $q$UPDATE checkouts SET quote_total_minor = 9000 WHERE id = '00000000-0000-7000-8000-000000000c01'$q$);
 SELECT pg_temp.expect_fail('INV-CK-2 no order placement before the payment is confirmed',
@@ -82,8 +86,17 @@ SELECT pg_temp.expect_fail('CK-3 nothing is compensated after the pivot',
      WHERE checkout_id = '00000000-0000-7000-8000-000000000c01' AND step = 'reserve_stock'$q$);
 SELECT pg_temp.expect_fail('a completed checkout carries its order',
   $q$UPDATE checkouts SET status = 'completed' WHERE id = '00000000-0000-7000-8000-000000000c01'$q$);
-UPDATE checkouts SET status = 'completed', order_id = '00000000-0000-7000-8000-000000000501', placed_at = now()
+UPDATE checkouts SET status = 'completed', order_id = '00000000-0000-7000-8000-000000000501',
+       placed_at = '2000-01-01T00:00:00Z'                              -- ignored: the database stamps it
  WHERE id = '00000000-0000-7000-8000-000000000c01';
+SELECT pg_temp.expect_eq('the placement time is stamped by the database, not the caller',
+  (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c01' AND placed_at > now() - interval '1 minute'), 1);
+SELECT pg_temp.expect_fail('the placement time never changes',
+  $q$UPDATE checkouts SET placed_at = now() - interval '1 day' WHERE id = '00000000-0000-7000-8000-000000000c01'$q$);
+SELECT pg_temp.expect_fail('a completed checkout takes no new reservations',
+  $q$INSERT INTO checkout_steps (tenant_id, checkout_id, step, idempotency_key, state)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c01', 'reserve_promotions',
+       'checkout:00000000-0000-7000-8000-000000000c01:reserve_promotions', 'succeeded')$q$);
 INSERT INTO checkout_steps (tenant_id, checkout_id, step, idempotency_key, state)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c01', 'confirm_stock',
         'checkout:00000000-0000-7000-8000-000000000c01:confirm_stock', 'succeeded');
@@ -121,6 +134,30 @@ SELECT pg_temp.expect_eq('INV-CK-3 ends once every reservation is undone',
   (SELECT count(*) FROM checkouts WHERE status = 'abandoned'), 1);
 SELECT pg_temp.expect_fail('an ended checkout stays ended',
   $q$UPDATE checkouts SET status = 'open' WHERE id = '00000000-0000-7000-8000-000000000c02'$q$);
+SELECT pg_temp.expect_fail('INV-CK-3 an ended checkout takes no new steps',
+  $q$INSERT INTO checkout_steps (tenant_id, checkout_id, step, idempotency_key, state)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c02', 'reserve_stored_value',
+       'checkout:00000000-0000-7000-8000-000000000c02:reserve_stored_value', 'succeeded')$q$);
+
+-- Checkout c03: created as if already completed (ignored), then its quote expires before the order is placed.
+INSERT INTO checkouts (tenant_id, id, merchant_id, cart_ref, cart_version, idempotency_key, currency, expires_at,
+                       status, order_id, placed_at)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c03', '00000000-0000-7000-8000-0000000000a1',
+        'cart#03', 1, 'start:03', 'BDT', now() + interval '30 minutes',
+        'completed', '00000000-0000-7000-8000-000000000503', now());
+SELECT pg_temp.expect_eq('a new checkout always starts open, with no order',
+  (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c03'
+      AND status = 'open' AND order_id IS NULL AND placed_at IS NULL), 1);
+UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000203', quote_hash = sha256('q203'),
+       quote_total_minor = 1000, quote_expires_at = now() - interval '1 minute',
+       payment_intent_id = '00000000-0000-7000-8000-000000000303'
+ WHERE id = '00000000-0000-7000-8000-000000000c03';
+UPDATE checkouts SET status = 'awaiting_payment' WHERE id = '00000000-0000-7000-8000-000000000c03';
+UPDATE checkouts SET status = 'placing_order', payment_status_seen = 'authorised', payment_amount_seen_minor = 1000
+ WHERE id = '00000000-0000-7000-8000-000000000c03';
+SELECT pg_temp.expect_fail('INV-CK-2 an order is not placed on an expired quote, whatever time the caller sends',
+  $q$UPDATE checkouts SET status = 'completed', order_id = '00000000-0000-7000-8000-000000000503',
+       placed_at = now() - interval '1 hour' WHERE id = '00000000-0000-7000-8000-000000000c03'$q$);
 
 -- Application role
 SET ROLE app_rw;
@@ -128,7 +165,7 @@ SELECT pg_temp.expect_fail('the saga step log is never deleted',
   $q$DELETE FROM checkout_steps WHERE true$q$);
 SELECT pg_temp.expect_fail('stored-value tenders are never deleted',
   $q$DELETE FROM checkout_stored_value WHERE true$q$);
-SELECT pg_temp.expect_eq('tenant A sees its checkouts', (SELECT count(*) FROM checkouts), 2);
+SELECT pg_temp.expect_eq('tenant A sees its checkouts', (SELECT count(*) FROM checkouts), 3);
 SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
 SELECT pg_temp.expect_eq('tenant B sees no checkouts or steps',
   (SELECT count(*) FROM checkouts) + (SELECT count(*) FROM checkout_steps), 0);

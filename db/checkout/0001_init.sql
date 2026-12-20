@@ -87,6 +87,19 @@ CREATE INDEX checkouts_by_intent ON checkouts (tenant_id, payment_intent_id) WHE
 CREATE TRIGGER checkouts_identity_immutable BEFORE UPDATE ON checkouts
   FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('merchant_id', 'cart_ref', 'cart_version', 'customer_id', 'idempotency_key', 'currency');
 
+-- A new checkout always starts open, with no order: every later state is reached through the graph below.
+CREATE FUNCTION checkouts_initial_state() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.status := 'open';
+  NEW.order_id := NULL;
+  NEW.placed_at := NULL;
+  NEW.failure_reason := NULL;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER checkouts_initial_state BEFORE INSERT ON checkouts
+  FOR EACH ROW EXECUTE FUNCTION checkouts_initial_state();
+
 CREATE FUNCTION checkouts_transition() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -111,6 +124,13 @@ BEGIN
   END IF;
   IF OLD.order_id IS NOT NULL AND NEW.order_id IS DISTINCT FROM OLD.order_id THEN                -- INV-CK-1
     RAISE EXCEPTION 'checkout % already placed order %', OLD.id, OLD.order_id USING ERRCODE = 'check_violation';
+  END IF;
+  -- INV-CK-2: the placement time is the database's clock, so a caller cannot backdate it past the quote's expiry.
+  IF NEW.status = 'completed' AND OLD.status <> 'completed' THEN
+    NEW.placed_at := now();
+  ELSIF NEW.placed_at IS DISTINCT FROM OLD.placed_at THEN
+    RAISE EXCEPTION 'checkout % placement time is set by the database when it completes', OLD.id
+      USING ERRCODE = 'check_violation';
   END IF;
   NEW.version := OLD.version + 1;
   NEW.updated_at := now();
@@ -148,6 +168,22 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
+-- The tenders are part of the frozen quote: once payment starts, no card is swapped for another (M9.3).
+CREATE FUNCTION checkout_stored_value_frozen() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  st text;
+BEGIN
+  SELECT status INTO st FROM checkouts WHERE tenant_id = NEW.tenant_id AND id = NEW.checkout_id FOR NO KEY UPDATE;
+  IF st <> 'open' THEN
+    RAISE EXCEPTION 'checkout % stored-value tenders are frozen in status %', NEW.checkout_id, st
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER checkout_stored_value_frozen BEFORE INSERT OR UPDATE ON checkout_stored_value
+  FOR EACH ROW EXECUTE FUNCTION checkout_stored_value_frozen();
+
 CREATE CONSTRAINT TRIGGER checkout_stored_value_balance AFTER INSERT OR UPDATE ON checkout_stored_value
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION checkout_stored_value_balance('checkout_id');
 CREATE CONSTRAINT TRIGGER checkouts_stored_value_balance AFTER UPDATE OF stored_value_minor ON checkouts
@@ -214,6 +250,16 @@ BEGIN
   -- Steps of one checkout are serialised on the checkout row (§8.15).
   SELECT status INTO ck_status FROM checkouts
    WHERE tenant_id = NEW.tenant_id AND id = NEW.checkout_id FOR NO KEY UPDATE;
+  -- INV-CK-3 is checked when a checkout ends; after that its step log is closed, so nothing can be
+  -- reserved behind the check. A completed checkout only finishes its post-pivot steps.
+  IF ck_status IN ('abandoned', 'failed', 'expired') THEN
+    RAISE EXCEPTION 'checkout % has ended as %: its steps are closed', NEW.checkout_id, ck_status
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF ck_status = 'completed' AND NEW.step NOT IN ('confirm_stock', 'redeem_promotions', 'redeem_stored_value') THEN
+    RAISE EXCEPTION 'checkout % is completed: only post-pivot steps may run, not %', NEW.checkout_id, NEW.step
+      USING ERRCODE = 'check_violation';
+  END IF;
   -- CK-3: no compensation once the pivot has succeeded.
   IF NEW.state = 'compensating' AND EXISTS (
        SELECT 1 FROM checkout_steps s WHERE s.tenant_id = NEW.tenant_id AND s.checkout_id = NEW.checkout_id
