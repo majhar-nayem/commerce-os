@@ -24,6 +24,14 @@ VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000
 SELECT pg_temp.expect_eq('fingerprint may reopen after the previous exception closed',
   (SELECT count(*) FROM exceptions WHERE fingerprint = sha256('fp-1')), 2);
 
+INSERT INTO exceptions (tenant_id, merchant_id, scope_id, fingerprint, type, severity, amount_minor, currency, subject_refs,
+                        first_run_id, last_run_id, first_seen_at, last_seen_at)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000051',
+        sha256('fp-refund'), 'unsettled_refund', 'high', 2000, 'BDT', '[{"kind":"order_tender","id":"t"}]',
+        gen_random_uuid(), gen_random_uuid(), now(), now());
+SELECT pg_temp.expect_eq('unsettled_refund is an exception type, raised on the order tender',
+  (SELECT count(*) FROM exceptions WHERE type = 'unsettled_refund'), 1);
+
 SELECT pg_temp.expect_fail('INV-E-3 proposer cannot approve their own resolution',
   $q$INSERT INTO exception_resolutions (tenant_id, exception_id, kind, status, reason_code, evidence, proposed_by,
        requires_approval, approved_by, approved_at)

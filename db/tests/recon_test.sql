@@ -52,6 +52,25 @@ SELECT pg_temp.expect_fail('INV-R-1 record in two confirmed groups',
      ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000071', '2026-12-19 00:00+00',
       '00000000-0000-7000-8000-000000000082', 'confirmed', 'provider_transaction', '00000000-0000-7000-8000-000000000091', 1, 'left', 1000)$q$);
 
+-- A first-party tender's captures and provider refunds form one group, so the tender is in one confirmed group (§5.14.12).
+INSERT INTO match_group_members VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000071', '2026-12-19 00:00+00',
+   '00000000-0000-7000-8000-000000000083', 'confirmed', 'order_tender', '00000000-0000-7000-8000-000000000093', 1, 'left', 7000),
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000071', '2026-12-19 00:00+00',
+   '00000000-0000-7000-8000-000000000083', 'confirmed', 'provider_transaction', '00000000-0000-7000-8000-000000000094', 1, 'right', 7000),
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000071', '2026-12-19 00:00+00',
+   '00000000-0000-7000-8000-000000000083', 'confirmed', 'provider_transaction', '00000000-0000-7000-8000-000000000095', 1, 'right', -500);
+SELECT pg_temp.expect_eq('a tender is matched with its captures and refunds in one group',
+  (SELECT count(*) FROM match_group_members WHERE group_id = '00000000-0000-7000-8000-000000000083'), 3);
+SELECT pg_temp.expect_fail('INV-R-1 a tender in a second confirmed group',
+  $q$INSERT INTO match_group_members VALUES
+     ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000071', '2026-12-19 00:00+00',
+      '00000000-0000-7000-8000-000000000084', 'confirmed', 'order_tender', '00000000-0000-7000-8000-000000000093', 1, 'left', 500)$q$);
+SELECT pg_temp.expect_fail('a group member is one of the record kinds',
+  $q$INSERT INTO match_group_members VALUES
+     ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000071', '2026-12-19 00:00+00',
+      '00000000-0000-7000-8000-000000000085', 'confirmed', 'refund', gen_random_uuid(), 1, 'left', 500)$q$);
+
 SELECT pg_temp.expect_fail('INV-R-4 matched item cannot carry variance',
   $q$INSERT INTO reconciliation_items (tenant_id, run_id, run_created_at, record_kind, record_id, record_revision, account_id,
        outcome, group_id, amount_minor, currency, variance_minor, trace_id)

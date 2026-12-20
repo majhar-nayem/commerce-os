@@ -6,6 +6,7 @@ import os
 import random
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,7 +18,7 @@ pytestmark = pytest.mark.skipif(not os.environ.get("CLICKHOUSE_URL"), reason="Cl
 
 DDL = Path(__file__).resolve().parent.parent / "clickhouse"
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
-ORDER_COLS = ["tenant_id", "merchant_id", "order_id", "placed_at", "customer_id", "channel", "currency", "items",
+ORDER_COLS = ["tenant_id", "merchant_id", "order_id", "placed_at", "merchant_tz", "placed_date", "customer_id", "channel", "currency", "items",
               "subtotal_minor", "discount_minor", "shipping_minor", "tax_minor", "total_minor", "refunded_minor",
               "status", "version"]
 
@@ -46,8 +47,10 @@ def refresh(ch, view):
 
 
 def order(tenant, merchant, oid, *, total, refunded=0, status="placed", version=1, currency="BDT",
-          discount=0, placed_at=T0):
-    return [uuid.UUID(tenant), merchant, oid, placed_at, None, "web", currency, 1, total + discount, discount, 0, 0,
+          discount=0, placed_at=T0, tz="Asia/Dhaka"):
+    # The projector stamps the business date in the merchant's IANA time zone (M7.2, M7.3).
+    local = placed_at.astimezone(ZoneInfo(tz)).date()
+    return [uuid.UUID(tenant), merchant, oid, placed_at, tz, local, None, "web", currency, 1, total + discount, discount, 0, 0,
             total, refunded, status, version]
 
 
@@ -91,6 +94,32 @@ def test_daily_sales_count_each_order_once_per_currency(ch, tenant):
     _load_sales_events(ch, tenant, uuid.uuid4())
     refresh(ch, "sales_daily_refresh")
     assert _sales(ch, tenant) == [("BDT", 2, 15000, 2000, 13000), ("USD", 1, 300, 0, 300)]
+
+
+def test_sales_days_are_the_merchants_local_days(ch, tenant):
+    """M7.3: a day is the merchant's day, not UTC's, on both sides of a daylight-saving change."""
+    dhaka, ny = uuid.uuid4(), uuid.uuid4()
+    utc = timezone.utc
+    rows = [order(tenant, dhaka, uuid.uuid4(), total=100, placed_at=datetime(2026, 12, 10, 20, 30, tzinfo=utc)),
+            order(tenant, ny, uuid.uuid4(), total=200, tz="America/New_York",
+                  placed_at=datetime(2026, 11, 1, 3, 30, tzinfo=utc)),     # 23:30 EDT on 31 Oct
+            order(tenant, ny, uuid.uuid4(), total=400, tz="America/New_York",
+                  placed_at=datetime(2026, 11, 1, 4, 30, tzinfo=utc)),     # 00:30 EDT on 1 Nov
+            order(tenant, ny, uuid.uuid4(), total=800, tz="America/New_York",
+                  placed_at=datetime(2026, 11, 2, 4, 30, tzinfo=utc))]     # 23:30 EST on 1 Nov
+    for r in rows:
+        ch.insert("orders_state", [r], column_names=ORDER_COLS)
+    refresh(ch, "sales_daily_refresh")
+    got = ch.query("SELECT merchant_id = {d:UUID}, day, gross_minor FROM sales_daily WHERE tenant_id = {t:UUID} "
+                   "ORDER BY day", parameters={"t": tenant, "d": dhaka}).result_rows
+    assert got == [(False, date(2026, 10, 31), 200), (False, date(2026, 11, 1), 1200), (True, date(2026, 12, 11), 100)]
+
+
+def test_a_business_date_far_from_the_placing_instant_is_refused(ch, tenant):
+    bad = order(tenant, uuid.uuid4(), uuid.uuid4(), total=100)
+    bad[ORDER_COLS.index("placed_date")] = date(2026, 12, 20)          # T0 is 10 December
+    with pytest.raises(Exception, match="placed_date_near_placed_at"):
+        ch.insert("orders_state", [bad], column_names=ORDER_COLS)
 
 
 def test_negative_control_an_insert_time_rollup_double_counts(ch, tenant):
@@ -165,16 +194,16 @@ def test_payout_components_roll_up_once_per_payout(ch, tenant):
     m = uuid.uuid4()
     cols = ["tenant_id", "merchant_id", "payout_date", "provider", "payout_id", "component", "amount_minor",
             "currency", "event_id"]
-    rows = [[uuid.UUID(tenant), m, date(2026, 12, 3), "stripe", "po_1", "gross", 100000, "BDT", uuid.uuid4()],
+    rows = [[uuid.UUID(tenant), m, date(2026, 12, 3), "stripe", "po_1", "capture", 100000, "BDT", uuid.uuid4()],
             [uuid.UUID(tenant), m, date(2026, 12, 3), "stripe", "po_1", "fee", -2900, "BDT", uuid.uuid4()],
-            [uuid.UUID(tenant), m, date(2026, 12, 17), "stripe", "po_2", "gross", 50000, "BDT", uuid.uuid4()],
+            [uuid.UUID(tenant), m, date(2026, 12, 17), "stripe", "po_2", "capture", 50000, "BDT", uuid.uuid4()],
             [uuid.UUID(tenant), m, date(2026, 12, 17), "stripe", "po_2", "fee", -1450, "BDT", uuid.uuid4()]]
     for r in rows + rows:                                                 # the whole feed replayed
         ch.insert("payout_components_fact", [r], column_names=cols)
     refresh(ch, "payout_components_monthly_refresh")
     got = ch.query("SELECT component, amount_minor, payouts FROM payout_components_monthly WHERE tenant_id = {t:UUID} "
                    "ORDER BY component", parameters={"t": tenant}).result_rows
-    assert got == [("fee", -4350, 2), ("gross", 150000, 2)]
+    assert got == [("capture", 150000, 2), ("fee", -4350, 2)]
 
 
 def test_a_later_run_replaces_a_records_verdict(ch, tenant):
