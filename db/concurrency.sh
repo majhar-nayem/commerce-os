@@ -62,7 +62,7 @@ SRC=$(uid 00000000d0d9)     # first-party order source
 LOC=$(uid 00000000d101)     # stock location
 IMP=$(uid 00000000d0f1)     # import that brought the race order in
 
-for db in inventory pricing payments ingestion checkout orders fulfilment; do
+for db in inventory pricing payments ingestion checkout orders fulfilment support; do
   sql "$db" "INSERT INTO replica_merchants VALUES ('$T', '$M', 'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '$(uid 00000000d0e1)', now())"
 done
 for db in payments ingestion; do
@@ -299,6 +299,33 @@ read -r ok bad dl oos < <(race fulfilment "
 check "INV-F-1 $WORKERS packers each pack 1 unit of a line of 10: exactly 10 succeed" "$ok" 10
 check "INV-F-1 units packed after the race" \
   "$(sql fulfilment "SELECT sum(quantity) FROM shipment_lines WHERE fulfilment_order_id = '$FO'")" 10
+
+# ---------------------------------------------------------------------------
+# support: tickets merged into each other at the same moment never form a cycle (INV-SUP-2)
+# ---------------------------------------------------------------------------
+# Worker i merges ticket i into ticket i+1, and the last into the first: a ring. Without the lock on the
+# target, every merge reads its target as still open and the ring closes.
+sql support "
+  INSERT INTO tickets (tenant_id, id, merchant_id, channel, requester_customer_id, pii_key_ref, subject_ciphertext)
+  SELECT '$T', ('00000000-0000-7000-8000-' || lpad(to_hex(3584 + n), 12, '0'))::uuid, '$M', 'email',
+         '$(uid 00000000ce01)', 'kms://race/customer', '\x00'::bytea
+    FROM generate_series(1, $WORKERS) n;" >/dev/null
+read -r ok bad dl oos < <(race support "
+  UPDATE tickets SET status = 'merged',
+         merged_into_id = ('00000000-0000-7000-8000-' || lpad(to_hex(3584 + {i} % $WORKERS + 1), 12, '0'))::uuid
+   WHERE id = ('00000000-0000-7000-8000-' || lpad(to_hex(3584 + {i}), 12, '0'))::uuid")
+echo "      ($ok merges succeeded, $bad refused, $dl of them deadlock victims)"
+check "INV-SUP-2 $WORKERS tickets merged around a ring at once: no merge cycle" \
+  "$(sql support "
+    WITH RECURSIVE walk (start, cur, depth) AS (
+      SELECT id, merged_into_id, 1 FROM tickets WHERE tenant_id = '$T' AND status = 'merged'
+      UNION ALL
+      SELECT w.start, t.merged_into_id, w.depth + 1 FROM walk w
+        JOIN tickets t ON t.tenant_id = '$T' AND t.id = w.cur AND t.status = 'merged'
+       WHERE w.depth <= $WORKERS)
+    SELECT count(DISTINCT start) FROM walk WHERE cur = start")" 0
+check "INV-SUP-2 at least one ticket in the ring stays live" \
+  "$(sql support "SELECT (count(*) FILTER (WHERE status <> 'merged') > 0)::text FROM tickets WHERE tenant_id = '$T'")" true
 
 if (( fails > 0 )); then
   echo "concurrency: $fails race check(s) failed"; exit 1
