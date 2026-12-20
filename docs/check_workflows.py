@@ -49,9 +49,7 @@ EXTERNAL = {
 # A participant may name a part of a service: "<service> <role>".
 ROLES = {"scheduler", "worker(s)", "DB", "service"}
 # Sagas no workflow names yet, with the batch that will. Fails if one of these becomes named, so it cannot go stale.
-PENDING_SAGAS: dict[str, str] = {
-    "S7": "WF-31, store-operations workflows (B3)",
-}
+PENDING_SAGAS: dict[str, str] = {}
 RELEASE = re.compile(r"(MVP|P1|Later|R[1-3])(?=$|\s|\()")
 
 CITE_FILE = re.compile(r'\[✓ (db/[^\]:"]+): "([^"]+)"\]')

@@ -341,6 +341,41 @@ SELECT pg_temp.expect_eq('a new tender part starts pending, whatever the caller 
 SELECT pg_temp.expect_fail('a tender part cannot skip from pending to succeeded',
   $q$UPDATE order_refund_allocations SET status = 'succeeded' WHERE refund_id = '00000000-0000-7000-8000-000000000804'$q$);
 
+-- INV-O-5 above the threshold: a 2,500 support refund on order 501 (threshold 2,000 BDT) waits for a second person.
+BEGIN;
+WITH r AS (
+  INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+  VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000501', 'support:big', 'support', 2500, 'damaged', '00000000-0000-7000-8000-0000000000b1')
+  RETURNING id, order_id)
+INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 2500 FROM r;
+SELECT pg_temp.expect_eq('INV-O-5 a support refund above the merchant''s threshold waits for a second person',
+  (SELECT count(*) FROM order_refunds WHERE idempotency_key = 'support:big' AND requires_approval AND status = 'pending_approval'), 1);
+ROLLBACK;
+-- Order 591 is in USD while the merchant's threshold is in BDT: a 100 refund is not "below 2,000".
+BEGIN;
+INSERT INTO orders (tenant_id, id, merchant_id, checkout_id, order_number, currency, quote_id, quote_hash, tax_inclusive,
+                    subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor,
+                    shipping_address_ciphertext, address_key_ref)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000591', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000c91', 'CO-1091', 'USD',
+        '00000000-0000-7000-8000-000000000291', sha256('q291'), false, 1000, 0, 0, 0, 0, 1000, '\x00ff'::bytea,
+        'kms://test/customer/v1');
+INSERT INTO order_lines (tenant_id, order_id, line_no, tax_inclusive, variant_id, sku, title, quantity, unit_price_minor,
+                         subtotal_minor, discount_minor, tax_minor, total_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000591', 1, false, '00000000-0000-7000-8000-000000000601', 'TEE-M', 'Tee, medium', 1, 1000, 1000, 0, 0, 1000);
+INSERT INTO order_tenders (tenant_id, order_id, tender_index, kind, payment_intent_id, amount_minor, authorised_minor, captured_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000591', 1, 'provider', '00000000-0000-7000-8000-000000000391', 1000, 1000, 1000);
+COMMIT;
+BEGIN;
+WITH r AS (
+  INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+  VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000591', 'support:usd', 'support', 100, 'late delivery', '00000000-0000-7000-8000-0000000000b1') RETURNING id, order_id)
+INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 100 FROM r;
+SELECT pg_temp.expect_eq('INV-O-5 a refund in another currency than the threshold''s always waits for a second person',
+  (SELECT count(*) FROM order_refunds WHERE idempotency_key = 'support:usd' AND requires_approval), 1);
+ROLLBACK;
+
 -- Application role
 SET ROLE app_rw;
 SELECT pg_temp.expect_fail('INV-O-6 the app role cannot write the derived payment status',

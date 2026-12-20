@@ -144,6 +144,50 @@ SELECT pg_temp.expect_fail('a reservation function refuses another tenant''s ID 
 SELECT pg_temp.expect_eq('release of an invisible reservation changes nothing',
   (SELECT inventory_release('00000000-0000-7000-8000-00000000000b',
      (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c09'), 'released', 'x')::int), 0);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+-- Cancelling an order (S5) gives back its confirmed stock: c11 confirms 2 for order d11, then the order is cancelled.
+SELECT inventory_reserve('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'checkout:00000000-0000-7000-8000-000000000c11',
+  '[{"stock_item_id": "00000000-0000-7000-8000-000000000201", "quantity": 2}]', now() + interval '15 minutes', 'checkout');
+SELECT inventory_confirm('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c11'), '00000000-0000-7000-8000-000000000d11');
+SELECT pg_temp.expect_fail('a cancellation names the order the stock was confirmed for',
+  $q$SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c11'), '00000000-0000-7000-8000-000000000d99', 'orders')$q$);
+SELECT pg_temp.expect_eq('S5 cancelling an order releases its confirmed stock',
+  (SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c11'), '00000000-0000-7000-8000-000000000d11', 'orders')::int), 1);
+SELECT pg_temp.expect_eq('S5 cancelling an order releases its confirmed stock: reserved back to the other hold only',
+  (SELECT reserved FROM stock_items WHERE id = '00000000-0000-7000-8000-000000000201'), 1);
+SELECT pg_temp.expect_eq('cancelling twice releases the stock once',
+  (SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c11'), '00000000-0000-7000-8000-000000000d11', 'orders')::int), 0);
+SELECT pg_temp.expect_eq('cancelling twice releases the stock once: reserved back to the other hold only',
+  (SELECT reserved FROM stock_items WHERE id = '00000000-0000-7000-8000-000000000201'), 1);
+-- c12 confirms 2 for order d12 and one unit ships before the cancellation arrives.
+SELECT inventory_reserve('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'checkout:00000000-0000-7000-8000-000000000c12',
+  '[{"stock_item_id": "00000000-0000-7000-8000-000000000201", "quantity": 2}]', now() + interval '15 minutes', 'checkout');
+SELECT inventory_confirm('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c12'), '00000000-0000-7000-8000-000000000d12');
+SELECT inventory_ship('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c12'), '00000000-0000-7000-8000-000000000201', 1, 'SHP-12', 'fulfilment');
+SELECT pg_temp.expect_fail('INV-O-4 a cancellation is refused once any of the stock has shipped',
+  $q$SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c12'), '00000000-0000-7000-8000-000000000d12', 'orders')$q$);
+SELECT pg_temp.expect_fail('a held checkout reservation is released, not cancelled',
+  $q$SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c09'),
+       NULL, 'orders')$q$);
+SELECT pg_temp.expect_fail('a reservation that expired before it was ever confirmed cannot be cancelled',
+  $q$SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c01'),
+       '00000000-0000-7000-8000-000000000d11', 'orders')$q$);
+SELECT pg_temp.expect_fail('INV-O-4 a fully shipped order''s stock cannot be cancelled',
+  $q$SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c05'),
+       '00000000-0000-7000-8000-000000000d05', 'orders')$q$);
+-- c13 confirms one unit of each item for order d13; cancelling gives back every line.
+INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, reference, actor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000202', 'receive', 2, 'PO-3', 'kamal');
+SELECT inventory_confirm('00000000-0000-7000-8000-00000000000a', inventory_reserve('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'checkout:00000000-0000-7000-8000-000000000c13',
+  '[{"stock_item_id": "00000000-0000-7000-8000-000000000202", "quantity": 1},
+    {"stock_item_id": "00000000-0000-7000-8000-000000000201", "quantity": 1}]', now() + interval '15 minutes', 'checkout'),
+  '00000000-0000-7000-8000-000000000d13');
+SELECT inventory_cancel('00000000-0000-7000-8000-00000000000a', (SELECT id FROM reservations WHERE owner = 'checkout:00000000-0000-7000-8000-000000000c13'),
+  '00000000-0000-7000-8000-000000000d13', 'orders');
+SELECT pg_temp.expect_eq('cancelling a two-line order releases every line (reserved 2 and 5 again)',
+  (SELECT sum(reserved * CASE id WHEN '00000000-0000-7000-8000-000000000201' THEN 10 ELSE 1 END)::bigint FROM stock_items), 25);
+SELECT pg_temp.expect_eq('one release movement per line, naming the order',
+  (SELECT count(*) FROM stock_movements WHERE kind = 'release' AND reference = 'order:00000000-0000-7000-8000-000000000d13'), 2);
 RESET ROLE;
 -- A per-service login role that is a member of app_rw is guarded exactly like app_rw.
 CREATE ROLE inventory_svc_login NOLOGIN IN ROLE app_rw;

@@ -510,7 +510,7 @@ CREATE TABLE refund_status_transitions (
 INSERT INTO refund_status_transitions VALUES
   ('pending_approval', 'approved'), ('pending_approval', 'rejected'),
   ('approved', 'processing'), ('processing', 'succeeded'), ('processing', 'failed'),
-  ('failed', 'processing');                                     -- retried with the same keys
+  ('failed', 'processing');                                     -- retried: a new attempt key after a definite decline
 
 CREATE TABLE order_refunds (
   tenant_id          uuid        NOT NULL,
@@ -549,13 +549,15 @@ CREATE TRIGGER order_refunds_frozen BEFORE UPDATE ON order_refunds
     'amount_minor', 'reason', 'requested_by', 'requires_approval');
 
 -- INV-O-5: approval is required for every goodwill refund and for any refund above the merchant's threshold.
+-- The threshold is in the merchant's reporting currency, so a refund in any other currency always needs approval
+-- (comparing minor units across currencies would let a large refund pass as small).
 -- A return refund is accepted only once its return has been inspected (S6).
 CREATE FUNCTION order_refunds_policy() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   threshold bigint;
 BEGIN
-  SELECT m.approval_threshold_minor INTO threshold
+  SELECT CASE WHEN o.currency = m.reporting_currency THEN m.approval_threshold_minor ELSE -1 END INTO threshold
     FROM orders o JOIN replica_merchants m ON m.tenant_id = o.tenant_id AND m.id = o.merchant_id
    WHERE o.tenant_id = NEW.tenant_id AND o.id = NEW.order_id;
   -- S6: money for a return moves only once the goods are back and inspected.
@@ -613,7 +615,8 @@ CREATE TABLE order_refund_allocations (
   amount_minor       bigint  NOT NULL CHECK (amount_minor > 0),
   payment_refund_id  uuid,                     -- payments' refund ID once requested (provider tenders)
   -- Each tender's part has its own outcome, so a refund that fails on one tender does not forget the money another
-  -- tender already returned. A retry re-requests only the failed parts, with the same keys.
+  -- tender already returned. A retry re-requests only the failed parts; after a definite decline it needs a new
+  -- attempt key, since the same key would replay the decline (Part 02 WF-26, [OPEN]).
   status             text    NOT NULL DEFAULT 'pending'
                      CHECK (status IN ('pending', 'requested', 'succeeded', 'failed')),
   PRIMARY KEY (tenant_id, refund_id, tender_index),

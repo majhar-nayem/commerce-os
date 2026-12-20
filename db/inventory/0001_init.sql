@@ -269,6 +269,38 @@ BEGIN
   RETURN true;
 END $$;
 
+-- confirmed -> released when the order is cancelled (saga S5): gives back exactly the reserved quantities.
+-- Only while nothing has shipped (INV-O-4). It takes the reservation row lock that inventory_ship takes, so a
+-- cancellation and a shipment of the same reservation serialise and cannot both succeed. Idempotent.
+CREATE FUNCTION inventory_cancel(p_tenant uuid, p_reservation uuid, p_order uuid, p_actor text)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  r record;
+  l record;
+BEGIN
+  SELECT status, order_id INTO r FROM reservations WHERE tenant_id = p_tenant AND id = p_reservation FOR UPDATE;
+  IF p_order IS NULL OR NOT FOUND OR r.order_id IS DISTINCT FROM p_order THEN
+    RAISE EXCEPTION 'reservation % is not confirmed for order %', p_reservation, p_order
+      USING ERRCODE = 'check_violation', DETAIL = 'wrong order: nothing was released';
+  END IF;
+  IF r.status = 'released' THEN
+    RETURN false;                                       -- retry of the same cancellation
+  END IF;
+  IF r.status <> 'confirmed' OR EXISTS (SELECT 1 FROM reservation_lines WHERE tenant_id = p_tenant
+                                          AND reservation_id = p_reservation AND shipped_quantity > 0) THEN
+    RAISE EXCEPTION 'reservation % has shipped stock: the order can no longer be cancelled', p_reservation
+      USING ERRCODE = 'check_violation', DETAIL = 'INV-O-4';
+  END IF;
+  UPDATE reservations SET status = 'released', updated_at = now() WHERE tenant_id = p_tenant AND id = p_reservation;
+  FOR l IN SELECT stock_item_id, quantity FROM reservation_lines
+            WHERE tenant_id = p_tenant AND reservation_id = p_reservation ORDER BY stock_item_id LOOP
+    INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, reservation_id, reference, actor)
+    VALUES (p_tenant, l.stock_item_id, 'release', l.quantity, p_reservation, 'order:' || p_order, p_actor);
+  END LOOP;
+  RETURN true;
+END $$;
+
 -- ---------------------------------------------------------------------------
 -- RLS and privileges
 -- ---------------------------------------------------------------------------
@@ -284,8 +316,10 @@ GRANT SELECT, INSERT ON stock_movements TO app_rw;                    -- append-
 REVOKE EXECUTE ON FUNCTION inventory_reserve(uuid, uuid, text, jsonb, timestamptz, text),
                            inventory_release(uuid, uuid, text, text),
                            inventory_confirm(uuid, uuid, uuid),
-                           inventory_ship(uuid, uuid, uuid, bigint, text, text) FROM PUBLIC;
+                           inventory_ship(uuid, uuid, uuid, bigint, text, text),
+                           inventory_cancel(uuid, uuid, uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION inventory_reserve(uuid, uuid, text, jsonb, timestamptz, text),
                           inventory_release(uuid, uuid, text, text),
                           inventory_confirm(uuid, uuid, uuid),
-                          inventory_ship(uuid, uuid, uuid, bigint, text, text) TO app_rw;
+                          inventory_ship(uuid, uuid, uuid, bigint, text, text),
+                          inventory_cancel(uuid, uuid, uuid, text) TO app_rw;

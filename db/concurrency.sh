@@ -108,6 +108,42 @@ check "STK-1 $WORKERS two-line reservations in opposite orders: all succeed" "$o
 check "STK-1 deadlocks" "$dl" 0
 
 # ---------------------------------------------------------------------------
+# inventory: a cancellation races shipments of the same confirmed reservation (INV-O-4) — half the
+# workers cancel the order, half ship one unit each. Never both: released with nothing shipped, or shipped
+# and still confirmed.
+# ---------------------------------------------------------------------------
+CXL_ORDER=$(uid 00000000c3d1)
+sql inventory "
+  INSERT INTO stock_items (tenant_id, id, merchant_id, variant_id, location_id)
+    VALUES ('$T', '$(uid 00000000c304)', '$M', '$(uid 00000000c3f4)', '$LOC');
+  INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, actor)
+    VALUES ('$T', '$(uid 00000000c304)', 'receive', $((WORKERS * 2)), 'race');
+  -- A second, unrelated hold on the same item, so reserved >= 0 cannot stand in for the reservation lock.
+  SELECT inventory_reserve('$T', '$M', 'order:$(uid 00000000c3d2)',
+    '[{\"stock_item_id\": \"$(uid 00000000c304)\", \"quantity\": $WORKERS}]', NULL, 'race');
+  SELECT inventory_confirm('$T', inventory_reserve('$T', '$M', 'checkout:$CXL_ORDER',
+    '[{\"stock_item_id\": \"$(uid 00000000c304)\", \"quantity\": $WORKERS}]', now() + interval '15 minutes', 'race'),
+    '$CXL_ORDER');" >/dev/null
+CXL_RES="(SELECT id FROM reservations WHERE owner = 'checkout:$CXL_ORDER')"
+read -r ok bad dl oos < <(race inventory "
+  SELECT CASE WHEN {i} % 2 = 0 THEN inventory_cancel('$T', $CXL_RES, '$CXL_ORDER', 'race')
+              ELSE inventory_ship('$T', $CXL_RES, '$(uid 00000000c304)', 1, 'SHP-{i}', 'race') END")
+check "INV-O-4 $WORKERS cancellations and shipments race on one reservation: released or shipped, never both" \
+  "$(sql inventory "SELECT (status = 'released')::int + (SELECT (sum(shipped_quantity) > 0)::int FROM reservation_lines
+                       WHERE reservation_id = r.id) FROM reservations r WHERE owner = 'checkout:$CXL_ORDER'")" 1
+check "INV-STK-4 after the race, reserved matches the outcome exactly" \
+  "$(sql inventory "SELECT CASE WHEN r.status = 'released'
+                              THEN i.reserved = $WORKERS AND rel = 1 AND shipped = 0
+                              ELSE i.reserved = 2 * $WORKERS - shipped AND rel = 0 AND shipped > 0 END
+                       FROM reservations r, stock_items i,
+                            LATERAL (SELECT count(*) AS rel FROM stock_movements m
+                                      WHERE m.reservation_id = r.id AND m.kind = 'release') m,
+                            LATERAL (SELECT sum(shipped_quantity) AS shipped FROM reservation_lines l
+                                      WHERE l.reservation_id = r.id) l
+                      WHERE r.owner = 'checkout:$CXL_ORDER' AND i.id = '$(uid 00000000c304)'")" t
+check "STK deadlocks between cancellation and shipment" "$dl" 0
+
+# ---------------------------------------------------------------------------
 # pricing: single-use code held once (INV-P-4); total usage limit (INV-P-5); stored value (INV-P-7)
 # ---------------------------------------------------------------------------
 sql pricing "
@@ -198,6 +234,36 @@ read -r ok bad dl oos < <(race ingestion "
 check "INV-O-1 $WORKERS sessions each add a full tender to an unpaid order: exactly 1 succeeds" "$ok" 1
 check "INV-O-1 tender total after the race" \
   "$(sql ingestion "SELECT sum(amount_minor) FROM order_tenders WHERE order_id = '$(uid 00000000c601)'")" 10000
+
+# Revisions of one first-party order arrive at once and out of order (S7 captures, §5.14.12): every session writes a
+# new revision whose tender has a different captured amount. Whatever commits, captured never goes down with the
+# revision number, so a stale revision cannot raise false exceptions or hide a refund.
+sql ingestion "
+  INSERT INTO orders (tenant_id, id, ordered_at, merchant_id, order_source_id, external_id, revision, amount_minor,
+                      currency, merchant_status, content_hash, import_id)
+  VALUES ('$T', '$(uid 00000000c602)', '2026-12-05 11:00+00', '$M', '$SRC', 'COS-RACE-REV', 1, 10000,
+          'BDT', 'placed', sha256('race-rev'), '$IMP');
+  INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+                             payment_intent_ref, amount_minor, currency)
+  VALUES ('$T', '$(uid 00000000c602)', '2026-12-05 11:00+00', 1, 'provider', '$PSP', 'pi_race_rev', 10000, 'BDT');"
+read -r ok bad dl oos < <(race ingestion "
+  INSERT INTO orders (tenant_id, id, ordered_at, merchant_id, order_source_id, external_id, revision, amount_minor,
+                      currency, merchant_status, content_hash, import_id)
+  VALUES ('$T', md5('race-rev-{i}')::uuid, '2026-12-05 11:00+00', '$M', '$SRC', 'COS-RACE-REV', {i} + 1, 10000,
+          'BDT', 'placed', sha256('race-rev-{i}'), '$IMP');
+  INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+                             payment_intent_ref, amount_minor, captured_minor, currency)
+  VALUES ('$T', md5('race-rev-{i}')::uuid, '2026-12-05 11:00+00', 1, 'provider', '$PSP', 'pi_race_rev', 10000,
+          ({i} * 17 % 40) * 100, 'BDT')")
+check "S7 $WORKERS revisions of one order arrive at once: no later revision has less captured than an earlier one" \
+  "$(sql ingestion "SELECT count(*) FROM order_tenders a JOIN orders oa ON oa.id = a.order_id
+                    JOIN order_tenders b ON b.id = a.id JOIN orders ob ON ob.id = b.order_id
+                    WHERE oa.external_id = 'COS-RACE-REV' AND oa.revision < ob.revision
+                      AND a.captured_minor > b.captured_minor")" 0
+check "S7 every revision of the tender keeps one identity" \
+  "$(sql ingestion "SELECT count(DISTINCT t.id) FROM order_tenders t JOIN orders o ON o.id = t.order_id
+                    WHERE o.external_id = 'COS-RACE-REV'")" 1
+check "S7 deadlocks between revisions" "$dl" 0
 
 # ---------------------------------------------------------------------------
 # checkout: at most one order per checkout (INV-CK-1) — after an ambiguous PlaceOrder, every orchestrator
