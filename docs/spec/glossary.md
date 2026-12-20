@@ -75,7 +75,7 @@
 | **Settlement currency** | The currency the provider pays the merchant in. When it differs from the presentment currency, the conversion is an `fx` component in reconciliation (money rule M5). | `settlement_currency` |
 | **Promotion** | A versioned rule that reduces a price: a discount code, an automatic discount, buy X get Y, tiered, or free shipping. Has eligibility conditions, a stacking class and usage limits. | `promotion`, `promotion_version` |
 | **Discount code** | A shopper-entered code that activates a promotion. Single-use codes are redeemed at most once (INV-P-4). | `discount_code` |
-| **Tax rule** | A versioned rate and its conditions for a tax region and product tax class, with an inclusive/exclusive setting and a rounding level (line or order). | `tax_rule` |
+| **Tax rule** | A versioned set of rates for a tax region, one per product tax class. The region holds the rounding level (line or order) and mode; whether prices include tax is recorded on each quote. | `tax_rule` |
 | **Quote** | The priced result of a cart at one instant: per-line prices, discounts, shipping and tax, with an explanation and a `quote_hash`. Deterministic and replayable (money rule M9.2). | `quote`, `quote_hash` |
 | **Cart** | A shopper's mutable list of variants and quantities. Short-lived; becomes an order only through checkout. | `cart` |
 | **Checkout** | The process (and saga) that turns a cart into an order: freeze the quote, reserve stock, authorise payment, create the order. | `checkout` |

@@ -4,7 +4,7 @@
 > Workflow IDs (`WF-nn`) are referenced by feature IDs in Part 03 and by end-to-end tests in Part 15. Personas P1–P4 are defined in Part 01 §1.4.
 > All time and size targets in acceptance criteria are **[TARGET]** values until measured (Part 17).
 >
-> **Batch B3 in progress:** storefront workflows WF-20–27 added; store-operations and support workflows pending. Release labels R1–R3 refer to Part 01 §1.15.
+> **Batch B3 in progress:** storefront workflows WF-20–27 and store-operations workflows WF-28–33 added; support workflows pending. Release labels R1–R3 refer to Part 01 §1.15.
 
 ---
 
@@ -39,6 +39,12 @@
 | WF-25 | Cancelling an order | Shopper (P5) / support agent | R1 (refund of a captured payment: R2) |
 | WF-26 | Returning items for a refund | Shopper (P5), store staff, approver | R2 |
 | WF-27 | Exporting or erasing my data | Shopper (P5) | R1 |
+| WF-28 | Managing products and variants, through to the search index | Store manager (P7) + system | R1 (scheduled publishing: R2) |
+| WF-29 | Managing prices, promotions and tax | Store manager (P7) | R1 (price lists, discount codes, tax rules); R2 (usage limits, automatic discounts, promotion preview); R3 (customer-group prices) |
+| WF-30 | Receiving, adjusting and transferring stock | Store manager (P7) / inventory staff | R1 (receiving, adjustments, reservations); R2 (movement history, low-stock alerts, backorders); R3 (transfers) |
+| WF-31 | Picking, packing and shipping, with capture on shipment | Store staff + system | R1 (manual whole-order shipment with a tracking number **[OPEN]**); R2 (carrier labels, several parcels, capture on shipment, click and collect) |
+| WF-32 | Handling payment problems on an order | Store manager (P7), finance lead (P1) + system | R2 (failed capture); R3 (disputes **[OPEN]**) |
+| WF-33 | Managing message templates | Store manager (P7) / admin | R2 (template editor, SMS); R3 (per-locale templates) |
 
 Conventions: "the console" = the React web app; a claim marked validated cites the test that proves it as `[✓ file: "test label"]` or `[✓ file::test_name]`, and [`docs/check_workflows.py`](../check_workflows.py) fails if the test does not exist; every mutating API call carries an `Idempotency-Key`; every state change emits an audit event (Part 05 §5.4).
 
@@ -679,17 +685,19 @@ sequenceDiagram
   participant D as dispatcher
   participant AN as analytics
   participant CK as checkout
+  participant F as fulfilment
   participant AI as ai
   S->>SF: Delete my account (confirmed by email link)
   SF->>PL: RequestErasure
   PL->>D: send the "erasure under way" email
-  D-->>PL: sent (only then does erasure start, since nothing can reach an erased customer)
+  D-->>PL: sent, suppressed or failed after its retries (erasure starts in every case, and the outcome is recorded)
   PL-)O: ErasureRequested (platform.customers.v1), to every service holding personal data
   O-->>PL: ErasureAcknowledged (rows pseudonymised, legally required invoice fields kept)
   SU-->>PL: ErasureAcknowledged
   D-->>PL: ErasureAcknowledged
   AN-->>PL: ErasureAcknowledged
   CK-->>PL: ErasureAcknowledged
+  F-->>PL: ErasureAcknowledged (labels and pickup contacts)
   AI-->>PL: ErasureAcknowledged
   PL->>PL: every acknowledgement in → destroy the customer's data key → ErasureCompleted
 ```
@@ -699,7 +707,361 @@ sequenceDiagram
 - **Expected outcome:** no service can return the shopper's personal data again; the shopper was told before it happened, because no message can reach them after.
 - **Acceptance criteria:**
   - one open request per customer, and erasure completes only once every service listed in the request has acknowledged and the data key is destroyed (validated [✓ db/tests/platform_test.sql: "one open erasure request per customer"] [✓ db/tests/platform_test.sql: "erasure cannot complete without every acknowledgement"] [✓ db/tests/platform_test.sql: "erasure cannot complete while the data key exists (crypto-shredding)"]);
-  - every request lists every deployed service that holds personal data (S8: six once support and ai ship in R2) — e2e (Part 15), since the database accepts any non-empty list;
+  - every request lists every deployed service that holds personal data (S8: seven once support and ai ship in R2) — e2e (Part 15), since the database accepts any non-empty list;
   - an erased customer keeps no personal data in `platform` (validated [✓ db/tests/platform_test.sql: "INV-CU-3 an erased customer keeps no personal data"]), and gets no messages (validated [✓ db/tests/dispatcher_test.sql: "an erased customer gets no messages, not even transactional ones"]);
   - no service returns the customer's personal data after `ErasureCompleted` — cross-service conformance test (INV-CU-3), e2e (Part 15);
   - erasure completes **≤ 72 h** after confirmation when every service is healthy **[TARGET]**.
+
+---
+
+## WF-28 Managing products and variants, through to the search index
+
+- **Actors:** Store manager (P7) holding `merchandiser`; system (`catalog-indexer`).
+- **Preconditions:** an onboarded merchant (WF-03); the user holds `merchandiser` for that merchant (WF-04); `catalog-indexer` consumes `catalog.products.v1`, `pricing.v1` and `inventory.stock.v1` (CAT-1).
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor K as Store manager
+  participant C as console
+  participant CAT as catalog
+  participant P as pricing
+  participant I as inventory
+  participant IDX as catalog-indexer
+  participant OS as OpenSearch
+  K->>C: New product: title, handle, up to three options, variants (SKU, option values), media, categories
+  C->>CAT: create the product as a draft [Idempotency-Key]
+  CAT->>CAT: SKU unique per merchant, each option combination in one variant only
+  K->>C: Publish
+  C->>CAT: publish the product [Idempotency-Key]
+  CAT->>CAT: published only with at least one active variant, outbox row in the same transaction
+  CAT-)IDX: ProductPublished, VariantCreated (catalog.products.v1)
+  CAT-)P: the same events (variants that can now be priced, WF-29)
+  CAT-)I: the same events (variants that can now be stocked, WF-30)
+  IDX->>OS: apply the catalog part of the document, versioned per source, routed by tenant
+  Note over IDX,OS: price range and in-stock flag join the same document from pricing.v1 and inventory.stock.v1,<br/>each with its own version, so a late event never undoes a newer one
+  K->>C: Check the product as a shopper would find it
+  C->>CAT: Search(query) through the tenant alias
+  CAT->>OS: query, status = published only
+  OS-->>CAT: the new product, with price range and in-stock flag
+```
+
+- **Alternative flows:** A1 CSV import → an `ImportJob` records every row as created, updated, unchanged or failed, keeps only a hash of a failed raw row, and ends with `CatalogImportCompleted`; A2 an edit to a published product → `ProductUpdated`, which the indexer applies under a higher catalog version; A3 a variant is withdrawn → `VariantArchived`, never deleted (INV-CAT-4), because order lines keep referring to it; A4 a product is withdrawn → `ProductArchived` removes it from search on its event (WF-21); A5 scheduled publishing (R2) → status `scheduled` with `publish_at`, and the same publishing checks run at that time **[TO VERIFY: which deployment runs the schedule]**; A6 a category subtree is moved in one transaction, since a parent is checked at commit; A7 an operator rebuilds the index → `products-vN+1` is built and every alias moves in one call, so the storefront sees the old index or the new one, never a half-built one (CAT-1).
+- **Failure scenarios:** a duplicate SKU (any letter case) → refused with the conflicting SKU named; a second variant with the same option values → refused; publishing with no active variant, or archiving the last active variant of a published product → refused (INV-CAT-3), the product must be archived first; a variant that must disappear → archived, since no role can delete it; a category whose parent does not exist → refused at commit; `catalog-indexer` down or behind → events wait on the topic and are applied on recovery, newest version per source wins, and product pages, served by `catalog` from its own database, keep working (WF-21); an event carrying a field the mapping does not declare → OpenSearch refuses the document instead of growing the mapping **[TO VERIFY: where the indexer parks a refused event]**; a product published before any price-list version covers its variants → it is searchable without a price and cannot be quoted at checkout **[OPEN: whether publishing should wait for a price; `catalog` cannot check `pricing`'s database]**.
+- **Expected outcome:** the product is published with a valid set of variants and becomes searchable for this merchant only, with the price range and stock flag of its own variants.
+- **Acceptance criteria:**
+  - a SKU is unique per merchant in any letter case, an option combination occurs once per product, and option values cannot forge a combination (validated [✓ db/tests/catalog_test.sql: "INV-CAT-1 SKU unique per merchant, case-insensitive"] [✓ db/tests/catalog_test.sql: "INV-CAT-2 an option combination occurs once per product"] [✓ db/tests/catalog_test.sql: "option values cannot contain the key separator"]);
+  - a published product always has an active variant: a product and its first variant publish together, publishing without one and archiving the last one are refused, and archiving is allowed while another stays active (validated [✓ db/tests/catalog_test.sql: "product and first variant published together"] [✓ db/tests/catalog_test.sql: "INV-CAT-3 cannot publish a product without an active variant"] [✓ db/tests/catalog_test.sql: "INV-CAT-3 cannot archive the last active variant of a published product"] [✓ db/tests/catalog_test.sql: "archiving is allowed while another variant stays active"]);
+  - a variant is never deleted, never moves to another product and always belongs to its product's merchant (validated [✓ db/tests/catalog_test.sql: "INV-CAT-4 variants are never deleted by the app role"] [✓ db/tests/catalog_test.sql: "a variant cannot move to another product"] [✓ db/tests/catalog_test.sql: "a variant belongs to its product's merchant"]);
+  - a category needs its parent, and a category filter finds every descendant (validated [✓ db/tests/catalog_test.sql: "a category needs its parent"] [✓ db/tests/catalog_test.sql: "subtree query finds every descendant"]);
+  - a completed import accounts for every row (validated [✓ db/tests/catalog_test.sql: "import must account for every row"]);
+  - one tenant never sees another's catalogue, in the database or in search (validated [✓ db/tests/catalog_test.sql: "tenant B sees no products or categories"] [✓ db/nosql/tests/test_opensearch.py::test_a_tenant_alias_searches_only_that_tenant] [✓ db/nosql/tests/test_opensearch.py::test_every_document_is_routed]);
+  - an index document refuses undeclared fields, card-number-shaped ones included, and drafts are never shown (validated [✓ db/nosql/tests/test_opensearch.py::test_an_unknown_field_is_refused_not_added] [✓ db/nosql/tests/test_opensearch.py::test_storefront_search_filters_ranks_and_facets]);
+  - each source is versioned on its own, so a redelivered or older event changes nothing, also under 40 concurrent writers, and the guard is what makes this true (validated [✓ db/nosql/tests/test_opensearch.py::test_each_source_is_versioned_on_its_own] [✓ db/nosql/tests/test_opensearch.py::test_race_out_of_order_catalog_events_settle_on_the_newest] [✓ db/nosql/tests/test_opensearch.py::test_race_negative_control_without_the_guard_an_older_event_can_win]);
+  - a product is not shown until its catalog event arrives, even if price or stock arrived first (validated [✓ db/nosql/tests/test_opensearch.py::test_a_product_is_not_shown_until_its_catalog_event_arrives]);
+  - a rebuild swaps every alias at once and keeps each source's version (validated [✓ db/nosql/tests/test_opensearch.py::test_reindex_swaps_every_alias_at_once_and_keeps_versions]);
+  - an archived product disappears from search, and a scheduled product appears at `publish_at` — e2e (Part 15);
+  - a catalog change is searchable **p95 ≤ 10 s** **[TARGET]** (as WF-21).
+
+## WF-29 Managing prices, promotions and tax
+
+- **Actors:** Store manager (P7) holding `merchandiser`; system (`pricing`; `checkout` as the user of quotes).
+- **Preconditions:** published variants (WF-28); a price list per presentment currency; tax regions with their rounding policy (M9.6); for a promotion preview, sales history in the analytics store (P-2, R2).
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor K as Store manager
+  participant C as console
+  participant P as pricing
+  participant AN as analytics
+  participant IDX as catalog-indexer
+  participant CK as checkout
+  K->>C: New price-list version: variant prices, validity window
+  C->>P: create a draft version and its prices [Idempotency-Key]
+  K->>C: Publish
+  C->>P: publish the version [Idempotency-Key]
+  P->>P: frozen from now on (INV-P-6), never overlapping another published version of the list (Part 08 §8.24.4)
+  P-)IDX: PriceListVersionActivated (pricing.v1)
+  K->>C: New promotion: kind, stacking class, priority, total and per-customer limits (R2), codes (single-use or shared)
+  C->>P: create the promotion, a draft version and its codes [Idempotency-Key]
+  K->>C: Preview the cost (R2)
+  C->>P: preview the draft version
+  P->>AN: historical carts or orders
+  AN-->>P: sample
+  P-->>C: estimated discount cost, labelled an estimate (P-2)
+  C->>P: publish the promotion version
+  P-)AN: PromotionActivated (pricing.v1)
+  K->>C: New tax-rule version: region, tax class, rate, source (rounding level and mode belong to the region)
+  C->>P: create and publish the version
+  P-)AN: TaxRuleVersionActivated (pricing.v1)
+  CK->>P: Quote for a checkout (WF-23)
+  P-->>CK: quote citing the versions in force, frozen with its hash
+  CK->>P: reserve a code, usage counted at reservation (INV-P-4, INV-P-5)
+```
+
+- **Alternative flows:** A1 a wrong price on a published version → a new version, never an edit; the merchant publishes it and the superseded version is retired in the same transaction, because a published version's window cannot change (Part 05 §5.14.3); A2 a promotion ends early → its version is retired and `PromotionDeactivated` is published; checkouts that already hold a quote keep it, since the amount charged is the frozen quote (INV-P-1) and the versions it cites cannot change (INV-P-6); A3 a batch of single-use codes for a campaign **[OPEN: bulk code generation and export are not specified]**; A4 shipping rates → a new rate row, the old one retired, never edited, because quotes cite rate IDs; A5 an external tax service replaces the built-in rules for a region through the `TaxProvider` port (R2); A6 customer-group prices (R3).
+- **Failure scenarios:** publishing a version that overlaps another published version of the same list → refused, with the clashing window shown; changing a price, adding a price or moving the window of a published version → refused (INV-P-6); a negative price → refused; a code that already exists for the merchant in any letter case → refused; a promotion's total or per-customer limit is reached → the next quote lists the code as not applied and the shopper decides (WF-23); a single-use code already held by another checkout → not applied; a checkout fails or expires → its code reservation is released and the usage count goes back down, and a released redemption is never revived; `pricing.v1` delayed → search shows the old price range, and checkout quotes the current version (CAT-1, INV-P-1); a tax rate outside [0, 1) → refused **[TO VERIFY: tax rates are merchant-supplied per jurisdiction]**.
+- **Expected outcome:** at every instant at most one published version of each price list and promotion, and of each tax region's rules, is in force; every quote can be re-priced later from the versions it cites and gives the same hash (INV-P-2); no promotion is used beyond its limits.
+- **Acceptance criteria:**
+  - a published price-list version is frozen: no price changes, no price is added, its window cannot move, and it can only be retired (validated [✓ db/tests/pricing_test.sql: "INV-P-6 a price in a published version cannot change"] [✓ db/tests/pricing_test.sql: "INV-P-6 no price can be added to a published version"] [✓ db/tests/pricing_test.sql: "INV-P-6 a published version's window cannot change"] [✓ db/tests/pricing_test.sql: "a published version can be retired"]);
+  - two published versions of one list never overlap in time, and no price is negative (validated [✓ db/tests/pricing_test.sql: "two published versions of one list cannot overlap in time"] [✓ db/tests/pricing_test.sql: "prices are never negative"]);
+  - promotion and tax-rule versions follow the same freezing and no-overlap rules: the schema applies the same trigger and exclusion constraint (Part 08 §8.24.4) **[TO VERIFY: no test yet, see TEST GAPS]**;
+  - a promotion's total and per-customer limits hold, also when 40 checkouts race for a 5-use promotion, and usage moves only through redemptions (validated [✓ db/tests/pricing_test.sql: "INV-P-5 total usage limit"] [✓ db/tests/pricing_test.sql: "INV-P-5 per-customer limit"] [✓ db/concurrency.sh: "INV-P-5 $WORKERS checkouts race for a 5-use promotion: exactly 5 succeed"] [✓ db/tests/pricing_test.sql: "promotion usage moves only through redemptions"]);
+  - a released reservation frees the code and the usage count, and is never revived (validated [✓ db/tests/pricing_test.sql: "a released reservation frees the code and the usage count"] [✓ db/tests/pricing_test.sql: "a released redemption cannot be revived"]);
+  - a single-use code is held by at most one checkout, also under 40 at once, and a redemption cannot pretend it is multi-use (validated [✓ db/tests/pricing_test.sql: "INV-P-4 a single-use code is held once"] [✓ db/concurrency.sh: "INV-P-4 $WORKERS checkouts race for one single-use code: exactly 1 holds it"] [✓ db/tests/pricing_test.sql: "a redemption cannot claim a single-use code is multi-use"]);
+  - codes are unique per merchant in any letter case (validated [✓ db/tests/pricing_test.sql: "codes are unique per merchant, case-insensitive"]);
+  - a stored quote cannot change, cannot go below zero and its header equals its lines (validated [✓ db/tests/pricing_test.sql: "quotes are immutable for the app role (INV-P-1)"] [✓ db/tests/pricing_test.sql: "TV-9.5 a line can never go below zero (INV-P-3)"] [✓ db/tests/pricing_test.sql: "quote header must match its lines (deferred)"]);
+  - one tenant never sees another's prices or quotes (validated [✓ db/tests/pricing_test.sql: "tenant B sees no prices, quotes or gift cards"]);
+  - equal quote inputs give equal hash and totals (INV-P-2) — golden vectors in [money-and-rounding](money-and-rounding.md), all three languages;
+  - a preview is shown as an estimate and changes no data — e2e (Part 15);
+  - a published price is reflected in search **p95 ≤ 10 s** **[TARGET]**.
+
+## WF-30 Receiving, adjusting and transferring stock
+
+- **Actors:** Store manager (P7) or inventory staff holding `inventory_manager`; system (`inventory`; `checkout` and `orders` as reservation owners; the expiry sweeper).
+- **Preconditions:** a stock location (warehouse or store); the variant exists (WF-28); a stock item per *(variant, location)* **[TO VERIFY: created on first receipt or explicitly]**.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor K as Store manager
+  participant C as console
+  participant I as inventory
+  participant IDX as catalog-indexer
+  participant AN as analytics
+  K->>C: Receive 50 of a SKU at a location, reference PO-1
+  C->>I: receive movement (stock item, 50, reference) [Idempotency-Key]
+  I->>I: the movement derives its delta and updates on_hand under the stock item's row lock (INV-STK-2)
+  I-)IDX: StockAvailabilityChanged when availability crosses zero (inventory.stock.v1)
+  K->>C: Cycle count found 2 fewer than recorded
+  C->>I: adjust movement of -2 with a reason [Idempotency-Key]
+  I->>I: refused if on_hand would fall below zero, or below reserved minus the backorder limit (INV-STK-1)
+  I-)AN: StockAdjusted (inventory.stock.v1)
+  I-)C: StockLow below the item's threshold, shown to the merchant in the console (R2) [OPEN: no service sends merchant alerts yet]
+  K->>C: View reservations on the item
+  C->>I: list holds: checkout holds with expiry, confirmed order holds
+  Note over I: Reservations move only through inventory's functions,<br/>owned by checkout (held) and orders (confirmed), never by hand
+```
+
+- **Alternative flows:** A1 a return is restocked → a `return_restock` movement from saga S6 (WF-26); A2 a backorder limit lets an item be reserved beyond `on_hand` (R2), and it cannot be lowered below what is already reserved; A3 transfer between locations (R3) → a `transfer_out` at the source and a `transfer_in` at the destination, each through the same CHECK **[OPEN: stock in transit between the two, and whether both movements are written at dispatch]**; A4 a checkout hold expires → the sweeper releases exactly its quantities (`expire` movement), while confirmed order holds never expire; A5 movement history for an item (R2) → the ledger explains every `on_hand` change with kind, reason, reference and actor.
+- **Failure scenarios:**
+
+| Point | Failure | What happens |
+|---|---|---|
+| Receive | The same receipt is submitted twice | The `Idempotency-Key` replays the first response, so `on_hand` rises once — e2e (Part 15) |
+| Adjust | No reason, or a reason shorter than five characters | Refused |
+| Adjust | It would take `on_hand` below reserved minus the backorder limit | Refused by the stock item's CHECK, and the console shows which holds keep the stock |
+| Adjust | A shopper reserves the same item at that moment | Both take the stock item's row lock; the CHECK decides, so neither oversells |
+| Transfer | The source has less than the quantity | `transfer_out` is refused, and nothing arrives at the destination |
+| Backorder | The limit is lowered below what is reserved | Refused |
+| Reservation | Staff try to free a stuck hold by hand | Refused: holds and their movements are written only by `inventory`'s functions. A checkout hold ends by expiry, an order hold by the order's saga (S5) |
+| Sweeper | Not running | Checkout holds stay reserved past expiry until it runs, and checkout's own sweeper reports holds older than 5 min after expiry (INV-CK-3, WF-23) |
+| Hot SKU | One item takes most of a flash sale | STK-2: allotment buckets or a Redis gate in front of the authoritative row (Part 10); the invariant does not change |
+
+- **Expected outcome:** `on_hand` always equals the sum of the item's movements, nothing is reserved beyond `on_hand + backorder_limit`, and every change names who made it and why.
+- **Acceptance criteria:**
+  - stock is received only through the ledger, and on_hand always equals the sum of the movements (validated [✓ db/tests/inventory_test.sql: "receiving raises on_hand through the ledger"] [✓ db/tests/inventory_test.sql: "the app role receives stock through the ledger"] [✓ db/tests/inventory_test.sql: "INV-STK-2 on_hand equals the sum of ledger deltas for every item"]);
+  - no role, including any member of `app_rw`, can set quantities directly, and movements are append-only (validated [✓ db/tests/inventory_test.sql: "INV-STK-2 the app role cannot set quantities directly"] [✓ db/tests/inventory_test.sql: "a member of app_rw cannot set quantities directly either"] [✓ db/tests/inventory_test.sql: "movements are append-only for the app role"]);
+  - an adjustment needs a reason and cannot remove stock that is not there (validated [✓ db/tests/inventory_test.sql: "an adjustment needs a reason"] [✓ db/tests/inventory_test.sql: "an adjustment cannot remove stock that is not there"]);
+  - nothing oversells, also with 40 shoppers racing for 10 units, and every loser gets `OUT_OF_STOCK` (validated [✓ db/tests/inventory_test.sql: "INV-STK-1 no oversell (item 201 has 2 left)"] [✓ db/concurrency.sh: "INV-STK-1 $WORKERS shoppers race for 10 units: exactly 10 reservations succeed"] [✓ db/concurrency.sh: "INV-STK-1 every other shopper got OUT_OF_STOCK, not another error"]);
+  - a multi-line reservation is all or nothing and leaves no trace when it fails, and opposite lock orders never deadlock (validated [✓ db/tests/inventory_test.sql: "all or nothing: one short line rejects the whole reservation"] [✓ db/tests/inventory_test.sql: "the failed reservation left no trace"] [✓ db/concurrency.sh: "STK-1 $WORKERS two-line reservations in opposite orders: all succeed"] [✓ db/concurrency.sh: "STK-1 deadlocks"]);
+  - a reservation applies once per owner, a checkout hold must expire, expiry returns exactly its quantities once, and a confirmed hold is never expired (validated [✓ db/tests/inventory_test.sql: "INV-STK-3 re-reserving the same owner is a no-op returning the same reservation"] [✓ db/tests/inventory_test.sql: "a checkout hold must expire"] [✓ db/tests/inventory_test.sql: "INV-STK-4 expiry returns exactly the reserved quantities, once"] [✓ db/tests/inventory_test.sql: "a confirmed reservation is not released by the expiry sweeper"]);
+  - staff cannot edit reservations or write release movements by hand (validated [✓ db/tests/inventory_test.sql: "the app role cannot edit reservations directly"] [✓ db/tests/inventory_test.sql: "the app role cannot write a release movement directly"] [✓ db/tests/inventory_test.sql: "a member of app_rw cannot write a release movement either"]);
+  - a backorder limit extends what can be reserved and cannot be lowered below what is reserved (validated [✓ db/tests/inventory_test.sql: "backorder limit extends what can be reserved"] [✓ db/tests/inventory_test.sql: "lowering the backorder limit below what is reserved is rejected"]);
+  - one tenant never sees or changes another's stock, even through the reservation functions (validated [✓ db/tests/inventory_test.sql: "tenant B sees no stock, reservations or movements"] [✓ db/tests/inventory_test.sql: "a reservation function refuses another tenant's ID (RLS applies inside SECURITY DEFINER)"] [✓ db/tests/inventory_test.sql: "release of an invisible reservation changes nothing"]);
+  - a transfer moves exactly its quantity out of one location and into the other **[TO VERIFY: no test yet, see TEST GAPS]**;
+  - an availability change reaches search **p95 ≤ 10 s** **[TARGET]**.
+
+## WF-31 Picking, packing and shipping, with capture on shipment
+
+- **Actors:** Store staff holding `fulfilment_operator`; system (`fulfilment`, `inventory`, `orders`, `payments`); the carrier.
+- **Saga:** S7 (capture on shipment, choreography), when the merchant's capture policy is `on_shipment`; the unknown-outcome rules of S3 apply to every capture.
+- **Preconditions:** a placed order (WF-23) whose stock reservation is confirmed for it; a carrier account whose credentials and webhook secret are secret-store references; for S7, the card tender's intent is `authorised` with manual capture.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor ST as Store staff
+  participant O as orders
+  participant F as fulfilment
+  participant I as inventory
+  participant CR as carrier
+  participant Y as payments
+  participant PSP as provider
+  participant D as dispatcher
+  O-)F: OrderPlaced (orders.v1)
+  F->>F: one fulfilment order per order, location and method, lines assigned
+  ST->>F: pick, then pack lines into a parcel [Idempotency-Key]
+  F->>F: packed per line ≤ assigned − cancelled (INV-F-1, fulfilment order locked)
+  F->>CR: create a label (CarrierAdapter, sandbox first)
+  CR-->>F: tracking number, label reference
+  ST->>F: parcel handed to the carrier [Idempotency-Key]
+  F->>I: ship movement for the parcel's lines, reference shipment:id
+  I-->>F: applied once per shipment reference
+  F->>F: shipped, with the inventory reference and tracking number (INV-F-2)
+  F-)O: ShipmentShipped (fulfilment.v1)
+  O->>O: fulfilled quantities rise, refused once cancellation has started (INV-O-4)
+  O->>O: capture amount from the frozen lines in the parcel (M9.11)
+  O-)Y: Capture(intent, amount), key derived from the shipment (payments.commands.v1)
+  Y->>PSP: capture(amount) with the same key on every retry
+  PSP-->>Y: captured
+  Y->>PSP: retrieve the intent before the state change (PAY-1)
+  Y-)O: PaymentCaptured (payments.v1)
+  O->>O: tender captured rises, payment status derived
+  F-)D: ShipmentShipped → shipping message (WF-24)
+  CR-->>F: tracking webhooks, verified and de-duplicated (INV-F-3)
+```
+
+- **Alternative flows:** A1 the capture policy is automatic → the payment was captured at placement and S7 does not run; A2 the order ships in several parcels → one capture per parcel, and the intent stays `partially_captured` until the last one **[TO VERIFY per provider: several partial captures on one authorisation]**; A3 the last parcel leaves and the remaining lines were cancelled → the uncaptured remainder is voided and the intent closes (`partially_captured → closed`) **[OPEN: no command cancels single lines yet, `CancelOrder` is refused once anything shipped, and `inventory_cancel` releases only a reservation with nothing shipped, so a partial line cancellation and its stock release are undefined]**; A4 click and collect → the pickup moves `preparing → ready` (hashed collection code and a deadline) `→ collected`, verified by code or ID check and by a named member of staff, and only after inventory has shipped the stock (INV-F-2), as for a parcel **[OPEN: S7 names only `ShipmentShipped`, so capture on collection is undecided]**; A5 a label is voided before handover → the parcel is `voided`, and its lines can be packed again; A6 an order paid partly by gift card → the gift-card tender was settled at placement, so only the card tender is captured **[OPEN: how shipping and order-level discounts are split across partial captures, and whether the gift card covers the first parcels or the last]**; A7 a carrier reports delivery → `ShipmentDelivered`, and the order completes once fulfilled and the return window has closed.
+- **Failure scenarios:**
+
+| Point | Failure | What happens |
+|---|---|---|
+| Pack | More of a line than was assigned to the location, or two packers at once | Refused by the fulfilment order lock (INV-F-1); exactly the assigned quantity is packed |
+| Label | Carrier unavailable | No label and no tracking number, so the parcel cannot ship; retried with backoff, then shown to staff |
+| Ship | `inventory` refuses: the reservation is not confirmed, or the parcel holds more than was reserved | The parcel stays `label_created`; staff see why |
+| Ship | The call to `inventory` times out | Retried with the same shipment reference, which `inventory` applies once |
+| Ship | Order cancellation started meanwhile (WF-25) | `orders` refuses the fulfilled quantity (INV-O-4), and the cancellation has already released the order's confirmed stock, so the ship movement fails before handover. If the shipment was first, the cancellation is refused instead: never both (validated [✓ db/tests/inventory_test.sql: "INV-O-4 a cancellation is refused once any of the stock has shipped"] [✓ db/concurrency.sh: "INV-O-4 $WORKERS cancellations and shipments race on one reservation: released or shipped, never both"]). `orders` asks `inventory` before it enters `cancellation_pending` (S5), so a refused cancellation leaves the order `placed` |
+| Capture | Outcome unknown (timeout, 5xx) | S3 rules: the same key is retried, or the intent retrieved, never a new key |
+| Capture | Declined, or the authorisation expired | WF-32 |
+| Capture | `PaymentCaptured` delivered twice | Applied once (the orders inbox) |
+| Tracking | A late or out-of-order carrier event | Kept in the history; a delivered parcel never moves back |
+| Tracking | A webhook that fails verification | Recorded, never processed |
+
+- **Expected outcome:** each parcel leaves once, stock falls by exactly what shipped, and the shopper is charged for what shipped, never more than was authorised.
+- **Acceptance criteria:**
+  - `OrderPlaced` creates one fulfilment order per order, location and method, however often it is delivered (validated [✓ db/tests/fulfilment_test.sql: "OrderPlaced is consumed once per order, location and method"]);
+  - parcels never hold more of a line than is to be fulfilled, also with 40 packers on a line of 10, a cancellation cannot drop a line below what is packed, and packed lines are never deleted (validated [✓ db/tests/fulfilment_test.sql: "INV-F-1 parcels cannot hold more of a line than is to be fulfilled"] [✓ db/concurrency.sh: "INV-F-1 $WORKERS packers each pack 1 unit of a line of 10: exactly 10 succeed"] [✓ db/tests/fulfilment_test.sql: "INV-F-1 cancelling cannot drop a line below what is already packed"] [✓ db/tests/fulfilment_test.sql: "packed lines are never deleted"]);
+  - a parcel ships only after `inventory` confirmed the ship movement, with a tracking number and a fixed inventory reference, and never goes back (validated [✓ db/tests/fulfilment_test.sql: "INV-F-2 a parcel ships only after inventory confirmed the ship movement"] [✓ db/tests/fulfilment_test.sql: "a shipped parcel has a tracking number"] [✓ db/tests/fulfilment_test.sql: "the confirmed inventory reference is fixed"] [✓ db/tests/fulfilment_test.sql: "a shipped parcel cannot go back to label_created"]);
+  - stock ships only from a confirmed hold, a shipment applies once, never more than was reserved, and the hold is fulfilled when every line has shipped (validated [✓ db/tests/inventory_test.sql: "stock cannot be shipped while only held"] [✓ db/tests/inventory_test.sql: "a shipment applies once (on_hand 5-1, reserved 4-1)"] [✓ db/tests/inventory_test.sql: "cannot ship more than was reserved"] [✓ db/tests/inventory_test.sql: "shipping every line fulfils the reservation"]);
+  - a fulfilment order is fulfilled only when every line has shipped, and cannot be cancelled once a parcel left (validated [✓ db/tests/fulfilment_test.sql: "a fulfilment order is fulfilled only when every line has shipped"] [✓ db/tests/fulfilment_test.sql: "a fulfilment order with shipped parcels cannot be cancelled"]);
+  - `orders` never records more fulfilled than ordered, the count never decreases, and nothing ships once cancellation has started, even under a race (validated [✓ db/tests/orders_test.sql: "INV-F-1 cannot fulfil more than was ordered"] [✓ db/tests/orders_test.sql: "fulfilled quantity never decreases"] [✓ db/tests/orders_test.sql: "INV-O-4 nothing ships once cancellation has started"] [✓ db/concurrency.sh: "INV-O-4 cancellation racing $((WORKERS / 2)) shipments: never both cancelled and shipped"]);
+  - `payments` never captures more than was authorised, `captured` means the full amount, and a partly captured intent never returns to `authorised` (validated [✓ db/tests/payments_test.sql: "captured cannot exceed authorised for manual capture (INV-PAY-1)"] [✓ db/tests/payments_test.sql: "status captured requires the full amount captured"] [✓ db/tests/payments_test.sql: "partially_captured cannot go back to authorised"]);
+  - every capture call carries an idempotency key (validated [✓ db/tests/payments_test.sql: "provider write call without an idempotency key (INV-PAY-2)"]);
+  - `orders` applies a capture once, never above the authorisation, never negative, and derives the payment status from it (validated [✓ db/tests/orders_test.sql: "a payment event is applied"] [✓ db/tests/orders_test.sql: "a replayed payment event is ignored"] [✓ db/tests/orders_test.sql: "cannot capture more than was authorised"] [✓ db/tests/orders_test.sql: "a capture event cannot carry a negative amount"] [✓ db/tests/orders_test.sql: "payment status is derived: captured"]);
+  - tracking events are recorded once, kept even when late, never edited, and never move a delivered parcel back (validated [✓ db/tests/fulfilment_test.sql: "tracking events are recorded once"] [✓ db/tests/fulfilment_test.sql: "a late tracking event is kept in the history"] [✓ db/tests/fulfilment_test.sql: "tracking history is never edited"] [✓ db/tests/fulfilment_test.sql: "a late tracking event does not move a delivered parcel back"]);
+  - carrier webhooks are recorded once and processed only after verification, and carrier credentials are secret-store references, never values (validated [✓ db/tests/fulfilment_test.sql: "INV-F-3 carrier webhooks are recorded once"] [✓ db/tests/fulfilment_test.sql: "INV-F-3 an unverified carrier webhook is never processed"] [✓ db/tests/fulfilment_test.sql: "carrier credentials are a secret-store reference, never the secret"]);
+  - a collection records how it was verified (code or ID check) and the member of staff who did it, while matching the code itself is e2e (Part 15) (validated [✓ db/tests/fulfilment_test.sql: "a pickup is ready only with a collection code and a deadline"] [✓ db/tests/fulfilment_test.sql: "INV-F-2 a pickup is collected only once inventory has shipped its stock"] [✓ db/tests/fulfilment_test.sql: "INV-F-2 a pickup's inventory reference never changes once set"] [✓ db/tests/fulfilment_test.sql: "a collection is verified by a member of staff"]);
+  - one capture per parcel at the provider, and the sum of captures equals the frozen value of what shipped — e2e (Part 15) **[OPEN: until `payments` enforces one capture per shipment, this rests on the provider's idempotency key (S7)]**;
+  - a capture request reaches the provider **p95 ≤ 60 s** after `ShipmentShipped` **[TARGET]**.
+
+## WF-32 Handling payment problems on an order
+
+- **Actors:** Store manager (P7) or staff holding `order_manager`; finance operations lead (P1); support agent (P6), who talks to the shopper; system (`payments`, `ingestion`, `recon`).
+- **Sagas:** S7 (the capture that fails); the unknown-outcome rules of S3 apply to every capture.
+- **Preconditions:** a placed order with a card tender that is authorised and awaiting capture (failed capture), or captured (dispute); for disputes, a provider connector syncing balance transactions with a read-only key (WF-05, WF-07).
+- **Main flow (failed capture):**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor K as Store manager
+  participant C as console
+  participant O as orders
+  participant Y as payments
+  participant PSP as provider
+  O-)Y: Capture(intent, amount) after a shipment (S7)
+  Y->>PSP: capture(amount) [idempotency key from the shipment]
+  PSP-->>Y: declined, with the provider's reason
+  Y-)O: CaptureFailed(reason) (payments.v1)
+  alt the provider says the authorisation expired
+    Y->>PSP: retrieve the intent (PAY-1)
+    Y->>Y: authorised → failed, only once the provider confirms it (INV-PAY-4)
+  end
+  O->>O: no tender changes: a failed capture moved no money
+  K->>C: Orders shipped but not fully captured
+  C->>O: the order, its tenders and timeline
+  Note over K,O: [OPEN] how the merchant is alerted, and what can follow:<br/>ask the shopper to pay the balance, or record the loss
+```
+
+- **Main flow (dispute):**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor F as Finance lead
+  participant PSP as provider
+  participant Y as payments
+  participant ING as ingestion
+  participant R as recon
+  participant X as exceptions
+  participant C as console
+  PSP-->>Y: dispute webhook, verified and recorded once
+  Note over Y: [OPEN] payments has no dispute model, so nothing follows yet
+  ING->>PSP: balance-transaction sync with a read-only key (ADR-003)
+  PSP-->>ING: dispute debit and dispute fee, a dispute_reversal if the merchant wins
+  ING->>ING: canonical provider transactions, dispute ≤ 0, reversal ≥ 0 (M1.5)
+  ING-)R: ImportCommitted (ingestion.imports.v1)
+  R->>R: payout decomposition with dispute and dispute_reversal components, summing exactly (INV-R-2)
+  R-)X: RunCompleted (recon.runs.v1), findings such as payout_residual
+  F->>C: open the payout: each dispute debit with its capture and order, where linked
+```
+
+- **Alternative flows:** A1 the capture outcome is unknown → S3 rules: `payments` retries with the same key or retrieves the intent, and never re-issues it, and publishes `CaptureOutcomeUnknown` once the retry budget is spent; A2 a later parcel's capture fails after earlier ones succeeded → the intent is `partially_captured`, which has no transition to `failed` → `payments` publishes `CaptureFailed`, the rest of the authorisation is voided or expires (`partially_captured → closed`), and the merchant is alerted (S7); A3 the authorisation nears its provider expiry with nothing shipped → S7 raises an alert for the merchant **[TO VERIFY: authorisation validity windows per provider]** **[OPEN: which service raises it; no exception type exists for it]**; A4 the shopper contacts support → the agent sees payment and refund status in the ticket's evidence panel (SUP-1) and acts only through `orders` (SUP-2); A5 the merchant wins the dispute → a `dispute_reversal` credit appears in a later payout and in its decomposition; A6 a refund is requested for a capture under dispute **[OPEN: a refund on top of a chargeback would return the money twice; provider behaviour TO VERIFY, and `orders` has no guard]**; A7 responding to a dispute with evidence **[OPEN: a provider write, which would belong to `payments` under ADR-003; no command exists]**.
+- **Failure scenarios:**
+
+| Point | Failure | What happens |
+|---|---|---|
+| Capture | Outcome unknown | Same key retried, or the intent retrieved, within the retry budget (S3); the key is never replaced, so a retry cannot capture twice at the provider |
+| Capture | Declined | `CaptureFailed` with the provider's reason; the intent stays `authorised` and can be captured again **[OPEN: as for refunds, the shipment's key would replay the decline, so a retry needs an attempt number in the key]**, unless the provider confirms the authorisation expired, which alone makes it `failed` (INV-PAY-4); the order keeps its fulfilment status and its payment status shows what was really captured |
+| Capture | Staff try to mark the order paid by hand | Refused: payment status and tender money facts change only through payment events (INV-O-6) |
+| Capture | The same failure event is delivered twice | `payments` publishes it once per capture; `orders` records no failure kind today, so a failed capture changes no tender **[OPEN: whether orders shows failed captures on the order timeline]** |
+| Dispute | A dispute webhook arrives twice, or unsigned | Recorded once, processed only after verification |
+| Dispute | The provider debits the dispute | No money moves inside CommerceOS: the provider debits the merchant's balance, and reconciliation explains the debit in the payout |
+| Dispute | The provider's dispute record does not carry `cos_payment_intent_id` | The debit is decomposed but not linked to an order **[TO VERIFY per provider: how a dispute references its charge]** |
+
+- **Expected outcome:** no order looks paid unless the provider confirmed the capture; every dispute debit and reversal appears in a balanced payout decomposition, linked to its capture and order where the provider supplies the link.
+- **Acceptance criteria:**
+  - nobody can mark an order paid by hand: payment status and tender money facts are written only from payment events (validated [✓ db/tests/orders_test.sql: "INV-O-6 the app role cannot write the derived payment status"] [✓ db/tests/orders_test.sql: "INV-O-6 the app role cannot write tender money facts directly"]);
+  - a payment event is applied to the order once (validated [✓ db/tests/orders_test.sql: "a replayed payment event is ignored"]); `orders` applies only authorised, captured, refunded and voided events, so a failed capture changes no tender;
+  - every provider write carries an idempotency key, and the provider call log is append-only (validated [✓ db/tests/payments_test.sql: "provider write call without an idempotency key (INV-PAY-2)"] [✓ db/tests/payments_test.sql: "provider call log is append-only for the app role"]);
+  - an intent moves only along the transition table, and a partly captured intent never returns to `authorised` (validated [✓ db/tests/payments_test.sql: "created cannot jump to closed (transition table)"] [✓ db/tests/payments_test.sql: "partially_captured cannot go back to authorised"]);
+  - provider webhooks, dispute notices included, are recorded once and processed only after verification (validated [✓ db/tests/payments_test.sql: "a provider webhook is recorded once"] [✓ db/tests/payments_test.sql: "unverified webhook cannot be marked processed (PAY-1)"]);
+  - imported provider records, disputes included, are never edited, and every payout decomposition balances, whatever its components (validated [✓ db/tests/ingestion_test.sql: "canonical records are append-only"] [✓ db/tests/recon_test.sql: "INV-R-2 components must sum to the declared total"] [✓ db/tests/recon_test.sql: "INV-R-2 decomposition row must balance"]);
+  - the merchant learns of a failed or expiring capture, and a dispute debit is linked to its order where the provider links it — e2e (Part 15), once the **[OPEN]** items above are settled;
+  - a failed capture is visible to the merchant **p95 ≤ 5 min** after the provider's decline **[TARGET]**.
+
+## WF-33 Managing message templates
+
+- **Actors:** Store manager (P7) or admin **[OPEN: which role edits customer message templates; §5.4 proposes `merchandiser`]**; system (`dispatcher`).
+- **Preconditions:** a merchant; the platform's shared templates (merchant scope empty) for each message key, for example `order.confirmation`; the event that drives the key is one `dispatcher` already consumes (WF-24).
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor K as Store manager
+  participant C as console
+  participant D as dispatcher
+  K->>C: Open order.confirmation, email, en
+  C->>D: read the merchant's template, or the shared one
+  K->>C: Edit subject and body, using only declared variables
+  C->>D: add version n+1 [Idempotency-Key]
+  D->>D: numbered n+1 with no gap, subject required for email, at most 1,600 characters for SMS
+  D->>D: every placeholder declared, no variable naming card data, passwords, secrets or tokens
+  K->>C: Activate version n+1
+  C->>D: set the active version [Idempotency-Key]
+  D->>D: new messages use n+1, queued messages keep the version they were created with
+  Note over K,D: [OPEN] preview with sample data and a test send to the editor
+```
+
+- **Alternative flows:** A1 the merchant overrides a shared template → a new template with the merchant's scope for the same key, locale and channel **[OPEN: precedence over the shared template is implied, not stated]**; A2 roll back → activate an earlier version, which still exists because versions are never edited **[TO VERIFY: no test activates an older version]**; A3 retire a template → nothing new is sent from it, and it stays retired; A4 an SMS template (R2) → no subject; A5 a marketing template → its category is fixed at creation, and it is sent only with consent for that channel (WF-24 A4); A6 a template per locale (R3) **[OPEN: locale fallback]**.
+- **Failure scenarios:** a placeholder that is not declared → refused; a variable named like card data or a secret → refused; an email version without a subject, or an SMS version with one, or an SMS body over 1,600 characters → refused; an edit to an existing version → refused, a new version instead; changing a template's channel or category → refused, a new template instead; activating a template with no version → refused at commit; two editors add a version at the same moment → numbering is serialised on the template, so one gets n+1 and the other is refused and retries; a draft or retired template → sends nothing; rendering fails at send time **[OPEN: whether the message falls back to the previous version or fails with an exception]**.
+- **Expected outcome:** each message key has exactly one active version per merchant scope, locale and channel; every sent message records which version produced it; no template can ask for card data or secrets.
+- **Acceptance criteria:**
+  - versions are never edited and are numbered without gaps (validated [✓ db/tests/dispatcher_test.sql: "template versions are never edited"] [✓ db/tests/dispatcher_test.sql: "versions are numbered without gaps"]);
+  - a template uses only the variables it declares, and cannot declare card data or a secret (validated [✓ db/tests/dispatcher_test.sql: "a template uses only the variables it declares"] [✓ db/tests/dispatcher_test.sql: "a template cannot declare a card-data variable"] [✓ db/tests/dispatcher_test.sql: "a template cannot declare a secret"]);
+  - an email template has a subject and an SMS template has none (validated [✓ db/tests/dispatcher_test.sql: "an email template has a subject"] [✓ db/tests/dispatcher_test.sql: "an SMS template has no subject"]);
+  - a template and its first version activate together, and an active template points at a version that exists (validated [✓ db/tests/dispatcher_test.sql: "templates and their first versions activate together (deferred)"] [✓ db/tests/dispatcher_test.sql: "an active template points at a version that exists (deferred)"]);
+  - a template's channel and category never change, and a retired template stays retired (validated [✓ db/tests/dispatcher_test.sql: "a template's channel and category never change"] [✓ db/tests/dispatcher_test.sql: "a retired template stays retired"]);
+  - a draft or retired template sends nothing new (validated [✓ db/tests/dispatcher_test.sql: "a draft template sends nothing"] [✓ db/tests/dispatcher_test.sql: "a retired template sends nothing new"]);
+  - a message takes the template's active version, channel and category when it is queued, and the record of what was sent, a hash of the rendered text rather than the text, is final (validated [✓ db/tests/dispatcher_test.sql: "a message starts pending on the template's active version, channel and category"] [✓ db/tests/dispatcher_test.sql: "a sent message carries the provider's ID and the rendered hash"] [✓ db/tests/dispatcher_test.sql: "the record of what was sent is final"]);
+  - a merchant's template is never used for another merchant, and there is one shared template per key, locale and channel (validated [✓ db/tests/dispatcher_test.sql: "a merchant's template is not used for another merchant"] [✓ db/tests/dispatcher_test.sql: "one shared template per key, locale and channel"]);
+  - one tenant never sees another's templates (validated [✓ db/tests/dispatcher_test.sql: "tenant B sees no tenant A messages, templates or suppressions"]);
+  - variable values are escaped for the channel when rendered **[OPEN: escaping rules, Part 13]** — e2e (Part 15);
+  - an activated version is used for every message queued after it commits — e2e (Part 15).

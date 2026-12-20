@@ -186,7 +186,7 @@ Anything else is owned by one context and translated at the boundary. Rationale:
 | `ApiKey` | hashed secret, prefix, roles, expiry | INV-T-7 Secrets are stored only as hashes and shown once on creation. |
 | `AuditLogEntry` *(Audit sub-context)* | actor, action, subject, before/after refs, `prev_hash`, `hash` | INV-A-1 Append-only. INV-A-2 Per tenant, entries form a hash chain ordered by `seq` with no gaps. INV-A-3 Entries are accepted only from producers authorised for that event type (topic ACLs + envelope `source`). |
 
-Roles (initial): `viewer`, `reconciler` (work exceptions, propose resolutions), `approver` (approve resolutions and refunds above threshold), `rule_author` (create and activate rule-set versions), `integrator` (connectors, API keys, webhooks), `admin`; commerce roles `merchandiser` (catalog, prices, promotions), `inventory_manager`, `order_manager` (orders, cancellations, returns), `fulfilment_operator`; support roles `support_agent`, `support_lead` (routing, SLA policies, macros, articles). Customers are not users and can hold none of these roles (§5.14.1). Permission matrix in Part 13.
+Roles (initial): `viewer`, `reconciler` (work exceptions, propose resolutions), `approver` (approve resolutions and refunds above threshold), `rule_author` (create and activate rule-set versions), `integrator` (connectors, API keys, webhooks), `admin`; commerce roles `merchandiser` (catalog, prices, promotions, customer message templates **[OPEN: or a dedicated role]**), `inventory_manager`, `order_manager` (orders, cancellations, returns), `fulfilment_operator`; support roles `support_agent`, `support_lead` (routing, SLA policies, macros, articles). Customers are not users and can hold none of these roles (§5.14.1). Permission matrix in Part 13.
 
 ## 5.5 Ingestion context (`ingestion`)
 
@@ -563,11 +563,11 @@ sequenceDiagram
 
 ### S7 — Capture on shipment (choreography)
 
-Used when the merchant's capture policy is `on_shipment`: `ShipmentShipped` → `orders` computes the capture amount from the frozen lines in the shipment (M9.11) → `Capture(amount)` command to `payments` → `PaymentCaptured` → order `payment_status` updates. An authorisation nearing its provider expiry without a shipment raises an exception for the merchant **[authorisation validity windows TO VERIFY per provider]**. No step needs compensation, and each owner reacts independently, so choreography fits.
+Used when the merchant's capture policy is `on_shipment`: `ShipmentShipped` → `orders` computes the capture amount from the frozen lines in the shipment (M9.11) → `Capture(amount)` command to `payments` → `PaymentCaptured` → order `payment_status` updates. The capture key is derived from the shipment (INV-PAY-2), so each parcel is captured once **[OPEN: `payments` records captures only as attempts today, so one capture per parcel rests on the provider key until a captures table enforces it]**. A capture that fails (`CaptureFailed`) or stays unknown (`CaptureOutcomeUnknown`), or an authorisation nearing its provider expiry without a shipment, raises an alert for the merchant (WF-32) **[authorisation validity windows TO VERIFY per provider]** **[OPEN: an `exceptions` type (`capture_failed`, `authorisation_expiring`) or a merchant notification from `dispatcher`; §5.7.2 lists reconciliation findings only]**. **[OPEN: how shipping and order-level discounts are split across partial captures (M9.11 fixes only that frozen line amounts are used), and whether capture happens on `PickupCollected`]**. No step needs compensation, and each owner reacts independently, so choreography fits.
 
 ### S8 — Customer data erasure (orchestration, owned by `platform`)
 
-`ErasureRequested` (after identity verification) → each service holding personal data (orders, support, dispatcher, checkout, ai, analytics) pseudonymises its rows and replies `ErasureAcknowledged` → `platform` deletes the customer's data key (crypto-shredding, CU-1) → `ErasureCompleted`. Records that the law requires to be kept (invoices, for example) keep only the minimum legal fields, and are listed in the erasure report **[retention obligations TO VERIFY per jurisdiction]**. Missing acknowledgements after the deadline escalate to an admin; the request is never marked complete on a timeout.
+`ErasureRequested` (after identity verification, and once the "erasure under way" email was sent, suppressed or failed after its retries, which never blocks erasure) → each service holding personal data (orders, support, dispatcher, checkout, fulfilment for labels and pickups, ai, analytics) pseudonymises its rows and replies `ErasureAcknowledged` → `platform` deletes the customer's data key (crypto-shredding, CU-1) → `ErasureCompleted`. Records that the law requires to be kept (invoices, for example) keep only the minimum legal fields, and are listed in the erasure report **[retention obligations TO VERIFY per jurisdiction]**. Missing acknowledgements after the deadline escalate to an admin; the request is never marked complete on a timeout. **[OPEN: whether erasure waits for an open order or return to close (WF-27)]**
 
 ### S9 — Orphan payment (owned by `payments`)
 
@@ -682,10 +682,10 @@ Events: `ProductPublished`, `ProductUpdated`, `ProductArchived`, `VariantCreated
 
 | Aggregate root | Entities / value objects | Notes |
 |---|---|---|
-| `PriceList` | immutable `PriceListVersion` (currency, `VariantPrice[]`, conditions: customer group, channel, validity window) | One active version per *(price list)* at a time; editing creates a new version. |
-| `Promotion` | immutable `PromotionVersion` (`Eligibility` spec tree, `Benefit` (`percent_off`, `amount_off`, `buy_x_get_y`, `tiered`, `free_shipping`), `StackingClass`, `priority`, `UsageLimit` (total, per customer)) ; `DiscountCode[]` | Eligibility is a declarative Specification tree, like matching predicates, with no user-supplied code. |
+| `PriceList` | immutable `PriceListVersion` (currency, `VariantPrice[]`, conditions: customer group, channel, validity window) | One published version per *(price list)* in force at any instant (status `published` in Part 08; the events say *activated*); editing creates a new version. A published version's window cannot change, so publishing a replacement retires the version it supersedes in the same transaction. |
+| `Promotion` | `StackingClass`, `priority`, `UsageLimit` (total, per customer; counted across all versions); immutable `PromotionVersion` (`Eligibility` spec tree, `Benefit` (`percent_off`, `amount_off`, `buy_x_get_y`, `free_shipping`; `tiered` is R2 and not yet in the schema), validity window); `DiscountCode[]` (single-use or shared) | Eligibility is a declarative Specification tree, like matching predicates, with no user-supplied code. |
 | `PromotionUsage` | per *(promotion, customer)* counters; `CodeRedemption` (code, checkout ID, status `reserved` / `redeemed` / `released`) | Kept separate from `Promotion` so that redemptions do not contend with promotion edits. |
-| `TaxRule` | immutable versions: region (country, subdivision, postcode pattern), `tax_class`, rate (exact decimal), `inclusive` flag, `rounding_level` (`line` / `order`), applies-to-shipping flag | A `TaxProvider` port allows an external tax service to replace the built-in rules per region. |
+| `TaxRule` | a tax region (country, subdivision; its `rounding_level` `line` / `order` and rounding mode, editable), its immutable rule versions (validity window, source) and, per version, a rate for each `tax_class` (exact decimal, applies-to-shipping flag); whether prices include tax is recorded on each quote | A `TaxProvider` port allows an external tax service to replace the built-in rules per region. |
 | `ShippingRate` | zone, method, flat / weight-band / free-over-threshold | Owned by pricing so that a quote is computed in one place. Carriers and shipments belong to fulfilment. |
 | `StoredValueInstrument` | kind (`gift_card` / `store_credit`), currency, code hash (gift cards; the code is shown once), holder (`customer_id` for store credit), expiry, append-only `BalanceEntry[]` (M9.8) | A liability the merchant owes. Owned here because it is redeemed as part of the same quote and checkout as promotions. Orders issues store credit by command (`IssueStoredValue`). |
 | `Quote` | inputs (M9.2), `QuoteLine[]` (unit price, line discounts, allocated order discounts, tax, total), shipping, totals, `Explanation` (step-by-step trace per M9.4), `quote_hash`, `expires_at` | Immutable. A changed cart produces a new quote. |
@@ -697,7 +697,7 @@ Key decisions:
 
 Invariants:
 - **INV-P-1** The amount charged equals the total of the quote frozen at checkout (M9.3). Displayed prices are informational.
-- **INV-P-2** Determinism: equal quote inputs ⇒ equal `quote_hash` and totals (claim D7).
+- **INV-P-2** Determinism: equal quote inputs ⇒ equal `quote_hash` and totals (claim D7). The inputs record the tax region's rounding level and mode in force, since a region's rounding can be edited later.
 - **INV-P-3** No line total and no order total is negative (M9.5).
 - **INV-P-4** A single-use discount code is `redeemed` at most once. Reservation and redemption go through a unique constraint on *(code, status ∈ {reserved, redeemed})*.
 - **INV-P-5** A promotion's total and per-customer usage never exceed their limits. Usage is counted at reservation and released on checkout failure.
@@ -712,8 +712,8 @@ Events: `PriceListVersionActivated`, `PromotionActivated`, `PromotionDeactivated
 |---|---|---|
 | `StockLocation` | address, type (`warehouse`, `store`), pickup enabled | |
 | `StockItem` | *(variant, location)*; `on_hand`, `reserved`; `backorder_policy` (`deny`, `allow(limit)`), `low_stock_threshold` | The unit of contention, and therefore the aggregate boundary. |
-| `Reservation` | owner (`checkout:<id>` or `order:<id>`), lines *(stock item, qty)*, status `held` / `confirmed` / `released` / `expired`, `expires_at` | Checkout reservations expire (default 15 min **[TARGET, tunable]**); order reservations do not. |
-| `StockMovement` | append-only: `receive`, `adjust`, `reserve`, `release`, `confirm`, `ship`, `return_restock`, `transfer`, with reason and actor | The history that explains every `on_hand` change. |
+| `Reservation` | owner (`checkout:<id>` or `order:<id>`), lines *(stock item, qty)*, status `held` / `confirmed` / `released` / `expired` / `fulfilled`, `expires_at` | Checkout reservations expire (default 15 min **[TARGET, tunable]**); order reservations do not. |
+| `StockMovement` | append-only: `receive`, `adjust`, `reserve`, `release`, `expire`, `ship`, `return_restock`, `transfer_out`, `transfer_in`, with reason and actor (confirming a reservation changes its status, not a quantity, so it writes no movement) | The history that explains every `on_hand` change. |
 
 Key decisions:
 
@@ -721,12 +721,12 @@ Key decisions:
 - **STK-2 — hot items.** A single row is the throughput ceiling for one SKU during a flash sale. The mitigation is chosen and benchmarked in Part 10: either per-SKU allotment buckets (stock split across N rows, with a merge on depletion) or a Redis pre-check gate in front of the authoritative Postgres update. Neither changes the invariant. Postgres remains authoritative.
 
 Invariants:
-- **INV-STK-1** `0 ≤ reserved` and `reserved ≤ on_hand + backorder_limit` for every stock item, at all times (database CHECK).
+- **INV-STK-1** `0 ≤ on_hand`, `0 ≤ reserved` and `reserved ≤ on_hand + backorder_limit` for every stock item, at all times (database CHECK).
 - **INV-STK-2** `on_hand` changes only through a `StockMovement` written in the same transaction, so Σ movements = `on_hand`.
 - **INV-STK-3** A reservation is applied at most once per owner (idempotent by owner ID).
 - **INV-STK-4** An expired or released reservation returns exactly its quantities.
 
-Events: `StockReserved`, `ReservationConfirmed`, `ReservationReleased`, `ReservationExpired`, `StockAdjusted`, `StockLow`, `StockAvailabilityChanged` (crossing zero, for the indexer).
+Events: `StockReserved`, `ReservationConfirmed`, `ReservationReleased`, `ReservationExpired`, `StockAdjusted` (any non-reservation movement: receive, adjust, return restock, transfer; the movement kind is in the payload), `StockLow`, `StockAvailabilityChanged` (crossing zero, for the indexer).
 
 ### 5.14.5 Cart and checkout (`checkout`)
 
@@ -773,7 +773,7 @@ stateDiagram-v2
   authorised --> captured: capture full
   authorised --> partially_captured: capture part (on shipment)
   partially_captured --> captured: remaining captured
-  partially_captured --> closed: remainder voided
+  partially_captured --> closed: remainder voided or authorisation expired
   authorised --> voided: void (checkout compensation / cancel)
   captured --> closed: settled lifecycle ends (refunds tracked separately)
   failed --> [*]
@@ -786,14 +786,15 @@ Key decisions:
 - **PAY-1 — provider is the source of truth for payment status;** webhooks are hints. Every webhook is verified, de-duplicated by event ID, and followed by a `retrieve` of the object before a state transition. This removes ordering problems between webhooks, which arrive out of order **[FACT for Stripe, TO VERIFY current docs]**.
 - **PAY-2 — unknown outcomes are never retried with a new key** (the rules of saga S3 apply to authorise, capture and refund alike). A timed-out capture is retried with the same idempotency key, or resolved by `retrieve`. It is never re-issued blindly.
 - **PAY-3 — orphan authorisations** (saga S9). An authorisation that succeeds after its checkout was compensated (the shopper finished 3-D Secure after the timeout) is voided automatically. If it was already captured, it is refunded automatically under a dedicated reason code. Either way it is recorded, and an exception is raised if the void or refund fails.
+- **PAY-4 — disputes (Later).** CommerceOS learns of a dispute from provider data: `ingestion` imports `dispute` and `dispute_reversal` transactions with read-only keys, and reconciliation places them in payout decompositions. `payments` records dispute webhooks in its inbox but has no `Dispute` aggregate. Responding to a dispute (evidence) is a provider write and, if added, belongs to `payments` (ADR-003). **[OPEN: a `Dispute` aggregate, a disputed marker on the order, and a guard against refunding a capture under dispute]**
 
 Invariants:
 - **INV-PAY-1** `captured_minor ≤ authorised amount`; `refunded_minor ≤ captured_minor`.
-- **INV-PAY-2** Every provider write call carries an idempotency key derived from the CommerceOS command ID (checkout, order, resolution or refund ID).
+- **INV-PAY-2** Every provider write call carries an idempotency key derived from the CommerceOS command ID (checkout, order, shipment, resolution or refund ID). A capture on shipment (S7) uses the shipment ID, so each parcel is captured once.
 - **INV-PAY-3** No CommerceOS API, log, event or database column holds a card number or sensitive authentication data. A CI check rejects PAN-shaped fields and log lines (Part 13).
 - **INV-PAY-4** A state transition happens only after the provider confirms it (PAY-1).
 
-Events: `PaymentIntentCreated`, `PaymentActionRequired`, `PaymentAuthorised`, `PaymentFailed`, `PaymentCaptured`, `PaymentVoided`, `RefundSucceeded`, `RefundFailed`, `RefundOutcomeUnknown`, `PaymentOrphaned`.
+Events: `PaymentIntentCreated`, `PaymentActionRequired`, `PaymentAuthorised`, `PaymentFailed`, `PaymentCaptured`, `CaptureFailed` (a definite decline of one capture, with the provider's reason), `CaptureOutcomeUnknown` (retry budget spent, S3), `PaymentVoided`, `RefundSucceeded`, `RefundFailed`, `RefundOutcomeUnknown`, `PaymentOrphaned`.
 
 ### 5.14.7 Orders and returns (`orders`)
 
@@ -808,7 +809,7 @@ Events: `PaymentIntentCreated`, `PaymentActionRequired`, `PaymentAuthorised`, `P
 | Dimension | Values |
 |---|---|
 | `order_status` | `placed`, `cancellation_pending` (S5 under way), `cancelled`, `completed` (`completed` = fulfilled and the return window has closed) |
-| `payment_status` | `authorised`, `partially_captured`, `captured`, `partially_refunded`, `refunded`, `voided` (derived from payment events) |
+| `payment_status` | `pending`, `authorised`, `partially_captured`, `captured`, `partially_refunded`, `refunded`, `voided` (derived from payment events) |
 | `fulfilment_status` | `unfulfilled`, `partially_fulfilled`, `fulfilled`, `returned_partially`, `returned` |
 
 Return request lifecycle:
@@ -845,7 +846,7 @@ Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`
 | Aggregate root | Entities / value objects | Notes |
 |---|---|---|
 | `FulfilmentOrder` | order ID, location, lines to fulfil, status | Created from `OrderPlaced`; split by stock location. |
-| `Shipment` | lines and quantities, carrier, service, tracking number, label reference, status (`label_created`, `shipped`, `in_transit`, `delivered`, `exception`, `returned_to_sender`) | Carrier tracking arrives by webhook or polling through a `CarrierAdapter` port (sandbox adapter first). |
+| `Shipment` | lines and quantities, carrier, service, tracking number, label reference, status (`label_created`, `voided`, `shipped`, `in_transit`, `delivered`, `exception`, `returned_to_sender`) | Carrier tracking arrives by webhook or polling through a `CarrierAdapter` port (sandbox adapter first). |
 | `Pickup` | for click-and-collect: ready-at, collected-at, collector verification | |
 
 Invariants:
@@ -899,7 +900,7 @@ Events (`support.tickets.v1`): `TicketCreated`, `TicketMessageAdded` (metadata o
 
 ### 5.14.10 Notifications (`dispatcher`, extended)
 
-`dispatcher` gains `Template` (versioned, per locale and channel), `Message` (rendered email or SMS, with a recipient fetched at send time under CU-1, status and attempts) and a `MessageProvider` port (SMTP or an email API; an SMS gateway). It subscribes to order, payment, fulfilment, return and support events. Delivery follows the same at-least-once, retry and backoff rules as webhooks. Messages are de-duplicated by *(event ID, template)*, so a replayed event never re-sends a customer email (INV-N-4).
+`dispatcher` gains `Template` (versioned, per locale and channel), `Message` (rendered email or SMS, with a recipient fetched at send time under CU-1, status and attempts) and a `MessageProvider` port (SMTP or an email API; an SMS gateway). It subscribes to order, payment, fulfilment, return and support events. Delivery follows the same at-least-once, retry and backoff rules as webhooks. Messages are de-duplicated by *(event ID, template)*, so a replayed event never re-sends a customer email (INV-N-4). For a key, locale and channel, a merchant's own active template is used in place of the shared one (merchant scope empty) **[OPEN: confirm; locale fallback is R3]**. A message keeps the version that was active when it was queued.
 
 ### 5.14.11 AI and analytics (extended)
 
@@ -914,7 +915,7 @@ Reconciliation stays a **downstream conformist** of ingestion's canonical record
 
 1. `ingestion` runs a built-in **`commerceos` connector**. It consumes `orders.v1` and `payments.v1` and produces canonical `Order` records with a **tender breakdown**: per tender, the provider account and payment intent ID, or `gift_card` / `store_credit`. These records sit on the merchant's `order_source` account.
 2. Provider data (balance transactions, payouts) still arrives through the provider connectors with **read-only** keys (ADR-003). Every capture carries `cos_payment_intent_id` in its metadata.
-3. Each merchant's starting rule set includes a built-in, versioned rule: `capture ↔ order.tender` matched exactly on `cos_payment_intent_id`, at zero tolerance (claim D6). Heuristic rules remain for imported, non-first-party orders.
+3. Each merchant's starting rule set includes a built-in, versioned rule: `capture ↔ order.tender` matched exactly on `cos_payment_intent_id`, at zero tolerance (claim D6). Under capture on shipment (S7) one tender has several captures, and the rule matches their sum to the captured part of the tender. Heuristic rules remain for imported, non-first-party orders.
 4. Non-provider tenders (gift card, store credit) are not matched against providers. An internal consistency rule instead checks `order total = Σ tenders`, and that each non-provider tender amount equals the `redeem` entry in pricing's stored-value ledger (published as `StoredValueRedeemed`). Any difference is a `data_quality` exception.
 5. A refund requested by `orders` closes the loop exactly like saga S3: it counts as done in reconciliation only when the provider reports it.
 
