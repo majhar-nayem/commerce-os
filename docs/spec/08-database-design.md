@@ -1,9 +1,9 @@
 # 08 — Database Design
 
-> Status: **Draft v0.2** (batch B; commerce databases being added in batch B2) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
+> Status: **Draft v0.2** (batch B; commerce databases added in B2, corrected in B3) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
 > **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
 >
-> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher customer messages. NoSQL designs for DynamoDB, Redis, OpenSearch and ClickHouse are validated by `db/validate-nosql.sh` (§8.23). Batch B2 is complete.
+> **Batch B2 complete; corrected in B3:** commerce service databases were added in §8.24 one service per commit, and the workflow reviews of B3 corrected them (the corrections are noted where they apply). Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher customer messages. NoSQL designs for DynamoDB, Redis, OpenSearch and ClickHouse are validated by `db/validate-nosql.sh` (§8.23). Batch B2 is complete.
 
 ---
 

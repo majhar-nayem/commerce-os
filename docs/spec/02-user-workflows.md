@@ -1,10 +1,10 @@
 # 02 — User Workflows
 
-> Status: **Draft v0.1** (batch B) · Depends on: [05 — Domain model](05-domain-model.md), [08 — Database design](08-database-design.md), [Glossary](glossary.md)
-> Workflow IDs (`WF-nn`) are referenced by feature IDs in Part 03 and by end-to-end tests in Part 15. Personas P1–P4 are defined in Part 01 §1.4.
+> Status: **Draft v0.2** (batch B3) · Depends on: [05 — Domain model](05-domain-model.md), [08 — Database design](08-database-design.md), [Glossary](glossary.md)
+> Workflow IDs (`WF-nn`) are referenced by feature IDs in Part 03 and by end-to-end tests in Part 15. Personas P1–P7 are defined in Part 01 §1.4.
 > All time and size targets in acceptance criteria are **[TARGET]** values until measured (Part 17).
 >
-> **Batch B3 in progress:** storefront WF-20–27, store-operations WF-28–33 and support WF-34–39 added; commerce reconciliation and analytics pending. Release labels R1–R3 refer to Part 01 §1.15.
+> **Batch B3 complete:** storefront WF-20–27, store operations WF-28–33, support WF-34–39, the store's own sales reconciled to bank deposits WF-40 and commerce analytics WF-41. Release labels R1–R3 refer to Part 01 §1.15.
 
 ---
 

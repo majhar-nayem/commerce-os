@@ -8,7 +8,7 @@
 | Batch | Parts | Status |
 |---|---|---|
 | A | 00 Critical evaluation · 01 Product strategy · Glossary · Money & rounding · Clean-room policy | **Draft v0.1** |
-| B | 05 Domain model · 08 Database design · 02 User workflows (+ validated SQL in `db/`) | **05: Draft v0.2** (commerce contexts, B1) · 08 and `db/`: v0.1, commerce schemas in B2 · 02: v0.1, commerce workflows in B3 |
+| B | 05 Domain model · 08 Database design · 02 User workflows (+ validated SQL in `db/`) | **05: Draft v0.2** (commerce contexts, B1; corrected in B3) · 08: **Draft v0.2** and `db/`, commerce schemas in B2, corrected in B3 · 02: **Draft v0.2**, commerce workflows WF-20–41 (B3 complete) |
 | C | 03 Functional requirements · 04 Non-functional requirements · 09 API design | Not started |
 | D | 06 System architecture · 07 Technology stack · 10 Distributed systems · 11 Design patterns | Not started |
 | E | 12 AI engineering · 13 Security architecture · 14 DevOps & cloud | Not started |
@@ -26,7 +26,7 @@ Batches are written foundations-first: later parts reference the glossary, domai
 | — | [Glossary](glossary.md) | Ubiquitous language — normative for code, API, schema, UI |
 | — | [Money, currency, rounding & time](money-and-rounding.md) | Normative correctness rules for all three languages |
 | — | [Clean-room policy](clean-room-policy.md) | IP boundary for contributions |
-| 02 | [User workflows](02-user-workflows.md) | WF-01..WF-19: actors, flows, failures, measurable acceptance criteria |
+| 02 | [User workflows](02-user-workflows.md) | WF-01..WF-41: actors, flows, failures, measurable acceptance criteria |
 | 03 | Functional requirements | *Batch C* |
 | 04 | Non-functional requirements | *Batch C* |
 | 05 | [Domain-driven design](05-domain-model.md) | Bounded contexts → services, aggregates, invariants, events, sagas |

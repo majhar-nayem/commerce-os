@@ -1,6 +1,6 @@
 # 05 — Domain-Driven Design
 
-> Status: **Draft v0.2** (batch B; commerce contexts added in batch B1, 2026-12-20) · Depends on: [Glossary](glossary.md), [Money rules](money-and-rounding.md), [00](00-critical-evaluation.md)
+> Status: **Draft v0.2** (batch B; commerce contexts added in batch B1, 2026-12-20, corrected in B3) · Depends on: [Glossary](glossary.md), [Money rules](money-and-rounding.md), [00](00-critical-evaluation.md)
 > Normative keywords: **MUST**, **MUST NOT**, **SHOULD**. Invariants are numbered `INV-<context>-<n>` and are referenced by tests (Part 15) and schema constraints (Part 08).
 
 ---
