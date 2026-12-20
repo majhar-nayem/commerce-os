@@ -3,7 +3,7 @@
 > Status: **Draft v0.2** (batch B; commerce databases being added in batch B2) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
 > **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
 >
-> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher customer messages. Pending: the NoSQL designs for the commerce scope (validated by `db/validate-nosql.sh`; DynamoDB done).
+> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher customer messages. Pending: the NoSQL designs for the commerce scope (validated by `db/validate-nosql.sh`; DynamoDB and Redis done).
 
 ---
 
@@ -408,13 +408,14 @@ Redis Cluster; keys use hash tags `{tenant}` where multi-key atomicity per tenan
 
 | Purpose | Key | Type / TTL | Notes |
 |---|---|---|---|
-| Rate limiting (gateway, via Envoy global rate-limit service) | `rl:{<tenant>}:<api_key>:<window>` | counter, TTL = window | Token-bucket semantics per tenant and key; limits in Part 09 |
+| Rate limiting (gateway, via Envoy global rate-limit service) | `rl:{<tenant>}:<api_key>` | hash (`tokens`, `at`), TTL = time to refill | Token bucket per tenant and key, refilled and taken in one Lua script, so concurrent requests cannot both spend the last token; limits in Part 09 |
 | Live run progress | `run:{<tenant>}:<run_id>:progress` | hash (`partitions_done`, `items`, `phase`), TTL 24 h | Workers update; platform streams to the console via SSE from pub/sub channel `run-progress:{<tenant>}` |
-| Scheduler leader election | `leader:recon-scheduler` + `fence:recon-scheduler` | `SET NX PX 15000`; `INCR` for fencing token | Only optimises duplicate scheduling; correctness relies on the Postgres unique index and CAS |
+| Scheduler leader election | `leader:recon-scheduler` + `fence:recon-scheduler` | `SET NX PX 15000` and `INCR` in one script; renew and release compare the owner | Only optimises duplicate scheduling; correctness relies on the Postgres unique index and CAS |
 | Permission cache | `authz:{<tenant>}:<principal>` | string (serialised grants), TTL 60 s | Invalidated by tenancy events; a miss falls back to the local replica tables |
-| Edge idempotency (self-hosted adapter) | `idem:{<tenant>}:<scope>:<key>` | hash, TTL 24 h | See §8.18 |
+| Edge idempotency (self-hosted adapter) | `idem:{<tenant>}:<scope>:<key>`, `wh:{<tenant>}:<provider>:<event>` | hash / string, TTL 24 h / 30 d | Same port and contract tests as §8.18; reserve and complete are Lua scripts |
+| Carts (self-hosted adapter) | `cart:{<tenant>}:<cart_id>`, `custcarts:{<tenant>}:<customer>` | hash (`_v`, `_n`, `_c`, `_m`, `l:<variant>`) / sorted set by update time, TTL 30 or 90 d | Same port and contract tests as §8.24.6; add and merge are Lua scripts; the `{tenant}` tag keeps both carts of a merge in one slot |
 
-Redis holds no data whose loss affects correctness; a flush degrades latency and rate limiting only. Memory policy: `volatile-lru` (every key has a TTL).
+Redis holds no data whose loss affects correctness; a flush degrades latency and rate limiting only. Memory policy: `volatile-lru`. Every key has a TTL (tested by scanning a tenant's keys after every operation), **except the fencing counters**. *Correction:* the first version said every key has a TTL, but a fencing counter that expired would restart at 1 and hand a new leader tokens an old one already used. Without a TTL, `volatile-lru` never evicts it; a `FLUSHALL` still resets it, which is why the PostgreSQL unique index and CAS, not the token, are the last line.
 
 ## 8.20 ClickHouse analytics model
 
@@ -505,6 +506,7 @@ Negative control: with the serialising locks of §8.15 removed from a scratch co
 **NoSQL** (`db/validate-nosql.sh`, [`db/nosql`](../../db/nosql)). Each store runs alone in a throwaway container; the key-value ports have one contract test suite, run against every adapter, so the DynamoDB and Redis versions cannot drift apart. Races release 40 threads at a barrier.
 
 - **DynamoDB** **[MEASURED: `amazon/dynamodb-local` (image digest printed by the script), 2026-12-20]** — 22 contract tests and 8 race tests passed. Edge (§8.18): reserve, in-progress, conflict on a different body, replay, takeover only after lock expiry with the old owner refused, completed keys never taken over, expired items treated as absent, per-tenant keys, webhook passed once. Carts (§8.24.6): versions, quantity bounds, the 50-line cap, stale versions refused, current cart by customer, merge (adds, caps at 999, refuses past 50 lines without changing anything, a full 50-line merge fits one transaction). Races: 40 reservations of one key → 1 owner; 40 takeovers of an expired lock → 1; 40 deliveries of one webhook → 1 passed; 40 adds of 1 to one line → 40, versions 1–40 each returned once; 40 new lines on a cart with 45 → exactly 5; a merge racing 39 edits of the anonymous cart → every edit either merged or refused, none lost. Negative controls, run on every pass: without the lock-expiry check, more than one caller owned a key; without the version guard, concurrent adds lost updates. DynamoDB Local runs with `-disableTelemetry` (it is on by default).
+- **Redis** **[MEASURED: `redis:8` (8.12.2 at the time of the run), 2026-12-20]** — the same 22 contract tests and 8 race tests as DynamoDB passed against the Lua adapters, plus 6 Redis-only tests: a burst is cut at the bucket size and refills at the set rate, buckets are per API key and never exceed capacity; only the owner renews or releases a lease; an expired lease passes to a new leader with a larger fencing token and the old leader cannot renew; every key has a TTL except fencing counters. Races: 40 requests against a bucket of 10 → exactly 10 allowed; 40 contenders → 1 leader. Negative controls: taking over without the lock-expiry check gave several owners of one key; reading and writing a cart in separate round trips instead of one script lost updates.
 - **[TO VERIFY on AWS]** DynamoDB Local does not reproduce: TTL deletion (never runs locally; the adapters do not depend on it), throttling and on-demand scaling, transaction conflict rates under real contention, GSI propagation delay (the test polls for up to 3 s), and KMS encryption (dropped from the local table definitions).
 
 Not yet covered (tracked for Part 15): recon races (parallel run claimers, competing CAS commits) and exception-sync races, migration compatibility tests, and query-plan assertions for Q1–Q7 at realistic data volumes.
