@@ -850,7 +850,7 @@ Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`
 
 Invariants:
 - **INV-F-1** Shipped quantity per line ≤ ordered quantity − cancelled quantity.
-- **INV-F-2** A shipment moves to `shipped` only after inventory confirms the `ship` movement for its lines.
+- **INV-F-2** A shipment moves to `shipped`, and a pickup to `collected`, only after inventory confirms the `ship` movement for its lines.
 - **INV-F-3** Carrier webhooks are verified and de-duplicated by an inbox, as for providers.
 
 Events (`fulfilment.v1`): `FulfilmentOrderCreated`, `ShipmentShipped`, `ShipmentDelivered`, `ShipmentException`, `PickupReady`, `PickupCollected`.

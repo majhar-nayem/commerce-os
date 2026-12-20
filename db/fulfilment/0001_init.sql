@@ -258,13 +258,17 @@ CREATE TABLE pickups (
   collected_at         timestamptz,
   verified_by          text        CHECK (verified_by IN ('code', 'id_check')),
   verified_by_staff    uuid,
+  inventory_ship_ref   text,                      -- the inventory ship movement for the handed-over stock (INV-F-2)
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, fulfilment_order_id),
   FOREIGN KEY (tenant_id, fulfilment_order_id) REFERENCES fulfilment_orders (tenant_id, id),
   CONSTRAINT ready_has_code_and_deadline CHECK (status IN ('preparing', 'cancelled')
     OR coalesce(code_hash IS NOT NULL AND ready_at IS NOT NULL AND collect_by > ready_at, false)),
   CONSTRAINT collected_is_verified CHECK ((status = 'collected')
-    = (collected_at IS NOT NULL AND verified_by IS NOT NULL AND verified_by_staff IS NOT NULL))
+    = (collected_at IS NOT NULL AND verified_by IS NOT NULL AND verified_by_staff IS NOT NULL)),
+  -- As for shipments: goods leave only after inventory has shipped them, so stock falls and a cancellation
+  -- racing the handover is refused by inventory (INV-O-4).
+  CONSTRAINT collected_after_inventory CHECK (status <> 'collected' OR inventory_ship_ref IS NOT NULL)
 );
 CREATE INDEX pickups_ready ON pickups (tenant_id, collect_by) WHERE status = 'ready';
 
@@ -279,6 +283,9 @@ BEGIN
     IF NOT FOUND THEN
       RAISE EXCEPTION 'pickup % cannot move from % to %', OLD.id, OLD.status, NEW.status USING ERRCODE = 'check_violation';
     END IF;
+  END IF;
+  IF OLD.inventory_ship_ref IS NOT NULL AND NEW.inventory_ship_ref IS DISTINCT FROM OLD.inventory_ship_ref THEN
+    RAISE EXCEPTION 'pickup % inventory reference cannot change', OLD.id USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END $$;
