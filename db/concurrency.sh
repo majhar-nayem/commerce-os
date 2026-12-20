@@ -327,6 +327,36 @@ check "INV-SUP-2 $WORKERS tickets merged around a ring at once: no merge cycle" 
 check "INV-SUP-2 at least one ticket in the ring stays live" \
   "$(sql support "SELECT (count(*) FILTER (WHERE status <> 'merged') > 0)::text FROM tickets WHERE tenant_id = '$T'")" true
 
+# ---------------------------------------------------------------------------
+# dispatcher: a replayed event never sends twice (INV-N-4), and a send is claimed once
+# ---------------------------------------------------------------------------
+TPL=$(uid 00000000cf01); EV=$(uid 00000000cf02); MSG=$(uid 00000000cf03)
+sql dispatcher "
+  SELECT ensure_monthly_partitions('customer_messages', 'timestamptz', '2026-12-01', 1);
+  BEGIN;
+  INSERT INTO message_templates (tenant_id, id, key, locale, channel, category, status, active_version, created_by)
+    VALUES ('$T', '$TPL', 'order.confirmation', 'en', 'email', 'transactional', 'active', 1, '$(uid 00000000cf09)');
+  INSERT INTO message_template_versions (tenant_id, template_id, version, subject_template, body_template, created_by)
+    VALUES ('$T', '$TPL', 1, 'Your order', 'Thanks.', '$(uid 00000000cf09)');
+  COMMIT;" >/dev/null
+# 40 consumer replicas receive the same OrderPlaced event at once.
+read -r ok bad dl oos < <(race dispatcher "
+  INSERT INTO customer_messages (tenant_id, event_occurred_at, event_id, event_type, merchant_id, customer_id, template_id)
+  VALUES ('$T', '2026-12-15 10:00+00', '$EV', 'OrderPlaced', '$M', '$(uid 00000000cf04)', '$TPL')")
+check "INV-N-4 $WORKERS consumers enqueue the same event and template: exactly 1 message" "$ok" 1
+check "INV-N-4 messages for the event after the race" \
+  "$(sql dispatcher "SELECT count(*) FROM customer_messages WHERE tenant_id = '$T' AND event_id = '$EV'")" 1
+# 40 send workers pick up the same due message.
+sql dispatcher "
+  INSERT INTO customer_messages (tenant_id, id, event_occurred_at, event_id, event_type, merchant_id, customer_id, template_id)
+  VALUES ('$T', '$MSG', '2026-12-15 10:00+00', '$(uid 00000000cf05)', 'OrderPlaced', '$M', '$(uid 00000000cf04)', '$TPL')" >/dev/null
+read -r ok bad dl oos < <(race dispatcher "
+  UPDATE customer_messages SET status = 'sending', recipient_hmac = sha256('race@example.test')
+   WHERE tenant_id = '$T' AND id = '$MSG'")
+check "$WORKERS send workers claim one message: exactly 1 claim" "$ok" 1
+check "attempts counted after the race" \
+  "$(sql dispatcher "SELECT attempt_count FROM customer_messages WHERE tenant_id = '$T' AND id = '$MSG'")" 1
+
 if (( fails > 0 )); then
   echo "concurrency: $fails race check(s) failed"; exit 1
 fi
