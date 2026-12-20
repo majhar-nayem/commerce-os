@@ -10,7 +10,8 @@ CREATE TABLE exceptions (
   type                   text        NOT NULL CHECK (type IN ('unmatched_order', 'unmatched_capture', 'unsettled_capture',
                                                               'payout_residual', 'payout_without_deposit', 'deposit_without_payout',
                                                               'amount_variance', 'proposed_match', 'duplicate_record',
-                                                              'record_revised', 'data_quality', 'fx_unexplained')),
+                                                              'record_revised', 'data_quality', 'fx_unexplained',
+                                                              'unsettled_refund')),
   severity               text        NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
   severity_rank          smallint    NOT NULL GENERATED ALWAYS AS (
                                        CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3

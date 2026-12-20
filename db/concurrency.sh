@@ -235,6 +235,36 @@ check "INV-O-1 $WORKERS sessions each add a full tender to an unpaid order: exac
 check "INV-O-1 tender total after the race" \
   "$(sql ingestion "SELECT sum(amount_minor) FROM order_tenders WHERE order_id = '$(uid 00000000c601)'")" 10000
 
+# Revisions of one first-party order arrive at once and out of order (S7 captures, §5.14.12): every session writes a
+# new revision whose tender has a different captured amount. Whatever commits, captured never goes down with the
+# revision number, so a stale revision cannot raise false exceptions or hide a refund.
+sql ingestion "
+  INSERT INTO orders (tenant_id, id, ordered_at, merchant_id, order_source_id, external_id, revision, amount_minor,
+                      currency, merchant_status, content_hash, import_id)
+  VALUES ('$T', '$(uid 00000000c602)', '2026-12-05 11:00+00', '$M', '$SRC', 'COS-RACE-REV', 1, 10000,
+          'BDT', 'placed', sha256('race-rev'), '$IMP');
+  INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+                             payment_intent_ref, amount_minor, currency)
+  VALUES ('$T', '$(uid 00000000c602)', '2026-12-05 11:00+00', 1, 'provider', '$PSP', 'pi_race_rev', 10000, 'BDT');"
+read -r ok bad dl oos < <(race ingestion "
+  INSERT INTO orders (tenant_id, id, ordered_at, merchant_id, order_source_id, external_id, revision, amount_minor,
+                      currency, merchant_status, content_hash, import_id)
+  VALUES ('$T', md5('race-rev-{i}')::uuid, '2026-12-05 11:00+00', '$M', '$SRC', 'COS-RACE-REV', {i} + 1, 10000,
+          'BDT', 'placed', sha256('race-rev-{i}'), '$IMP');
+  INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+                             payment_intent_ref, amount_minor, captured_minor, currency)
+  VALUES ('$T', md5('race-rev-{i}')::uuid, '2026-12-05 11:00+00', 1, 'provider', '$PSP', 'pi_race_rev', 10000,
+          ({i} * 17 % 40) * 100, 'BDT')")
+check "S7 $WORKERS revisions of one order arrive at once: no later revision has less captured than an earlier one" \
+  "$(sql ingestion "SELECT count(*) FROM order_tenders a JOIN orders oa ON oa.id = a.order_id
+                    JOIN order_tenders b ON b.id = a.id JOIN orders ob ON ob.id = b.order_id
+                    WHERE oa.external_id = 'COS-RACE-REV' AND oa.revision < ob.revision
+                      AND a.captured_minor > b.captured_minor")" 0
+check "S7 every revision of the tender keeps one identity" \
+  "$(sql ingestion "SELECT count(DISTINCT t.id) FROM order_tenders t JOIN orders o ON o.id = t.order_id
+                    WHERE o.external_id = 'COS-RACE-REV'")" 1
+check "S7 deadlocks between revisions" "$dl" 0
+
 # ---------------------------------------------------------------------------
 # checkout: at most one order per checkout (INV-CK-1) — after an ambiguous PlaceOrder, every orchestrator
 # replica resumes the same checkout and records "its" order. Naive writers, no WHERE guard on status.

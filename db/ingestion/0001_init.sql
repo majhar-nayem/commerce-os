@@ -298,6 +298,8 @@ CREATE TRIGGER payouts_immutable BEFORE UPDATE ON payouts
 -- ---------------------------------------------------------------------------
 CREATE TABLE order_tenders (
   tenant_id            uuid        NOT NULL,
+  id                   uuid        NOT NULL,   -- the tender's identity across the order's revisions: the record recon
+                                               -- matches (kind order_tender), derived on insert from the natural key
   order_id             uuid        NOT NULL,
   ordered_at           timestamptz NOT NULL,
   tender_index         smallint    NOT NULL CHECK (tender_index >= 1),
@@ -306,8 +308,17 @@ CREATE TABLE order_tenders (
   payment_intent_ref   text,        -- cos_payment_intent_id: the exact key the built-in match rule uses (claim D6)
   stored_value_ref     uuid,        -- the stored-value instrument for gift_card / store_credit
   amount_minor         bigint      NOT NULL CHECK (amount_minor > 0),
+  -- What `orders` reports as captured and refunded on this tender so far. A later capture (S7) or refund arrives
+  -- as a new order revision with new tender rows, so the built-in rule can match the sum of the captures to the
+  -- captured part and the provider's refunds to the refunded part (§5.14.12).
+  captured_minor       bigint      NOT NULL DEFAULT 0,
+  refunded_minor       bigint      NOT NULL DEFAULT 0,
   currency             char(3)     NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
   PRIMARY KEY (tenant_id, order_id, ordered_at, tender_index),
+  UNIQUE (tenant_id, id, order_id),             -- one row per tender per revision
+  CONSTRAINT tender_captured_and_refunded CHECK (0 <= refunded_minor AND refunded_minor <= captured_minor
+                                                 AND captured_minor <= amount_minor),
+  CONSTRAINT stored_value_settled_at_placement CHECK (tender_kind = 'provider' OR captured_minor = amount_minor),
   FOREIGN KEY (tenant_id, order_id, ordered_at) REFERENCES orders (tenant_id, id, ordered_at),
   CONSTRAINT provider_tender_refs CHECK (
     (tender_kind = 'provider' AND provider_account_id IS NOT NULL AND payment_intent_ref IS NOT NULL AND stored_value_ref IS NULL)
@@ -336,10 +347,85 @@ BEGIN
     RAISE EXCEPTION 'tenders of order % sum to % %, order amount is % %', NEW.order_id, tender_sum, NEW.currency,
       order_amount, order_ccy USING ERRCODE = 'check_violation';
   END IF;
+  -- A revision keeps every tender the order had: a dropped tender would hide its captures and refunds.
+  IF EXISTS (
+       SELECT 1 FROM order_tenders prev
+        WHERE prev.tenant_id = NEW.tenant_id
+          AND prev.order_id = (SELECT po.id FROM orders o JOIN orders po
+                                 ON po.tenant_id = o.tenant_id AND po.order_source_id = o.order_source_id
+                                AND po.external_id = o.external_id AND po.revision < o.revision
+                                AND EXISTS (SELECT 1 FROM order_tenders t WHERE t.tenant_id = po.tenant_id
+                                               AND t.order_id = po.id AND t.ordered_at = po.ordered_at)
+                               WHERE o.tenant_id = NEW.tenant_id AND o.id = NEW.order_id AND o.ordered_at = NEW.ordered_at
+                               ORDER BY po.revision DESC LIMIT 1)
+          AND NOT EXISTS (SELECT 1 FROM order_tenders cur WHERE cur.tenant_id = NEW.tenant_id
+                             AND cur.order_id = NEW.order_id AND cur.ordered_at = NEW.ordered_at
+                             AND cur.tender_index = prev.tender_index)) THEN
+    RAISE EXCEPTION 'a revision of order % drops a tender an earlier revision had', NEW.order_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- ... and a revision arriving late has no tender that the next later revision lacks.
+  IF EXISTS (
+       SELECT 1 FROM order_tenders cur
+        WHERE cur.tenant_id = NEW.tenant_id AND cur.order_id = NEW.order_id AND cur.ordered_at = NEW.ordered_at
+          AND EXISTS (SELECT 1 FROM orders o JOIN orders po
+                        ON po.tenant_id = o.tenant_id AND po.order_source_id = o.order_source_id
+                       AND po.external_id = o.external_id AND po.revision > o.revision
+                     WHERE o.tenant_id = NEW.tenant_id AND o.id = NEW.order_id AND o.ordered_at = NEW.ordered_at
+                       AND po.id = (SELECT po2.id FROM orders po2
+                                     WHERE po2.tenant_id = o.tenant_id AND po2.order_source_id = o.order_source_id
+                                       AND po2.external_id = o.external_id AND po2.revision > o.revision
+                                       AND EXISTS (SELECT 1 FROM order_tenders t WHERE t.tenant_id = po2.tenant_id
+                                                      AND t.order_id = po2.id AND t.ordered_at = po2.ordered_at)
+                                     ORDER BY po2.revision LIMIT 1)
+                       AND NOT EXISTS (SELECT 1 FROM order_tenders nxt WHERE nxt.tenant_id = po.tenant_id
+                                          AND nxt.order_id = po.id AND nxt.ordered_at = po.ordered_at
+                                          AND nxt.tender_index = cur.tender_index))) THEN
+    RAISE EXCEPTION 'a late revision of order % has a tender that a later revision dropped', NEW.order_id
+      USING ERRCODE = 'check_violation';
+  END IF;
   RETURN NULL;
 END $$;
 CREATE CONSTRAINT TRIGGER order_tenders_balance AFTER INSERT ON order_tenders
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_tenders_balance();
+
+-- A tender's identity is derived from the order's natural key and its index, so it is the same in every revision
+-- and recon can follow it (RecordRef order_tender). Revisions of one order are serialised; a revision never has
+-- less captured or refunded than an earlier one, nor more than a later one (revisions can arrive out of order),
+-- and a tender keeps its kind and references: otherwise a stale revision would raise false unsettled_capture /
+-- unsettled_refund exceptions, or hide a refund.
+CREATE FUNCTION order_tenders_never_shrink() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  o record;
+  p record;
+BEGIN
+  SELECT order_source_id, external_id, revision INTO o
+    FROM orders WHERE tenant_id = NEW.tenant_id AND id = NEW.order_id AND ordered_at = NEW.ordered_at;
+  PERFORM pg_advisory_xact_lock(hashtextextended('order_tender_revisions:' || NEW.tenant_id || ':' || o.order_source_id
+                                                 || ':' || o.external_id, 0));
+  NEW.id := md5(NEW.tenant_id || ':' || o.order_source_id || ':' || o.external_id || ':' || NEW.tender_index)::uuid;
+  SELECT max(t.captured_minor) FILTER (WHERE po.revision < o.revision) AS cap_before,
+         max(t.refunded_minor) FILTER (WHERE po.revision < o.revision) AS ref_before,
+         min(t.captured_minor) FILTER (WHERE po.revision > o.revision) AS cap_after,
+         min(t.refunded_minor) FILTER (WHERE po.revision > o.revision) AS ref_after,
+         bool_or(t.tender_kind <> NEW.tender_kind
+                 OR t.payment_intent_ref IS DISTINCT FROM NEW.payment_intent_ref
+                 OR t.stored_value_ref IS DISTINCT FROM NEW.stored_value_ref) AS changed
+    INTO p
+    FROM orders po
+    JOIN order_tenders t ON t.tenant_id = po.tenant_id AND t.order_id = po.id AND t.ordered_at = po.ordered_at
+   WHERE po.tenant_id = NEW.tenant_id AND po.order_source_id = o.order_source_id AND po.external_id = o.external_id
+     AND po.revision <> o.revision AND t.tender_index = NEW.tender_index;
+  IF NEW.captured_minor < p.cap_before OR NEW.refunded_minor < p.ref_before
+     OR NEW.captured_minor > p.cap_after OR NEW.refunded_minor > p.ref_after OR p.changed THEN
+    RAISE EXCEPTION 'tender % of order % (captured %, refunded %) goes back against another revision, or changed its references',
+      NEW.tender_index, o.external_id, NEW.captured_minor, NEW.refunded_minor USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER order_tenders_never_shrink BEFORE INSERT ON order_tenders
+  FOR EACH ROW EXECUTE FUNCTION order_tenders_never_shrink();
 
 -- ---------------------------------------------------------------------------
 -- RLS and privileges

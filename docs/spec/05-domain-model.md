@@ -170,7 +170,7 @@ Shared across all three languages via Protobuf definitions in `contracts/` and g
 | `Money` | `{ minor: int64 (string in JSON), currency: CurrencyCode }` — rules in [money-and-rounding.md](money-and-rounding.md) |
 | `CurrencyCode` | ISO 4217 alpha-3 + exponent table (versioned) |
 | Identifiers | `TenantId`, `MerchantId`, `ProviderAccountId` (UUIDv7; prefixed in public APIs) |
-| `RecordRef` | `{ kind: order \| provider_transaction \| payout \| bank_statement_line, id, revision }` |
+| `RecordRef` | `{ kind: order \| order_tender \| provider_transaction \| payout \| bank_statement_line, id, revision }` (an `order_tender` is one tender of a first-party order; its `id` is the same in every revision of the order, §5.14.12) |
 | `SnapshotHash` | SHA-256, hex |
 | Event envelope | see §5.9 |
 
@@ -361,6 +361,7 @@ Events: `RunRequested`, `RunStarted`, `RunCompleted` (counters, findings URI + h
 | `record_revised` | A record in a confirmed group was revised by the provider | Amount delta |
 | `data_quality` | Import errors; inconsistent provider-reported membership | Error count |
 | `fx_unexplained` | Cross-currency difference without FX evidence | Amount |
+| `unsettled_refund` | A refund `payments` confirmed that no provider data shows after the expected window (S3, §5.14.12) | Amount, age |
 
 Severity = `f(amount in reporting currency, age, type)` with per-merchant thresholds. Conversion to reporting currency is for *severity only*, using the latest stored provider rate; it never produces a money fact.
 
@@ -919,7 +920,7 @@ Events (`support.tickets.v1`): `TicketCreated`, `TicketMessageAdded` (metadata o
 
 Reconciliation stays a **downstream conformist** of ingestion's canonical records (§5.2). The store is simply one more source:
 
-1. `ingestion` runs a built-in **`commerceos` connector**. It consumes `orders.v1` and `payments.v1` and produces canonical `Order` records with a **tender breakdown**: per tender, the provider account and payment intent ID, or `gift_card` / `store_credit`. These records sit on the merchant's `order_source` account.
+1. `ingestion` runs a built-in **`commerceos` connector**. It consumes `orders.v1` and `payments.v1` and produces canonical `Order` records with a **tender breakdown**: per tender, the provider account and payment intent ID, or `gift_card` / `store_credit`, and the amounts captured and refunded so far. A later capture (S7) or refund arrives as a new `Order` revision. These records sit on the merchant's `order_source` account.
 2. Provider data (balance transactions, payouts) still arrives through the provider connectors with **read-only** keys (ADR-003). Every capture carries `cos_payment_intent_id` in its metadata.
 3. Each merchant's starting rule set includes a built-in, versioned rule: `capture ↔ order.tender` matched exactly on `cos_payment_intent_id`, at zero tolerance (claim D6). Under capture on shipment (S7) one tender has several captures, and the rule matches their sum to the captured part of the tender. Heuristic rules remain for imported, non-first-party orders.
 4. Non-provider tenders (gift card, store credit) are not matched against providers. An internal consistency rule instead checks `order total = Σ tenders`, and that each non-provider tender amount equals the `redeem` entry in pricing's stored-value ledger (published as `StoredValueRedeemed`). Any difference is a `data_quality` exception.

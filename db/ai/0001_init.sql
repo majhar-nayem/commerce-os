@@ -46,7 +46,7 @@ CREATE TABLE investigation_citations (
   tenant_id         uuid        NOT NULL,
   investigation_id  uuid        NOT NULL,
   claim_id          text        NOT NULL,
-  evidence_kind     text        NOT NULL CHECK (evidence_kind IN ('order', 'provider_transaction', 'payout',
+  evidence_kind     text        NOT NULL CHECK (evidence_kind IN ('order', 'order_tender', 'provider_transaction', 'payout',
                                                                   'bank_statement_line', 'run', 'decision_trace',
                                                                   'exception', 'payout_decomposition')),
   evidence_id       text        NOT NULL,
