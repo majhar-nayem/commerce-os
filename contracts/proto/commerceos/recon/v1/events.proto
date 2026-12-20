@@ -1,0 +1,57 @@
+// Facts published by the recon service (Part 05 §5.6.6) on topic recon.runs.v1, inside
+// commerceos.events.v1.Envelope, keyed by merchant_id. Identifiers, hashes and counts only: findings
+// travel by claim check (findings_uri + findings_hash), never in the event (D6).
+syntax = "proto3";
+
+package commerceos.recon.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/recon/v1;reconv1";
+
+enum RunMode {
+  RUN_MODE_UNSPECIFIED = 0;
+  RUN_MODE_LIVE = 1;
+  RUN_MODE_WHAT_IF = 2;
+}
+
+message RunCounts {
+  int32 items_total = 1;
+  int32 matched = 2;
+  int32 matched_with_variance = 3;
+  int32 proposed = 4;
+  int32 unmatched = 5;
+  int32 duplicate = 6;
+  int32 excluded = 7;
+  int32 findings = 8;
+}
+
+// type commerceos.recon.run.completed.v1. Live runs only: what-if runs never publish findings (INV-R-9).
+message RunCompleted {
+  string run_id = 1;
+  string scope_id = 2;
+  string merchant_id = 3;
+  RunMode mode = 4;
+  // Hex SHA-256 values (INV-R-7: equal fingerprints give equal result hashes).
+  string fingerprint = 5;
+  string result_hash = 6;
+  string open_items_hash = 7;
+  // Claim check: the findings file and its hash; the exceptions service syncs from it (WF-11).
+  string findings_uri = 8;
+  string findings_hash = 9;
+  RunCounts counts = 10;
+  int64 input_commit_watermark = 11;
+  string engine_version = 12;
+  google.protobuf.Timestamp as_of = 13;
+  google.protobuf.Timestamp completed_at = 14;
+}
+
+// type commerceos.recon.run.failed.v1. No partial results are ever visible for a failed run.
+message RunFailed {
+  string run_id = 1;
+  string scope_id = 2;
+  string merchant_id = 3;
+  string failure_code = 4;
+  int32 attempt = 5;
+  google.protobuf.Timestamp failed_at = 6;
+}
