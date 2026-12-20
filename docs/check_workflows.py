@@ -5,7 +5,7 @@
 
 Checks:
   1. The index and the WF sections agree: same IDs, same titles, same order, no gaps.
-  2. Every release label starts with MVP, P1 or Later as a whole word.
+  2. Every release label starts with MVP, P1, Later or R1–R3 as a whole word.
   3. Every test citation names a test that exists, exactly:
        [✓ db/tests/platform_test.sql: "INV-T-5 revoking the last admin"]   (an expect_… label in a SQL test,
                                                                             or a check "…" label in a .sh harness)
@@ -50,14 +50,9 @@ EXTERNAL = {
 ROLES = {"scheduler", "worker(s)", "DB", "service"}
 # Sagas no workflow names yet, with the batch that will. Fails if one of these becomes named, so it cannot go stale.
 PENDING_SAGAS: dict[str, str] = {
-    "S4": "storefront workflows (B3)",
-    "S5": "storefront workflows (B3)",
-    "S6": "storefront workflows (B3)",
-    "S7": "store-operations workflows (B3)",
-    "S8": "storefront workflows (B3)",
-    "S9": "storefront workflows (B3)",
+    "S7": "WF-31, store-operations workflows (B3)",
 }
-RELEASE = re.compile(r"(MVP|P1|Later)(?=$|\s|\()")
+RELEASE = re.compile(r"(MVP|P1|Later|R[1-3])(?=$|\s|\()")
 
 CITE_FILE = re.compile(r'\[✓ (db/[^\]:"]+): "([^"]+)"\]')
 CITE_PY = re.compile(r"\[✓ (db/[^\]:]+\.py)::(test_\w+)\]")
@@ -163,7 +158,7 @@ def main() -> int:
         if iid == sid and ititle.strip() != re.sub(r" \(later release\)$", "", stitle.strip()):
             problems.append(f"{iid}: index title {ititle.strip()!r} != section title {stitle.strip()!r}")
         if not RELEASE.match(release.strip()):
-            problems.append(f"{iid}: release {release.strip()!r} does not start with MVP, P1 or Later")
+            problems.append(f"{iid}: release {release.strip()!r} does not start with MVP, P1, Later or R1–R3")
     numbers = [int(s[3:]) for s, _ in sections]
     if numbers != list(range(1, len(numbers) + 1)):
         problems.append(f"workflow numbers are not consecutive from WF-01: {numbers}")

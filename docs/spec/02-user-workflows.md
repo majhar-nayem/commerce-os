@@ -4,7 +4,7 @@
 > Workflow IDs (`WF-nn`) are referenced by feature IDs in Part 03 and by end-to-end tests in Part 15. Personas P1–P4 are defined in Part 01 §1.4.
 > All time and size targets in acceptance criteria are **[TARGET]** values until measured (Part 17).
 >
-> **Pending (batch B3):** commerce and support workflows.
+> **Batch B3 in progress:** storefront workflows WF-20–27 added; store-operations and support workflows pending. Release labels R1–R3 refer to Part 01 §1.15.
 
 ---
 
@@ -31,6 +31,14 @@
 | WF-17 | Offline reconciliation with the CLI | P1, P2 | MVP |
 | WF-18 | What-if replay of a rule change | Rule author | MVP |
 | WF-19 | Provider correction of an already-reconciled record | System + reconciler | MVP |
+| WF-20 | Shopper account and guest identity | Shopper (P5) | R1 (marketing consent: R2) |
+| WF-21 | Browsing and searching the catalog | Shopper (P5) | R1 |
+| WF-22 | Building a cart | Shopper (P5) | R1 |
+| WF-23 | Checking out and paying | Shopper (P5) + system | R1 (gift cards, capture on shipment: R2) |
+| WF-24 | Tracking an order and receiving messages | Shopper (P5) + system | R1 (confirmation); R2 (tracking, shipping and refund messages) |
+| WF-25 | Cancelling an order | Shopper (P5) / support agent | R1 (refund of a captured payment: R2) |
+| WF-26 | Returning items for a refund | Shopper (P5), store staff, approver | R2 |
+| WF-27 | Exporting or erasing my data | Shopper (P5) | R1 |
 
 Conventions: "the console" = the React web app; a claim marked validated cites the test that proves it as `[✓ file: "test label"]` or `[✓ file::test_name]`, and [`docs/check_workflows.py`](../check_workflows.py) fails if the test does not exist; every mutating API call carries an `Idempotency-Key`; every state change emits an audit event (Part 05 §5.4).
 
@@ -359,3 +367,338 @@ sequenceDiagram
 - **Failure scenarios:** provider re-sends an older revision (out-of-order sync) → content hash equals a previous revision; registry keeps the latest by provider-reported update time and flags the regression as a data-quality finding.
 - **Expected outcome:** corrections never silently change reconciled history; every change is visible and explained.
 - **Acceptance criteria:** previous revisions remain queryable; the run that consumed the revision references it explicitly; the exception shows before/after values with citations to both revisions; no historical completed run's results change (immutability, INV-R-10).
+
+---
+
+# Storefront workflows (shopper, P5)
+
+These workflows cover the buy flow and what follows it, as the shopper sees it. Rules that the databases already enforce cite their tests; rules that need running services are marked **e2e (Part 15)**. The storefront is a pure client: every step below goes through a service API, and every mutating call carries an `Idempotency-Key`, which the edge store gives to one caller at a time, replaying the stored response to repeats [✓ db/nosql/tests/test_edge_contract.py::test_race_one_owner_among_concurrent_reservations] [✓ db/nosql/tests/test_edge_contract.py::test_a_completed_key_replays_the_stored_response]. The edge store expires keys and takes over abandoned locks, so exactly one *effect* is guaranteed by each service's own idempotency in Postgres (Part 08 §8.18), not by the edge.
+
+## WF-20 Shopper account and guest identity
+
+- **Actor:** Shopper (P5).
+- **Preconditions:** the merchant's storefront is live; guest checkout is enabled by default and can be turned off per merchant.
+- **Main flow:**
+  1. The shopper browses without an account; the storefront keeps an anonymous cart token (WF-22).
+  2. **Sign-up:** email and password (stored only as an argon2id hash) or a passkey. `platform` creates a `Customer` in the **customer realm**, which is separate from staff users: its own session store, token audience and rate limits. It publishes `CustomerRegistered` carrying only `customer_id` (CU-1). `dispatcher` sends a verification email.
+  3. **Sign-in:** the customer realm issues a token with the customer audience. The anonymous cart is merged into the shopper's cart (WF-22).
+  4. **Guest checkout:** the shopper gives only an email. If no customer has that email, a guest record is created; if one exists, guest or registered, the order is attached to it, and the shopper is not told which (INV-CU-1 allows one customer per email). Registering later with that verified email turns the guest record into an account in place, so earlier orders stay attached. An order placed as a guest under a registered account's email appears in that account's history only after the account holder confirms it from the order email, so typing someone else's email adds nothing to their account (e2e, Part 15). The owner of the email still receives the order emails, as with any mistyped address.
+  5. **Marketing consent:** off by default. Every change is appended with its channel, time and source (INV-CU-2).
+- **Alternative flows:** A1 passkey instead of a password; A2 password reset by a one-time emailed link (expires in 30 min **[TARGET]**); A3 sign-up offered on the order confirmation page, prefilled from the guest checkout.
+- **Failure scenarios:** email already registered → the same response as a new sign-up, plus an email to the existing owner (no account enumeration); repeated failed sign-ins → rate limit per account and per IP, in the customer realm only; a customer token presented to a staff API → 401; an email whose customer was erased → registers as a new customer with no link to the erased data.
+- **Expected outcome:** one customer per email per merchant, with consent recorded as the shopper gave it.
+- **Acceptance criteria:**
+  - an email is unique per merchant, case-insensitive [✓ db/tests/platform_test.sql: "INV-CU-1 email unique per merchant, case-insensitive"], and is free again once its customer is erased (validated [✓ db/tests/platform_test.sql: "an erased email is free to register again"]);
+  - only the latest consent entry is in effect, and the history cannot be rewritten (validated [✓ db/tests/platform_test.sql: "INV-CU-2 the latest consent entry is in effect"] [✓ db/tests/platform_test.sql: "INV-CU-2 consent history is append-only for the app role"]);
+  - one tenant's customers are invisible to another (validated [✓ db/tests/platform_test.sql: "tenant B sees no customers or consent"]);
+  - every staff API rejects a customer token, and sign-up and reset responses are identical whether or not the email exists — e2e (Part 15);
+  - no event on `platform.customers.v1` carries a name, email, phone number or address — schema lint in CI (Part 15);
+  - sign-in **p95 ≤ 300 ms** **[TARGET]**.
+
+## WF-21 Browsing and searching the catalog
+
+- **Actor:** Shopper (P5).
+- **Preconditions:** published products; `catalog-indexer` consuming catalog, pricing and inventory events (CAT-1).
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Shopper
+  participant SF as storefront
+  participant CAT as catalog
+  participant OS as OpenSearch
+  participant P as pricing
+  participant IDX as catalog-indexer
+  S->>SF: search "linen shirt", filters (size M, under 3,000, category)
+  SF->>CAT: Search(query, filters) with the shopper's tenant and merchant
+  CAT->>OS: query through the tenant alias, status = published only
+  OS-->>CAT: hits, brand and price facets
+  CAT-->>SF: results (price range and in-stock flag from the index)
+  S->>SF: open a product
+  SF->>CAT: GetProduct(handle) — published only
+  SF->>P: display price for the shopper's group and currency (pricing engine, P-1)
+  Note over SF,P: Displayed prices are informational, checkout re-quotes (INV-P-1)
+  Note over IDX,OS: In the background: catalog, pricing and inventory events update the index,<br/>each with its own version, so a late event never undoes a newer one
+```
+
+- **Alternative flows:** A1 browse a category (the category filter matches the category and its children); A2 a size or colour filter matches only variants in stock; A3 sort by price or newest.
+- **Failure scenarios:** search cluster unavailable → search returns 503 with a retry hint, while product pages, served by `catalog` from its own database, keep working; the index lags behind a price change → the result shows the old range, and checkout shows the shopper the new quote to accept (WF-23); a product archived after indexing → removed on its event, and a stale link shows "no longer available"; a request without a resolvable merchant → 404.
+- **Expected outcome:** the shopper finds published, in-stock products of this store only.
+- **Acceptance criteria:**
+  - drafts are never shown, and filters, ranking and facets behave as specified (validated [✓ db/nosql/tests/test_opensearch.py::test_storefront_search_filters_ranks_and_facets]);
+  - a product is not shown until its catalog event arrives, even if price or stock arrived first (validated [✓ db/nosql/tests/test_opensearch.py::test_a_product_is_not_shown_until_its_catalog_event_arrives]);
+  - an option filter matches only in-stock variants (validated [✓ db/nosql/tests/test_opensearch.py::test_price_and_stock_are_derived_per_variant]);
+  - out-of-order events settle on the newest (validated [✓ db/nosql/tests/test_opensearch.py::test_race_out_of_order_catalog_events_settle_on_the_newest]);
+  - a tenant's alias returns only that tenant's products (validated [✓ db/nosql/tests/test_opensearch.py::test_a_tenant_alias_searches_only_that_tenant]). An alias filter does not apply to a GET by ID (validated [✓ db/nosql/tests/test_opensearch.py::test_a_get_by_id_ignores_the_alias_filter]), so the search API never reads the index by ID — e2e (Part 15);
+  - search **p95 ≤ 300 ms**; a catalog change is searchable in **p95 ≤ 10 s** **[TARGET]**.
+
+## WF-22 Building a cart
+
+- **Actor:** Shopper (P5).
+- **Preconditions:** none; a cart is created on the first add.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Shopper
+  participant SF as storefront
+  participant CK as checkout
+  participant CS as cart store
+  S->>SF: add variant, quantity
+  SF->>CK: AddLine(cart, variant, +qty) [Idempotency-Key]
+  CK->>CS: conditional increment: result 1 ≤ qty ≤ 999, at most 50 lines
+  CS-->>CK: cart version n + 1
+  CK-->>SF: cart
+  Note over S,CS: On sign-in
+  SF->>CK: MergeCart(anonymous cart, customer)
+  CK->>CS: one transaction: add quantities (capped at 999),<br/>mark the anonymous cart merged
+  CK-->>SF: the customer's cart
+```
+
+- **Alternative flows:** A1 set a quantity or remove a line: these carry the cart version the shopper saw, while an add is a relative increment, so concurrent adds from two tabs all count; A2 enter a discount code — stored on the cart as text and checked only when quoted (WF-23); A3 a signed-in shopper on two devices — the current cart is the one edited last.
+- **Failure scenarios:** a set or remove on a stale version (another tab edited the cart) → 409, and the storefront reloads and re-applies the edit; 51st line → 422 `cart_full`; a merge that would pass 50 lines → nothing is merged and the shopper chooses lines; an archived variant in the cart → flagged when the cart is quoted; cart store unavailable → edits fail visibly. A cart is never authoritative for money, so no failure here can charge anyone.
+- **Expected outcome:** a cart that reflects every edit exactly once, on DynamoDB (AWS) or Redis (self-hosted) alike.
+- **Acceptance criteria (each test runs against both stores):**
+  - quantities stay between 1 and 999 and a cart holds at most 50 lines (validated [✓ db/nosql/tests/test_cart_contract.py::test_quantities_stay_between_1_and_999] [✓ db/nosql/tests/test_cart_contract.py::test_a_cart_holds_at_most_50_lines]);
+  - a stale version is refused (validated [✓ db/nosql/tests/test_cart_contract.py::test_a_stale_version_is_refused]);
+  - sign-in merges the anonymous cart, capping quantities, and a merge past the line limit changes nothing (validated [✓ db/nosql/tests/test_cart_contract.py::test_sign_in_merges_the_anonymous_cart] [✓ db/nosql/tests/test_cart_contract.py::test_merged_quantities_are_capped] [✓ db/nosql/tests/test_cart_contract.py::test_a_merge_past_the_line_limit_changes_nothing]);
+  - the largest merge fits one transaction (validated [✓ db/nosql/tests/test_cart_contract.py::test_a_full_merge_fits_one_transaction]);
+  - 40 concurrent adds to one line are all counted, and the line limit holds under concurrent new lines (validated [✓ db/nosql/tests/test_cart_contract.py::test_race_concurrent_adds_to_one_line_are_all_counted] [✓ db/nosql/tests/test_cart_contract.py::test_race_the_line_limit_holds_under_concurrent_new_lines]);
+  - cart edit **p95 ≤ 100 ms** **[TARGET]**.
+
+## WF-23 Checking out and paying
+
+- **Actors:** Shopper (P5); system.
+- **Sagas:** S4 (checkout, owned by `checkout`); S9 (orphan payment); the unknown-outcome rules of S3 apply to every provider call.
+- **Preconditions:** a non-empty cart; a payment provider account configured in `payments`, the only service with write-scoped provider credentials ([ADR-003](../adr/003-payments-owns-money-movement.md)).
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Shopper
+  participant SF as storefront
+  participant CK as checkout
+  participant P as pricing
+  participant I as inventory
+  participant Y as payments
+  participant PSP as provider
+  participant O as orders
+  S->>SF: Checkout: address, shipping method, codes, gift card
+  SF->>CK: StartCheckout(cart, version) [Idempotency-Key]
+  CK->>P: Quote → quote_id, quote_hash, expires_at (frozen)
+  CK->>I: Reserve(lines, owner = checkout:id, 15 min)
+  CK->>P: Reserve codes and gift-card value (owner = checkout:id)
+  CK->>Y: CreateIntent(quote total − gift-card value, cos_checkout_id) [gRPC, idempotent]
+  Y->>PSP: create intent [idempotency key from the checkout]
+  Y-->>CK: client secret reference, next action (in the gRPC reply, never in an event)
+  CK-->>SF: hosted payment fields
+  S->>PSP: card details in the provider's hosted fields, 3-D Secure if asked
+  PSP-->>Y: webhook (a hint only)
+  Y->>PSP: retrieve the intent (PAY-1)
+  Y-->>CK: PaymentAuthorised (payments.v1)
+  CK->>O: PlaceOrder(checkout:id, quote, tenders) — the pivot
+  O-->>CK: order_id
+  CK->>I: confirm the reservation → order:id
+  CK->>P: redeem codes and gift-card value
+  CK-->>SF: confirmation
+  Note over O: OrderPlaced → confirmation email (WF-24)
+```
+
+- **Alternative flows:** A1 paid entirely by gift card → the provider amount is 0, so no intent is created and the order is placed once the gift-card value is reserved (gift cards: R2); A2 the merchant captures on shipment → the intent stays authorised and saga S7 captures later; A3 guest checkout (WF-20); A4 the price changed since the cart was shown → the new quote is shown for the shopper to accept, and nothing is reserved until they do; A5 a declined card → the shopper retries on the same checkout until it expires.
+- **Failure scenarios:**
+
+| Point | Failure | What happens |
+|---|---|---|
+| Quote | A code is invalid or used up | The quote lists it as not applied; the shopper decides |
+| Reserve stock | Not enough stock | Everything already reserved is released; the affected lines are shown |
+| Reserve codes and gift-card value | A code was used up meanwhile, or the gift-card balance is too low | Stock is released (reverse order); the shopper sees why. An unknown outcome is retried with the same key, never a new one, and the checkout cannot end until it is resolved (INV-CK-3) |
+| Payment | Declined, abandoned or expired | Gift-card value, codes and stock are released; the checkout stays open for a retry until it expires |
+| Payment | Outcome unknown (timeout, 5xx) | Reservations are held while `payments` retries with the **same** key or retrieves the intent, bounded by checkout expiry (S3) |
+| Payment | Confirmed after the quote expired (a slow 3-D Secure) | The pivot refuses to start (INV-CK-2): the authorisation is voided, or refunded through S9 if it was already captured **[OPEN: card refunds are R2 in §1.15; see the S9 row]**, everything is released, and the shopper starts a new checkout, which quotes again |
+| Payment | Authorised after the checkout expired (3-D Secure finished late) | Saga S9: `payments` finds no order, voids the authorisation (or refunds a capture), and the shopper is told no charge stands. **[OPEN: refunding a captured orphan needs card refunds, which Part 01 §1.15 puts in R2]** |
+| `PlaceOrder` | Timeout | Retried with the same key; nothing is compensated until `GetOrderByCheckout` says no order exists |
+| After the pivot | Confirm or redeem fails | Retried with backoff, then an exception for an operator. The order stands |
+| Any step | The shopper presses Pay twice | The same `Idempotency-Key` replays the first response |
+
+- **Expected outcome:** either exactly one order, charged exactly the frozen quote total less gift-card value; or no order, with nothing reserved and nothing charged.
+- **Acceptance criteria:**
+  - one order per checkout: StartCheckout is idempotent, PlaceOrder is idempotent, and 40 orchestrator replicas racing on one checkout record one order (validated [✓ db/tests/checkout_test.sql: "StartCheckout is idempotent per key"] [✓ db/tests/orders_test.sql: "PlaceOrder is idempotent per checkout (INV-CK-1)"] [✓ db/concurrency.sh: "INV-CK-1 $WORKERS replicas each record an order for one checkout: exactly 1 succeeds"]);
+  - a checkout starts empty whatever the caller sends, and the quote is frozen once payment starts (validated [✓ db/tests/checkout_test.sql: "a new checkout starts with no quote and no gift-card value, whatever the caller sends"] [✓ db/tests/checkout_test.sql: "the quote is frozen once payment starts"]);
+  - no order before the payment is confirmed, for exactly the provider amount, on an unexpired quote (validated [✓ db/tests/checkout_test.sql: "INV-CK-2 no order placement before the payment is confirmed"] [✓ db/tests/checkout_test.sql: "INV-CK-2 the confirmed payment must equal the provider amount"] [✓ db/tests/checkout_test.sql: "INV-CK-2 the pivot does not start on an expired quote"], judged by the clock when the row changes, not when the transaction or statement began [✓ db/tests/checkout_test.sql: "INV-CK-2 a transaction that began before the expiry cannot start the pivot after it"] [✓ db/concurrency.sh: "INV-CK-2 a pivot that waited on a lock past the quote's expiry is refused"]), while a quote that expires during PlaceOrder does not strand the order (validated [✓ db/tests/checkout_test.sql: "CK-3 a quote that expires during PlaceOrder does not strand the order"]);
+  - the provider amount is the quote total less gift-card value (validated [✓ db/tests/checkout_test.sql: "provider amount = quote total - stored value"]);
+  - nothing is compensated while PlaceOrder is ambiguous or after the pivot (validated [✓ db/tests/checkout_test.sql: "CK-3 no compensation while PlaceOrder is ambiguous"] [✓ db/tests/checkout_test.sql: "CK-3 nothing is compensated after the pivot"]);
+  - a checkout cannot end while any reservation, even one with an unknown outcome, is outstanding, and an ended checkout stays ended, so a late authorisation cannot revive it (validated [✓ db/tests/checkout_test.sql: "INV-CK-3 cannot end while a reservation (even an unknown one) is outstanding"] [✓ db/tests/checkout_test.sql: "an ended checkout stays ended"]);
+  - no oversell, no double use of a single-use code, no overdrawn gift card under 40 concurrent checkouts (validated [✓ db/concurrency.sh: "INV-STK-1 $WORKERS shoppers race for 10 units: exactly 10 reservations succeed"] [✓ db/concurrency.sh: "INV-P-4 $WORKERS checkouts race for one single-use code: exactly 1 holds it"] [✓ db/concurrency.sh: "INV-P-7 $WORKERS checkouts reserve 1,000 from a 5,000 gift card: exactly 5 succeed"]);
+  - every provider write carries an idempotency key, and a webhook is recorded once and only after verification (validated [✓ db/tests/payments_test.sql: "provider write call without an idempotency key (INV-PAY-2)"] [✓ db/tests/payments_test.sql: "a provider webhook is recorded once"] [✓ db/tests/payments_test.sql: "unverified webhook cannot be marked processed (PAY-1)"]);
+  - no card number reaches a CommerceOS API, log, event or column (INV-PAY-3): CI check (Part 13). SAQ-A eligibility **[TO VERIFY]** (ADR-003);
+  - an orphan authorisation is voided and the shopper notified (S9); no expired checkout holds stock, codes or gift-card value 5 min after expiry (sweeper) — e2e (Part 15);
+  - checkout service time **p95 ≤ 2 s**, excluding the shopper's time with the provider **[TARGET]**.
+
+## WF-24 Tracking an order and receiving messages
+
+- **Actors:** Shopper (P5); system (`dispatcher`).
+- **Preconditions:** a placed order.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Shopper
+  participant O as orders
+  participant D as dispatcher
+  participant PL as platform
+  participant M as email provider
+  participant SF as storefront
+  participant F as fulfilment
+  O-)D: OrderPlaced (orders.v1)
+  D->>D: one message per (event, template), check consent and suppression
+  D->>PL: GetCustomerContact(customer_id) — refused for erased customers (CU-1)
+  D->>D: claim the send (once) with the recipient's HMAC, re-checking consent and suppression
+  D->>M: send
+  M-->>D: delivered, or hard bounce → address suppressed
+  S->>SF: open the order page
+  SF->>O: GetOrder(order) with the customer token — own orders only
+  SF->>F: GetTracking(order) with the customer token, only after GetOrder succeeded
+  SF-->>S: placed · paid · shipped, in plain words, with tracking
+```
+
+- **Alternative flows:** A1 a guest opens the order through a signed link in the confirmation email; A2 shipping, return and refund messages are triggered by `fulfilment.v1`, `orders.v1` and `payments.v1` events in the same way (R2); A3 an SMS template, where the shopper gave a number and the merchant enabled SMS (R2); A4 a promotional message is sent only with marketing consent for that channel.
+- **Failure scenarios:** email provider down → retried with backoff, each retry a counted attempt; a hard bounce → the address is suppressed and nothing more is sent to it; consent withdrawn after the message was queued → suppressed when the send is claimed; the customer was erased → nothing is sent, not even transactional messages; the same event delivered twice → no second email; a shopper asks for another customer's order → 404, which does not reveal that it exists.
+- **Expected outcome:** the shopper can see where the order is, and receives each message once, only where allowed.
+- **Acceptance criteria:**
+  - a replayed event creates no second message, and 40 concurrent consumers of one event create exactly one (validated [✓ db/tests/dispatcher_test.sql: "INV-N-4 a replayed event does not create a second message for the same template"] [✓ db/concurrency.sh: "INV-N-4 $WORKERS consumers enqueue the same event and template: exactly 1 message"]);
+  - a send is claimed once, even by 40 workers at a time (validated [✓ db/tests/dispatcher_test.sql: "a send is claimed once: a second claim fails instead of quietly succeeding"] [✓ db/concurrency.sh: "$WORKERS send workers claim one message: exactly 1 claim"]);
+  - marketing without consent is suppressed, and consent is checked again at the send (validated [✓ db/tests/dispatcher_test.sql: "marketing without consent is recorded as suppressed, not sent"] [✓ db/tests/dispatcher_test.sql: "consent is checked again when the send is claimed"]);
+  - an erased customer gets no messages; a hard bounce suppresses the address (validated [✓ db/tests/dispatcher_test.sql: "an erased customer gets no messages, not even transactional ones"] [✓ db/tests/dispatcher_test.sql: "a hard bounce puts the address on the suppression list"]);
+  - no template can carry card data or secrets (validated [✓ db/tests/dispatcher_test.sql: "a template cannot declare a card-data variable"] [✓ db/tests/dispatcher_test.sql: "a template cannot declare a secret"]);
+  - a customer token reads only that customer's orders — e2e (Part 15);
+  - order confirmation email sent **p95 ≤ 60 s** after `OrderPlaced` **[TARGET]**.
+
+## WF-25 Cancelling an order
+
+- **Actors:** Shopper (P5), or a support agent on the shopper's behalf.
+- **Saga:** S5 (order cancellation, owned by `orders`).
+- **Preconditions:** a placed order with nothing fulfilled (INV-O-4).
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Shopper
+  participant SF as storefront
+  participant O as orders
+  participant I as inventory
+  participant Y as payments
+  participant P as pricing
+  participant D as dispatcher
+  S->>SF: Cancel order
+  SF->>O: CancelOrder(order) [Idempotency-Key]
+  O->>O: refuse if anything is fulfilled, from now on nothing ships
+  O->>I: release the order's reservation
+  O->>Y: Void the authorised intent, or RequestRefund for a captured one
+  O->>P: return gift-card value (refund_credit)
+  Y-->>O: PaymentVoided / RefundSucceeded (payments.v1)
+  O->>O: cancelled once every effect is observed
+  O-)D: OrderCancelled → cancellation email
+```
+
+- **Alternative flows:** A1 the order is partly shipped → cancellation is refused and the shopper is offered a return (WF-26); A2 a packer and the shopper act at the same moment → exactly one wins: the order is cancelled or the parcel ships, never both; A3 a captured payment → a refund instead of a void. **[OPEN: Part 01 §1.15 puts card refunds in R2, so in R1 an order captured at placement could not be cancelled. Either R1 captures only at fulfilment, or refunds of a captured payment for cancellation (and S9) move into R1.]**
+- **Failure scenarios:** the void or refund fails → the order stays in cancellation and an exception is raised; it is never marked cancelled while it still holds the shopper's money; refund outcome unknown → S3 rules, no new key; stock release fails → retried, the order is not cancelled until it succeeds.
+- **Expected outcome:** a cancelled order holds nothing: no stock, no authorisation, no gift-card value.
+- **Acceptance criteria:**
+  - an order with fulfilled items cannot be cancelled, and nothing ships once cancellation has started, even under a race with shipments (validated [✓ db/tests/orders_test.sql: "INV-O-4 an order with fulfilled items cannot be cancelled"] [✓ db/tests/orders_test.sql: "INV-O-4 nothing ships once cancellation has started"] [✓ db/concurrency.sh: "INV-O-4 cancellation racing $((WORKERS / 2)) shipments: never both cancelled and shipped"]);
+  - an order is not cancelled while it still holds the shopper's money, card or gift card (validated [✓ db/tests/orders_test.sql: "S5 an order is not cancelled while it still holds the shopper's money"] [✓ db/tests/orders_test.sql: "S5 a voided card is not enough while the gift card still holds 400"] [✓ db/tests/orders_test.sql: "S5 an order paid partly by gift card can be cancelled once both are returned"]);
+  - a cancelled order stays cancelled (validated [✓ db/tests/orders_test.sql: "a cancelled order stays cancelled"]);
+  - cancellation completes **p95 ≤ 30 s** when the provider responds normally **[TARGET]**.
+
+## WF-26 Returning items for a refund
+
+- **Actors:** Shopper (P5); store staff (receiving and inspection); approver.
+- **Saga:** S6 (return to refund, owned by `orders`).
+- **Preconditions:** at least one fulfilled line, inside the merchant's return window.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Shopper
+  actor ST as Store staff
+  actor A as Approver
+  participant SF as storefront
+  participant O as orders
+  participant F as fulfilment
+  participant I as inventory
+  participant Y as payments
+  participant P as pricing
+  S->>SF: return lines, quantities, reason, refund or credit
+  SF->>O: CreateReturn [Idempotency-Key]
+  O->>O: approved by policy, or by an agent
+  O->>F: issue a return label (ship-back)
+  ST->>O: received → inspected, restock decision
+  O->>I: return_restock movement (if resellable)
+  O->>O: OrderRefund, allocated across tenders
+  alt above the threshold, or goodwill
+    A->>O: approve (not the requester)
+  end
+  O->>Y: RequestRefund per card tender (key from the order refund and tender)
+  O->>P: refund_credit for gift-card tenders, or IssueStoredValue for store credit
+  Y-->>O: RefundSucceeded (payments.v1)
+  O->>O: closed once every effect is observed
+```
+
+- **Alternative flows:** A1 store credit instead of a refund; A2 an exchange → a zero-value replacement order, with any price difference paid or refunded explicitly; A3 drop-off at a store → straight to `received`; A4 rejected → a reason is required and shown to the shopper.
+- **Failure scenarios:** asking back more than was shipped → refused; a refund above what a tender captured → refused; the requester tries to approve their own refund → refused; a refund fails on one tender → only that tender is retried, under the same refund: with the same key after an unknown outcome, with a new attempt key after a definite decline, since the same key would replay the decline **[OPEN: payments keeps one refund per decision; a retry after a decline needs the attempt in that decision's key, settled when payments' retries are specified]**; a tender already refunded is never requested again and still counts against what can be refunded; if the shopper's resolution changes instead, the return goes back to `inspected` and a new decision covers only what is still unrefunded; outcome unknown → S3 rules; item never arrives → the return expires after the window **[TARGET: 30 days]** with no refund.
+- **Expected outcome:** the shopper is refunded exactly once, to the right tenders, and reconciliation later confirms the refund settled (§5.14.12).
+- **Acceptance criteria:**
+  - no more can be returned than was shipped, and no more refunded than a tender captured or a line cost, also under 40 concurrent requests (validated [✓ db/tests/orders_test.sql: "INV-O-3 cannot ask back more than was fulfilled, across returns"] [✓ db/tests/orders_test.sql: "INV-O-3 refunds of a tender cannot exceed what it captured"] [✓ db/tests/orders_test.sql: "INV-O-3 refunds of a line cannot exceed what the line cost"] [✓ db/concurrency.sh: "INV-O-3 $WORKERS returns of 1 unit on a line with 5 shipped: exactly 5 succeed"] [✓ db/concurrency.sh: "INV-O-3 $WORKERS refunds of 1,000 on a tender with 6,000 captured: exactly 6 succeed"]);
+  - a return refund waits for inspection, and a return cannot skip to closed (validated [✓ db/tests/orders_test.sql: "a return refund waits until the return has been inspected"] [✓ db/tests/orders_test.sql: "a return cannot skip to closed"]);
+  - no money moves before approval, and the requester cannot approve their own refund (validated [✓ db/tests/orders_test.sql: "INV-O-5 no money moves before approval"] [✓ db/tests/orders_test.sql: "INV-O-5 the requester cannot approve their own refund"]);
+  - a refund that fails on one tender keeps what the others did: it cannot fail while a tender is in flight, it still counts the tender it refunded, a refunded tender is never requested again, and a retry succeeds once every tender has (validated [✓ db/tests/orders_test.sql: "a refund cannot fail while a tender is still in flight"] [✓ db/tests/orders_test.sql: "INV-O-3 a partly failed refund still counts the tender it refunded"] [✓ db/tests/orders_test.sql: "a refunded tender is never requested again"] [✓ db/tests/orders_test.sql: "a retried refund succeeds once every tender has"]);
+  - one refund per business decision in `payments`, and refunds in flight never exceed the capture (validated [✓ db/tests/payments_test.sql: "one refund per business decision (requester, source)"] [✓ db/concurrency.sh: "INV-PAY-1 $WORKERS refunds of 1,000 race against 6,000 captured: exactly 6 succeed"]);
+  - a refund request reaches the provider **p95 ≤ 60 s** after approval **[TARGET]**.
+
+## WF-27 Exporting or erasing my data
+
+- **Actors:** Shopper (P5); admin (escalations).
+- **Saga:** S8 (customer data erasure, owned by `platform`).
+- **Preconditions:** a signed-in shopper, who confirms the request through a link sent to the account's email.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Shopper
+  participant SF as storefront
+  participant PL as platform
+  participant O as orders
+  participant SU as support
+  participant D as dispatcher
+  participant AN as analytics
+  participant CK as checkout
+  participant AI as ai
+  S->>SF: Delete my account (confirmed by email link)
+  SF->>PL: RequestErasure
+  PL->>D: send the "erasure under way" email
+  D-->>PL: sent (only then does erasure start, since nothing can reach an erased customer)
+  PL-)O: ErasureRequested (platform.customers.v1), to every service holding personal data
+  O-->>PL: ErasureAcknowledged (rows pseudonymised, legally required invoice fields kept)
+  SU-->>PL: ErasureAcknowledged
+  D-->>PL: ErasureAcknowledged
+  AN-->>PL: ErasureAcknowledged
+  CK-->>PL: ErasureAcknowledged
+  AI-->>PL: ErasureAcknowledged
+  PL->>PL: every acknowledgement in → destroy the customer's data key → ErasureCompleted
+```
+
+- **Alternative flows:** A1 **export** instead of erasure: `platform` collects the shopper's data from each service into one archive, available by a signed link for 7 days **[TARGET]**; A2 an admin raises the request on the shopper's behalf (for example after a written request), with the reason recorded in the audit log.
+- **Failure scenarios:** a service does not acknowledge by the deadline → escalated to an admin; the request is never marked complete on a timeout; a second request while one is open → the open one is returned; an open order or return at the time of the request → **[OPEN: decide in Part 05 S8 whether erasure waits for it to close]**. Data that law requires to be kept is listed in the erasure report **[retention obligations TO VERIFY per jurisdiction]**.
+- **Expected outcome:** no service can return the shopper's personal data again; the shopper was told before it happened, because no message can reach them after.
+- **Acceptance criteria:**
+  - one open request per customer, and erasure completes only once every service listed in the request has acknowledged and the data key is destroyed (validated [✓ db/tests/platform_test.sql: "one open erasure request per customer"] [✓ db/tests/platform_test.sql: "erasure cannot complete without every acknowledgement"] [✓ db/tests/platform_test.sql: "erasure cannot complete while the data key exists (crypto-shredding)"]);
+  - every request lists every deployed service that holds personal data (S8: six once support and ai ship in R2) — e2e (Part 15), since the database accepts any non-empty list;
+  - an erased customer keeps no personal data in `platform` (validated [✓ db/tests/platform_test.sql: "INV-CU-3 an erased customer keeps no personal data"]), and gets no messages (validated [✓ db/tests/dispatcher_test.sql: "an erased customer gets no messages, not even transactional ones"]);
+  - no service returns the customer's personal data after `ErasureCompleted` — cross-service conformance test (INV-CU-3), e2e (Part 15);
+  - erasure completes **≤ 72 h** after confirmation when every service is healthy **[TARGET]**.
