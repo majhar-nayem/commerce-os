@@ -914,7 +914,7 @@ Events (`support.tickets.v1`): `TicketCreated`, `TicketMessageAdded` (metadata o
 - **`ai`** adds: semantic search (embeddings of catalog and help-centre content), recommendations, product-description drafts, and support assistance (classification, thread summaries, suggested replies grounded in the evidence panel and help-centre articles).
   - Each output is a **suggestion** that a person accepts (INV-AI-3, INV-SUP-3).
   - Money figures in support drafts must carry verified citations (INV-AI-1). A draft with an unverifiable figure is withheld, not softened.
-- **`analytics`** adds commerce projections: funnel (from `checkout.v1`), sales, AOV, cohorts, inventory turnover and support metrics. All are rebuildable (INV-AN-1).
+- **`analytics`** adds commerce projections: funnel (from `checkout.v1`), sales by the merchant's business day, cohorts, stock movements and support metrics. All are rebuildable (INV-AN-1) within event retention **[OPEN: commerce snapshots for periods beyond it]**. AOV and stock turnover are not defined yet **[OPEN: AOV's numerator and rounding (M4); turnover needs on-hand snapshots and a unit cost]**, which funnel step each `checkout.v1` event marks is **[TO VERIFY: Part 05 §5.14.5]**, and no role reads commerce analytics yet **[OPEN: Part 13]** (WF-41).
 
 ### 5.14.12 How first-party commerce feeds reconciliation
 

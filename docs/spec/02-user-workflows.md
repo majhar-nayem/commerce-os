@@ -52,6 +52,7 @@
 | WF-38 | Escalation and SLA breach | System + support lead | R2 |
 | WF-39 | AI-drafted reply | Support agent (P6) | Later (R3 in Part 01 §1.15) |
 | WF-40 | Reconciling the store's own sales against provider payouts and bank deposits | Finance lead (P1) + system | R1 (card tenders captured once); R2 (captures on shipment, gift-card and store-credit tenders, refunds) |
+| WF-41 | Commerce analytics: sales, funnel, support and stock turnover | Store manager (P7), finance lead (P1), support lead | R1 (basic sales dashboard); R2 (funnel, AOV, stock turnover, support metrics) |
 
 Conventions: "the console" = the React web app; a claim marked validated cites the test that proves it as `[✓ file: "test label"]` or `[✓ file::test_name]`, and [`docs/check_workflows.py`](../check_workflows.py) fails if the test does not exist; every mutating API call carries an `Idempotency-Key`; every state change emits an audit event (Part 05 §5.4).
 
@@ -1458,3 +1459,55 @@ sequenceDiagram
   - fee totals and per-record verdicts in reports count each payout component once and follow the latest run (validated [✓ db/nosql/tests/test_clickhouse.py::test_payout_components_roll_up_once_per_payout] [✓ db/nosql/tests/test_clickhouse.py::test_a_later_run_replaces_a_records_verdict]);
   - on the Stripe sandbox dataset, every first-party capture that carries `cos_payment_intent_id` matches its tender by the built-in rule with zero variance — e2e (Part 15);
   - import commit to the updated chain and exceptions in **p95 ≤ 3 min** (as WF-09), and the order chain loads in **p95 ≤ 2 s** (as WF-36) **[TARGET]**. A P1 participant traces 5 seeded orders to their bank deposits in **≤ 10 min** without help (as WF-12) **[TARGET]**.
+
+## WF-41 Commerce analytics: sales, funnel, support and stock turnover
+
+A store manager watches sales and the checkout funnel, a finance lead checks sales by currency against the books, and a support lead watches ticket volume, first response and SLA. Every figure is served by `analytics` from ClickHouse projections built from published events (Part 05 §5.14.11). They are a read model, never a system of record (INV-AN-1).
+
+- **Actors:** Store manager (P7); finance lead (P1); support lead; the `analytics` projector and query API.
+- **Preconditions:** the user's role binding covers the merchant **[OPEN: no role in Part 05 §5.4 grants commerce analytics; `viewer` reads reconciliation reports only]**; `analytics` consumes `orders.v1`, `checkout.v1`, `support.tickets.v1` and `inventory.stock.v1`. Read-only: nothing in this workflow changes data in any service.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as Store manager, finance lead or support lead
+  participant CON as console
+  participant AN as analytics
+  participant CH as analytics DB
+  participant RP as Redpanda
+  RP-)AN: orders.v1, checkout.v1, support.tickets.v1, inventory.stock.v1 (at least once, any order)
+  AN->>CH: insert one row per event or per new version, never an update
+  Note over CH: facts collapse on event or movement ID, states keep the highest version, sales_daily is recomputed from orders_state FINAL every 5 min
+  U->>CON: open Analytics, choose merchant, period and view
+  CON->>AN: named dashboard query, never raw SQL
+  AN->>AN: check the caller's binding covers the merchant
+  AN->>CH: SELECT over FINAL or the rollup, as analytics_api with SQL_tenant_id set, plus a merchant filter
+  CH-->>AN: rows per merchant, day and currency
+  AN-->>CON: figures with "as of" = last event projected and last refresh
+  CON-->>U: charts labelled projection, with a lag warning when behind
+  U->>CON: export CSV
+  CON->>AN: same named query as a file, with the as-of stamp
+```
+
+- **What each view shows** (amounts are integer minor units per currency and are never summed across currencies; money-and-rounding M1.1, M2.4):
+  1. **Sales** (`sales_daily`, from `orders_state` ← `orders.v1`): per merchant, business day in the merchant's time zone (M7.3) and currency, orders, gross (the order totals after discount, with tax and shipping), discount, refunded and net (gross less refunds); cancelled orders excluded; refunds count against the day the order was placed, not the day of the refund. **AOV** has no view: it is computed at query time as gross ÷ orders for the period, per currency **[OPEN: gross or net, tax and shipping included or not, and the rounding of the division (M4)]**. A total across currencies in the merchant's reporting currency is not offered **[OPEN: needs FX evidence, M5]**.
+  2. **Checkout funnel** (`funnel_events`, from `checkout.v1`): sessions reaching cart → checkout started → payment submitted → order placed within a window **[OPEN: window length, the test uses 1 h]** **[TO VERIFY: Part 05 §5.14.5, which `checkout.v1` event marks each step, and where the cart step and `session_id` come from, since `checkout.v1` is keyed by checkout]**. Why a checkout failed is not projected (no reason column).
+  3. **Support** (`support_ticket_state`, from `support.tickets.v1`, times and scores only): ticket volume by channel and priority, median first response, resolution time, SLA breaches and CSAT, each from the ticket's latest state **[OPEN: first response in calendar or business hours, and whether merged tickets count in volume]**.
+  4. **Stock** (`stock_movement_fact`, from `inventory.stock.v1`): units received, shipped and adjusted per variant and location **[TO VERIFY: Part 05 §5.14.4, which `inventory.stock.v1` event carries shipments]**. **Turnover is not computable yet**: it needs average on-hand stock (an opening balance or daily snapshot) and, for value, a unit cost, and the schema has neither **[OPEN]**.
+- **Customers in analytics.** `orders_state` keeps a customer ID (never a name, email or address) for cohorts, which are R2 **[OPEN: no cohort view yet]**; on erasure (S8) analytics pseudonymises it like every other holder **[TO VERIFY: Part 08 §8.20, since a later order event must not bring the ID back in the `ReplacingMergeTree`]**, and exports carry no customer identifiers.
+- **Numbers are projections, not the books.** Sales are order totals at placement, not money settled. The money of record is in `orders` and `payments`, and settlement in `recon`'s payout decomposition (WF-14), so sales and payouts differ by design (fees, timing, refunds, FX). When a projected figure disagrees with its owning service for the same merchant, period and currency, the owning service wins: the period is shown as "under review", `analytics` rebuilds it by replay, and a difference that survives the rebuild is a projector defect, raised to operators. Nobody edits a projection by hand, and no service ever corrects its own data to match analytics.
+- **Alternative flows:** A1 a finance lead needs money figures for the books → WF-14 reports, which carry their run IDs; A2 rebuild → an operator truncates a projection and replays from the start of retention, then re-applies erasures (S8) so an erased customer's ID is not projected again **[TO VERIFY: Part 08 §8.20]**; the answers are identical whatever the replay order, and dashboards show "rebuilding" until it ends; A3 export → CSV of exactly what is on screen, with the merchant, period, currency and as-of stamp, and no customer identifiers; A4 a support lead drills from an SLA breach count to tickets → opens WF-38 in `support`, since analytics holds no ticket content.
+- **Failure scenarios:** projector lagging or Redpanda unavailable → the last figures are shown with their as-of time and a lag warning, never silently stale; a query without a tenant → refused, never answered for every tenant; a redelivered or out-of-order event → no double count; the period lies beyond event retention → a rebuild cannot restore it **[OPEN: commerce snapshots for INV-AN-1]**; a merchant the user is not bound to → refused by the query API.
+- **Expected outcome:** each lead sees the figures of their merchants, labelled as projections with their freshness, and knows that money questions are settled by `orders`, `payments` and `recon`.
+- **Acceptance criteria:**
+  - every projection table and rollup exists (validated [✓ db/nosql/tests/test_clickhouse.py::test_every_table_and_view_is_created]);
+  - an order is counted once, at its latest version, whatever the delivery order or concurrency (validated [✓ db/nosql/tests/test_clickhouse.py::test_an_order_settles_on_its_latest_version_whatever_the_delivery_order] [✓ db/nosql/tests/test_clickhouse.py::test_race_concurrent_versions_of_one_order_settle_on_the_highest]);
+  - daily sales count each order once, per currency, without cancelled orders, on the merchant's business day (validated [✓ db/nosql/tests/test_clickhouse.py::test_daily_sales_count_each_order_once_per_currency] [✓ db/nosql/tests/test_clickhouse.py::test_sales_days_are_the_merchants_local_days]), and the rejected design, an insert-time rollup, is shown to double-count (validated [✓ db/nosql/tests/test_clickhouse.py::test_negative_control_an_insert_time_rollup_double_counts]);
+  - the funnel and stock movements ignore redelivered events (validated [✓ db/nosql/tests/test_clickhouse.py::test_the_checkout_funnel_ignores_redelivered_steps] [✓ db/nosql/tests/test_clickhouse.py::test_stock_movements_are_counted_once]);
+  - support metrics use each ticket's latest state (validated [✓ db/nosql/tests/test_clickhouse.py::test_support_metrics_use_each_tickets_latest_state]), and the breaches they count come from `support`'s clocks, which breach only after the due time and once (validated [✓ db/tests/support_test.sql: "SUP-4 a clock is not breached before it is due"] [✓ db/tests/support_test.sql: "a breach is recorded once"]);
+  - shipped units come from the stock ledger, where a shipment applies once and on-hand equals the sum of movements (validated [✓ db/tests/inventory_test.sql: "a shipment applies once (on_hand 5-1, reserved 4-1)"] [✓ db/tests/inventory_test.sql: "INV-STK-2 on_hand equals the sum of ledger deltas for every item"]);
+  - the query role reads one tenant, fails without a tenant and cannot write (validated [✓ db/nosql/tests/test_clickhouse.py::test_the_analytics_role_reads_one_tenant_and_fails_closed]); the merchant filter and the binding check are in the query API: e2e (Part 15);
+  - a rebuild of the sales projection from a shuffled replay gives the same answers, while rebuilding the other projections is e2e (Part 15) (validated [✓ db/nosql/tests/test_clickhouse.py::test_a_rebuild_from_replay_gives_the_same_answers]);
+  - a tie-out test compares `sales_daily` with order totals from `orders` per merchant, day and currency, equal to the minor unit: tie-out test (Part 15), not yet written;
+  - rollups refresh every 5 min (DDL) and dashboards are at most **10 min** behind the newest event, p95 **[TARGET]**; a dashboard loads **p95 ≤ 2 s** for a year of one merchant's orders **[TARGET]**.
