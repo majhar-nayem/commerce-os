@@ -8,4 +8,5 @@ use (
 	./libs/go/recon
 	./libs/go/records
 	./services/ingestion
+	./services/recon
 )
