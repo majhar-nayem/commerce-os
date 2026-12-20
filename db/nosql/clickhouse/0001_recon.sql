@@ -29,7 +29,7 @@ CREATE TABLE payout_components_fact (
   payout_date   Date,
   provider      LowCardinality(String),
   payout_id     String,
-  component     LowCardinality(String),          -- gross / fee / refund / dispute / adjustment / net
+  component     LowCardinality(String),          -- as Part 05 §5.6.2: capture / refund / fee / dispute / ... (no net: it would double-count)
   amount_minor  Int64,
   currency      LowCardinality(String),
   event_id      UUID
