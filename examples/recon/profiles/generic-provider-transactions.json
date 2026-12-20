@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "source_kind": "provider_transactions",
+  "delimiter": ",",
+  "decimal_mark": ".",
+  "excess_precision": "reject",
+  "timezone": "UTC",
+  "datetime_format": "rfc3339",
+  "date_format": "iso_date",
+  "currency": {
+    "column": "currency"
+  },
+  "columns": {
+    "external_id": "id",
+    "occurred_at": "created_at",
+    "kind": "type",
+    "amount": "amount",
+    "fee": "fee",
+    "net": "net",
+    "settlement_date": "settlement_date",
+    "payout_external_id": "payout_id",
+    "order_reference": "order_reference",
+    "payment_reference": "payment_reference",
+    "description": "description"
+  },
+  "kind_map": {
+    "capture": "capture",
+    "refund": "refund",
+    "refund_failure": "refund_failure",
+    "fee": "fee",
+    "dispute": "dispute",
+    "dispute_reversal": "dispute_reversal",
+    "reserve_hold": "reserve_hold",
+    "reserve_release": "reserve_release",
+    "payout_return": "payout_return",
+    "adjustment": "adjustment"
+  },
+  "max_error_rate_bps": 100
+}
