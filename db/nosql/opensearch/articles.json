@@ -1,0 +1,30 @@
+{
+  "_comment": "Part 08 §8.24.9 and Part 05 §5.14.11: help-centre articles for keyword and semantic search. One document per (article, published version). merchant_id absent = shared by the tenant's merchants. Embeddings record the model that produced them: vectors from different models are not comparable, so every k-NN query filters on embedding_model. 1,024 dimensions, cosine similarity, HNSW on the Lucene engine (which applies filters during the search, not after it).",
+  "settings": {
+    "index": {"number_of_shards": 1, "number_of_replicas": 0, "knn": true}
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "_routing": {"required": true},
+    "properties": {
+      "tenant_id":       {"type": "keyword"},
+      "merchant_id":     {"type": "keyword"},
+      "article_id":      {"type": "keyword"},
+      "version":         {"type": "integer"},
+      "locale":          {"type": "keyword"},
+      "slug":            {"type": "keyword"},
+      "category":        {"type": "keyword"},
+      "status":          {"type": "keyword"},
+      "title":           {"type": "text"},
+      "body":            {"type": "text"},
+      "embedding_model": {"type": "keyword"},
+      "embedding": {
+        "type": "knn_vector",
+        "dimension": 1024,
+        "method": {"name": "hnsw", "space_type": "cosinesimil", "engine": "lucene",
+                   "parameters": {"m": 16, "ef_construction": 128}}
+      },
+      "published_at":    {"type": "date"}
+    }
+  }
+}
