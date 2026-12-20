@@ -87,11 +87,20 @@ CREATE INDEX checkouts_by_intent ON checkouts (tenant_id, payment_intent_id) WHE
 CREATE TRIGGER checkouts_identity_immutable BEFORE UPDATE ON checkouts
   FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('merchant_id', 'cart_ref', 'cart_version', 'customer_id', 'idempotency_key', 'currency');
 
--- A new checkout always starts open, with no order: every later state is reached through the graph below.
+-- A new checkout always starts open, with no quote, no gift-card value, no payment seen and no order: every
+-- later state is reached through the graph below. In particular the quote and stored_value_minor are set
+-- by UPDATE while open, where the deferred stored-value sum check below sees them.
 CREATE FUNCTION checkouts_initial_state() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   NEW.status := 'open';
+  NEW.quote_id := NULL;
+  NEW.quote_hash := NULL;
+  NEW.quote_total_minor := NULL;
+  NEW.quote_expires_at := NULL;
+  NEW.stored_value_minor := 0;
+  NEW.payment_status_seen := NULL;
+  NEW.payment_amount_seen_minor := NULL;
   NEW.order_id := NULL;
   NEW.placed_at := NULL;
   NEW.failure_reason := NULL;
@@ -186,7 +195,7 @@ CREATE TRIGGER checkout_stored_value_frozen BEFORE INSERT OR UPDATE ON checkout_
 
 CREATE CONSTRAINT TRIGGER checkout_stored_value_balance AFTER INSERT OR UPDATE ON checkout_stored_value
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION checkout_stored_value_balance('checkout_id');
-CREATE CONSTRAINT TRIGGER checkouts_stored_value_balance AFTER UPDATE OF stored_value_minor ON checkouts
+CREATE CONSTRAINT TRIGGER checkouts_stored_value_balance AFTER INSERT OR UPDATE OF stored_value_minor ON checkouts
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION checkout_stored_value_balance('id');
 
 -- ---------------------------------------------------------------------------

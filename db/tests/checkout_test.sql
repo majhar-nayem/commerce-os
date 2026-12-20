@@ -148,6 +148,19 @@ VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000
 SELECT pg_temp.expect_eq('a new checkout always starts open, with no order',
   (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c03'
       AND status = 'open' AND order_id IS NULL AND placed_at IS NULL), 1);
+-- Checkout c09: created with a quote and 3,000 of gift-card value but no gift card behind it.
+INSERT INTO checkouts (tenant_id, id, merchant_id, cart_ref, cart_version, idempotency_key, currency, expires_at,
+                       quote_id, quote_hash, quote_total_minor, quote_expires_at, stored_value_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c09', '00000000-0000-7000-8000-0000000000a1',
+        'cart#09', 1, 'start:09', 'BDT', now() + interval '30 minutes',
+        '00000000-0000-7000-8000-000000000209', sha256('q209'), 10000, now() + interval '15 minutes', 3000);
+SELECT pg_temp.expect_eq('a new checkout starts with no quote and no gift-card value, whatever the caller sends',
+  (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c09'
+      AND quote_id IS NULL AND quote_total_minor IS NULL AND stored_value_minor = 0), 1);
+SELECT pg_temp.expect_fail('gift-card value needs gift cards behind it (deferred)',
+  $q$UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000209', quote_hash = sha256('q209'),
+       quote_total_minor = 10000, quote_expires_at = now() + interval '15 minutes', stored_value_minor = 3000
+     WHERE id = '00000000-0000-7000-8000-000000000c09'$q$);
 UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000203', quote_hash = sha256('q203'),
        quote_total_minor = 1000, quote_expires_at = now() - interval '1 minute',
        payment_intent_id = '00000000-0000-7000-8000-000000000303'
@@ -165,7 +178,7 @@ SELECT pg_temp.expect_fail('the saga step log is never deleted',
   $q$DELETE FROM checkout_steps WHERE true$q$);
 SELECT pg_temp.expect_fail('stored-value tenders are never deleted',
   $q$DELETE FROM checkout_stored_value WHERE true$q$);
-SELECT pg_temp.expect_eq('tenant A sees its checkouts', (SELECT count(*) FROM checkouts), 3);
+SELECT pg_temp.expect_eq('tenant A sees its checkouts', (SELECT count(*) FROM checkouts), 4);
 SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
 SELECT pg_temp.expect_eq('tenant B sees no checkouts or steps',
   (SELECT count(*) FROM checkouts) + (SELECT count(*) FROM checkout_steps), 0);
