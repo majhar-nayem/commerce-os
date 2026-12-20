@@ -4,7 +4,7 @@
 > Workflow IDs (`WF-nn`) are referenced by feature IDs in Part 03 and by end-to-end tests in Part 15. Personas P1–P4 are defined in Part 01 §1.4.
 > All time and size targets in acceptance criteria are **[TARGET]** values until measured (Part 17).
 >
-> **Pending (batch B3):** commerce and support workflows. Where a workflow below has ingestion execute a refund, the executor is now `payments` ([ADR-003](../adr/003-payments-owns-money-movement.md)).
+> **Pending (batch B3):** commerce and support workflows.
 
 ---
 
@@ -149,6 +149,7 @@ Conventions: "the console" = the React web app; every mutating API call carries 
 ## WF-09 Running reconciliation
 
 - **Actor:** System (scheduled / event-driven) or reconciler (manual).
+- **Saga:** S1, the reconciliation pipeline (choreography, Part 05 §5.10).
 - **Preconditions:** scope with an active rule set; at least one committed import.
 - **Main flow:**
 
@@ -229,6 +230,7 @@ sequenceDiagram
 ## WF-13 Resolving exceptions (with approval)
 
 - **Actors:** Reconciler (proposer), approver.
+- **Sagas:** S2 for engine-effect resolutions; S3 for `refund_customer`. The refund is executed by `payments`, the only service with write access to a provider ([ADR-003](../adr/003-payments-owns-money-movement.md)). For an order placed in CommerceOS the request goes to `orders` first, which splits it across the order's tenders (Part 05 §5.7.4) and records it as an `exception` refund keyed by the resolution, so a resolution can refund once. Above the merchant's threshold `orders` asks for its own approval as well (INV-O-5): the second approval is deliberate defence in depth.
 - **Preconditions:** exception in `investigating`; proposer holds `reconciler` for the merchant.
 - **Main flow:**
 
@@ -239,33 +241,40 @@ sequenceDiagram
   actor A as Approver
   participant X as exceptions
   participant REC as recon
-  participant ING as ingestion
+  participant O as orders
+  participant Y as payments
   R->>X: ProposeResolution(kind, records, reason, note, evidence) [Idempotency-Key]
   X->>X: ApprovalPolicy → requires approval? (amount ≥ threshold, unmatch, refund)
   alt approval required
     X-->>A: notification
     A->>X: Approve (A ≠ R, has approver role)
   end
-  X->>X: status applying, saga deadline set
+  X->>X: status applying (engine-effect kinds: saga deadline set)
   alt engine-effect kind (match / unmatch / accept variance / exclude)
     X->>REC: RecordManualDirective(resolution_id) [gRPC, idempotent]
     REC->>REC: next run applies directive
     REC-->>X: RunCompleted (fingerprint gone, directive reflected)
     X->>X: resolved (resolved_by_resolution)
   else refund_customer (P1)
-    X->>ING: ProviderActionRequested (command topic)
-    ING->>ING: call provider with idempotency key = resolution_id
-    ING-->>X: ProviderActionSucceeded / Failed / OutcomeUnknown
-    Note over X,ING: resolved only when the refund appears in a later import and is matched
+    alt order placed in CommerceOS
+      X->>O: RequestOrderRefund, key exception:resolution_id (orders.commands.v1)
+      O->>Y: RequestRefund per card tender, key from the order refund and tender (payments.commands.v1)
+      Y-->>O: RefundSucceeded / RefundFailed / RefundOutcomeUnknown (payments.v1)
+      O-->>X: OrderRefundCompleted / OrderRefundFailed (orders.v1)
+    else order from an external platform
+      X->>Y: RequestRefund, key = resolution_id (payments.commands.v1)
+      Y-->>X: RefundSucceeded / RefundFailed / RefundOutcomeUnknown (payments.v1)
+    end
+    Note over X,Y: resolved only when the refund appears in a later import and is matched
   else no engine effect (resolved externally / dismiss)
     X->>X: resolved or dismissed immediately
   end
 ```
 
 - **Alternative flows:** A1 approver rejects with a reason → back to `investigating`; A2 proposer withdraws before approval; A3 AI-suggested resolution accepted by the proposer (`suggested_by = ai:…`) — identical flow, labelled.
-- **Failure scenarios:** saga deadline passes (no reflecting run in 30 min) → compensation: revoke directive, back to `investigating`, proposer notified; recon unavailable → gRPC retries with backoff; directive recording is idempotent by `resolution_id`; refund outcome unknown → no new attempt with a new key, high-severity exception for a human (Part 05 S3); approver loses role between notification and approval → 403.
+- **Failure scenarios:** saga deadline passes (no reflecting run in 30 min) → compensation: revoke directive, back to `investigating`, proposer notified. This applies to engine-effect kinds only: a requested refund has no deadline compensation, because reopening it could start a second refund while the first is in flight; it waits for its outcome event and the later import (S3); refund definitely failed → back to `investigating` with the provider's reason; recon unavailable → gRPC retries with backoff; directive recording is idempotent by `resolution_id`; refund outcome unknown → no new attempt with a new key, high-severity exception for a human (Part 05 S3); approver loses role between notification and approval → 403.
 - **Expected outcome:** a resolved exception with an immutable decision record and an observed effect.
-- **Acceptance criteria:** four-eyes enforced in API **and** DB (validated in `db/tests`); a resolution's decision fields cannot change after creation (validated); every resolution links reason code, evidence and (where applicable) directive or provider action; no money-moving action can be executed without an approval by a second person (tested at API, service and DB layers); engine-effect resolutions reach `resolved` in **p95 ≤ 5 min** **[TARGET]**.
+- **Acceptance criteria:** four-eyes enforced in API **and** DB (validated in `db/tests`); a resolution's decision fields cannot change after creation (validated); every resolution links reason code, evidence and (where applicable) directive or `payments` refund; no money-moving action can be executed without an approval by a second person (tested at API, service and DB layers); engine-effect resolutions reach `resolved` in **p95 ≤ 5 min** **[TARGET]**.
 
 ## WF-14 Generating reports
 

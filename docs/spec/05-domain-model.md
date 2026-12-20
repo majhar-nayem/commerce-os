@@ -414,7 +414,7 @@ stateDiagram-v2
 
 ### 5.7.6 Events
 
-`ExceptionOpened`, `ExceptionOccurred`, `ExceptionAssigned`, `ResolutionProposed`, `ResolutionApproved`, `ResolutionRejected`, `ResolutionApplying`, `ExceptionResolved`, `ExceptionDismissed`, `ExceptionReopened`; command: `RequestRefund` (to `payments.commands.v1`).
+`ExceptionOpened`, `ExceptionOccurred`, `ExceptionAssigned`, `ResolutionProposed`, `ResolutionApproved`, `ResolutionRejected`, `ResolutionApplying`, `ExceptionResolved`, `ExceptionDismissed`, `ExceptionReopened`; commands: `RequestRefund` (to `payments.commands.v1`) for orders from external platforms; `RequestOrderRefund` (to `orders.commands.v1`) for orders placed in CommerceOS, which `orders` splits across tenders.
 
 ## 5.8 Other contexts (summary)
 
@@ -448,11 +448,9 @@ stateDiagram-v2
 | `platform.audit.v1` | all | `tenant_id` | hash chain per tenant | audit-writer |
 | `ingestion.imports.v1` | ingestion | `merchant_id` | import order per merchant | recon, analytics, dispatcher |
 | `ingestion.records.v1` | ingestion | `merchant_id` | revisions per merchant | recon, exceptions, analytics |
-
 | `recon.runs.v1` | recon | `scope_id` | run order per scope | exceptions, analytics, dispatcher |
 | `recon.rules.v1` | recon | `scope_id` | activation order | analytics, dispatcher |
 | `exceptions.v1` | exceptions | `merchant_id` | lifecycle per exception | analytics, dispatcher, ai |
-| `exceptions.commands.v1` | exceptions | `merchant_id` | refund requests per merchant | payments, orders |
 | `platform.customers.v1` | platform | `customer_id` | consent and erasure per customer | orders, support, dispatcher, analytics, every PII holder (erasure) |
 | `catalog.products.v1` | catalog | `product_id` | changes per product | catalog-indexer, pricing, inventory, analytics, ai |
 | `pricing.v1` | pricing | `merchant_id` | activation order | catalog-indexer, analytics, ingestion (stored-value redemptions) |
@@ -460,8 +458,8 @@ stateDiagram-v2
 | `checkout.v1` | checkout | `checkout_id` | steps per checkout | analytics |
 | `payments.v1` | payments | `payment_intent_id` | lifecycle per intent (refunds included) | checkout, orders, ingestion, exceptions, analytics |
 | `payments.commands.v1` | orders, exceptions, checkout | `payment_intent_id` | commands per intent | payments |
-| `orders.v1` | orders | `order_id` | lifecycle per order | fulfilment, inventory, ingestion, support, dispatcher, analytics, ai |
-| `orders.commands.v1` | support, console | `order_id` | commands per order | orders |
+| `orders.v1` | orders | `order_id` | lifecycle per order | fulfilment, inventory, ingestion, support, dispatcher, analytics, ai, exceptions (refund outcomes) |
+| `orders.commands.v1` | support, console, exceptions | `order_id` | commands per order | orders |
 | `fulfilment.v1` | fulfilment | `order_id` | shipments per order | orders, inventory, support, dispatcher, analytics |
 | `support.tickets.v1` | support | `ticket_id` | lifecycle per ticket | analytics, ai, dispatcher |
 
@@ -506,7 +504,7 @@ Orchestration fits: one context owns the business outcome, there is a timeout an
 
 *Updated 2026-12-20: the executor is `payments` (ADR-003). The rules are unchanged and apply to every provider write (authorise, capture, void, refund).*
 
-1. After approval, `exceptions` (or `orders`, for first-party orders) publishes `RequestRefund` with `provider_idempotency_key = resolution_id` (or the order refund ID).
+1. After approval, `exceptions` (or `orders`, for first-party orders) publishes `RequestRefund` with `provider_idempotency_key = resolution_id` (or, from `orders`, a key from the order refund and tender: payments keeps one refund per allocation).
 2. `payments` executes it through the provider adapter with that key.
 3. Outcomes:
    - **success** → `RefundSucceeded` (provider object ID);
@@ -801,7 +799,7 @@ Events: `PaymentIntentCreated`, `PaymentActionRequired`, `PaymentAuthorised`, `P
 |---|---|---|
 | `Order` | `OrderLine[]` (frozen from the quote), `Tender[]`, shipping address (encrypted, CU-1), `quote_id` + `quote_hash`, three status dimensions (below), `OrderEvent` timeline, `Invoice` references | Created only by checkout's `PlaceOrder` (idempotent per checkout). |
 | `ReturnRequest` | lines and quantities, reasons, `ReturnMethod` (ship-back, drop-off), `Resolution` (`refund`, `exchange`, `store_credit`), inspection outcome, restock decision | Inside the orders service because it shares the order's money invariants (ADR-002). |
-| `OrderRefund` | amount, allocation across tenders (M9.9), triggering source (`return`, `cancellation`, `support`, `goodwill`), approval, per-tender payment refund IDs | Orders computes *what* to refund; payments executes it. |
+| `OrderRefund` | amount, allocation across tenders (M9.9), triggering source (`return`, `cancellation`, `support`, `goodwill`, `exception`: a reconciliation resolution, keyed `exception:<resolution_id>`), approval, per-tender payment refund IDs | Orders computes *what* to refund; payments executes it. |
 
 **Status is three dimensions, not one enum.** One combined state machine would need a state for every combination (for example "partially shipped, fully paid, partially refunded").
 
@@ -837,8 +835,8 @@ Invariants:
 - **INV-O-5** Refunds above the tenant's threshold, and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
 - **INV-O-6** An order's payment status changes only from `payments` events (one owner per fact).
 
-Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundCompleted`, `StoreCreditIssued`.
-Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support and console), `PlaceOrder` (gRPC, from checkout only).
+Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundCompleted`, `OrderRefundFailed`, `StoreCreditIssued`.
+Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support, console and exceptions), `PlaceOrder` (gRPC, from checkout only).
 
 ### 5.14.8 Fulfilment (`fulfilment`)
 
