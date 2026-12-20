@@ -3,4 +3,5 @@ go 1.27
 use (
 	./contracts/gen/go
 	./libs/go/money
+	./services/ingestion
 )

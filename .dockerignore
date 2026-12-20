@@ -1,0 +1,13 @@
+# Images copy only what their Dockerfile names; this keeps secrets and local state out of every
+# build context.
+.git
+.github
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/node_modules
+**/__pycache__
+**/.venv
+docs
+db
