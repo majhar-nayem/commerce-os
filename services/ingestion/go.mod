@@ -6,6 +6,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/majhar-nayem/commerce-os/contracts/gen/go v0.0.0
+	github.com/majhar-nayem/commerce-os/libs/go/objectstore v0.0.0
 	github.com/majhar-nayem/commerce-os/libs/go/outbox v0.0.0
 	github.com/majhar-nayem/commerce-os/libs/go/records v0.0.0
 	github.com/twmb/franz-go v1.22.4
@@ -29,6 +30,7 @@ require (
 replace (
 	github.com/majhar-nayem/commerce-os/contracts/gen/go => ../../contracts/gen/go
 	github.com/majhar-nayem/commerce-os/libs/go/money => ../../libs/go/money
+	github.com/majhar-nayem/commerce-os/libs/go/objectstore => ../../libs/go/objectstore
 	github.com/majhar-nayem/commerce-os/libs/go/outbox => ../../libs/go/outbox
 	github.com/majhar-nayem/commerce-os/libs/go/records => ../../libs/go/records
 )
