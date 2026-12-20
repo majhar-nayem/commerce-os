@@ -20,8 +20,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/importer"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/parse"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
 

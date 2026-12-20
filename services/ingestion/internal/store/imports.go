@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/parse"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 )
 
 // Import is one ingestion unit (Part 05 §5.5, table imports).

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/profile"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
 )
 
 const txnProfile = `{

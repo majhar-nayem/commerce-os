@@ -14,9 +14,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ingestionv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/ingestion/v1"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/outbox"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/parse"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/profile"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
+	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/events"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
 
@@ -243,14 +243,14 @@ func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opt
 	w := bufio.NewWriter(pw)
 	enc := json.NewEncoder(w)
 
-	meta := outbox.Meta{TenantID: tx.TenantID, MerchantID: imp.MerchantID, CorrelationID: correlationID,
+	meta := events.Meta{TenantID: tx.TenantID, MerchantID: imp.MerchantID, CorrelationID: correlationID,
 		CausationID: imp.ID, OccurredAt: time.Now().UTC()}
 	var counts store.Counts
 	var batch []parse.RowError
 	// Revision events are written in row order as the file is read, in batches, so a re-import that
 	// revises every row neither holds them all in memory nor writes them under the tail lock. The
 	// account lock already orders revisions of the same keys.
-	var events []store.OutboxEvent
+	var revisions []store.OutboxEvent
 	sum, err := parse.Read(f, opts, func(r *parse.Record) error {
 		u, err := tx.UpsertRecord(ctx, imp.ID, imp.MerchantID, imp.AccountID, r)
 		if err != nil {
@@ -263,7 +263,7 @@ func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opt
 			counts.Unchanged++
 		case store.Revised:
 			counts.Revised++
-			ev, err := outbox.Event(meta, outbox.TopicRecords, outbox.TypeRecordRevised, &ingestionv1.RecordRevised{
+			ev, err := events.Event(meta, events.TopicRecords, events.TypeRecordRevised, &ingestionv1.RecordRevised{
 				RecordKind: string(r.Kind), AccountId: imp.AccountID, ExternalId: r.ExternalID,
 				PreviousRecordId: u.PreviousRecordID, RecordId: u.RecordID, Revision: int32(u.Revision),
 				ImportId: imp.ID, MerchantId: imp.MerchantID,
@@ -271,9 +271,9 @@ func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opt
 			if err != nil {
 				return err
 			}
-			if events = append(events, ev); len(events) == eventBatch {
-				err := tx.AppendOutbox(ctx, events...)
-				events = events[:0]
+			if revisions = append(revisions, ev); len(revisions) == eventBatch {
+				err := tx.AppendOutbox(ctx, revisions...)
+				revisions = revisions[:0]
 				if err != nil {
 					return err
 				}
@@ -310,7 +310,7 @@ func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opt
 		return fmt.Errorf("importer: store snapshot: %w", snap.err)
 	}
 	counts.Rows, counts.Errors = sum.Rows, sum.Errors
-	if err := tx.AppendOutbox(ctx, events...); err != nil {
+	if err := tx.AppendOutbox(ctx, revisions...); err != nil {
 		return err
 	}
 
@@ -321,9 +321,9 @@ func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opt
 	if err != nil {
 		return err
 	}
-	committed, err := outbox.Event(meta, outbox.TopicImports, outbox.TypeImportCommitted, &ingestionv1.ImportCommitted{
+	committed, err := events.Event(meta, events.TopicImports, events.TypeImportCommitted, &ingestionv1.ImportCommitted{
 		ImportId: imp.ID, MerchantId: imp.MerchantID, ProviderAccountId: imp.AccountID,
-		SourceKind: outbox.SourceKind(imp.SourceKind), CommitSeq: seq, SnapshotHash: hex.EncodeToString(snap.hash),
+		SourceKind: events.SourceKind(imp.SourceKind), CommitSeq: seq, SnapshotHash: hex.EncodeToString(snap.hash),
 		SnapshotUri: snap.key, RowsTotal: int32(counts.Rows), RecordsCreated: int32(counts.Created),
 		RecordsUnchanged: int32(counts.Unchanged), RecordsRevised: int32(counts.Revised),
 		ErrorCount: int32(counts.Errors), CommittedAt: timestamppb.New(at),
@@ -340,11 +340,11 @@ func (s *Service) fail(ctx context.Context, tx store.Tx, imp store.Import, code 
 	if err := tx.SetStatus(ctx, imp.ID, "failed", code, counts); err != nil {
 		return err
 	}
-	ev, err := outbox.Event(outbox.Meta{TenantID: tx.TenantID, MerchantID: imp.MerchantID,
+	ev, err := events.Event(events.Meta{TenantID: tx.TenantID, MerchantID: imp.MerchantID,
 		CorrelationID: correlationID, CausationID: imp.ID, OccurredAt: time.Now().UTC()},
-		outbox.TopicImports, outbox.TypeImportFailed, &ingestionv1.ImportFailed{
+		events.TopicImports, events.TypeImportFailed, &ingestionv1.ImportFailed{
 			ImportId: imp.ID, MerchantId: imp.MerchantID, ProviderAccountId: imp.AccountID,
-			SourceKind: outbox.SourceKind(imp.SourceKind), FailureCode: code,
+			SourceKind: events.SourceKind(imp.SourceKind), FailureCode: code,
 		})
 	if err != nil {
 		return err

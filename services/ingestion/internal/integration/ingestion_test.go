@@ -26,9 +26,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
+	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/events"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/importer"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/objectstore"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/outbox"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
 
@@ -155,7 +156,7 @@ func TestImportLifecycle(t *testing.T) {
 		t.Fatalf("t1 net = %d, %v", net, err)
 	}
 	if n := count(t, f.admin, `SELECT count(*) FROM outbox_events WHERE tenant_id = $1 AND event_type = $2`,
-		f.tenant, outbox.TypeImportCommitted); n != 1 {
+		f.tenant, events.TypeImportCommitted); n != 1 {
 		t.Fatalf("ImportCommitted events = %d", n)
 	}
 
@@ -184,7 +185,7 @@ func TestImportLifecycle(t *testing.T) {
 		t.Fatalf("t1 current revision = %d", n)
 	}
 	if n := count(t, f.admin, `SELECT count(*) FROM outbox_events WHERE tenant_id = $1 AND event_type = $2`,
-		f.tenant, outbox.TypeRecordRevised); n != 1 {
+		f.tenant, events.TypeRecordRevised); n != 1 {
 		t.Fatalf("RecordRevised events = %d", n)
 	}
 
@@ -251,7 +252,7 @@ func TestFileErrorsAndOldData(t *testing.T) {
 		t.Fatalf("header mismatch = %+v", res.Import)
 	}
 	if n := count(t, f.admin, `SELECT count(*) FROM outbox_events WHERE tenant_id = $1 AND event_type = $2`,
-		f.tenant, outbox.TypeImportFailed); n != 1 {
+		f.tenant, events.TypeImportFailed); n != 1 {
 		t.Fatalf("ImportFailed events = %d", n)
 	}
 	// History from 2019 has no partitions yet; the import creates them.
@@ -355,7 +356,7 @@ func TestRelayPublishesEveryTenantsOutbox(t *testing.T) {
 	found := false
 	up.mu.Lock()
 	for _, r := range up.records {
-		if string(r.Key) == f.merchant && r.Topic == outbox.TopicImports {
+		if string(r.Key) == f.merchant && r.Topic == events.TopicImports {
 			found = true
 		}
 	}

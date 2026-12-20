@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/parse"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 )
 
 // Outcome is what the natural-key registry decided for a record (INV-I-2, M8.2).

@@ -16,11 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/config"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/httpapi"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/importer"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/objectstore"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/outbox"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
 

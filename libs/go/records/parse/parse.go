@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/majhar-nayem/commerce-os/libs/go/money"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/profile"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
 )
 
 // Options configure one parse.

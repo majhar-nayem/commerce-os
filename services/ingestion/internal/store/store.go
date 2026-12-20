@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/parse"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 )
 
 // ErrNotFound is returned when a row does not exist or is not visible to the tenant.
