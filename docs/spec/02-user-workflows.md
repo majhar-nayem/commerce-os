@@ -596,8 +596,9 @@ sequenceDiagram
   participant D as dispatcher
   S->>SF: Cancel order
   SF->>O: CancelOrder(order) [Idempotency-Key]
-  O->>O: refuse if anything is fulfilled, from now on nothing ships
-  O->>I: release the order's reservation
+  O->>O: refuse if anything is fulfilled (INV-O-4)
+  O->>I: release the order's confirmed reservation (inventory_cancel), refused once any unit has shipped
+  O->>O: cancellation_pending, from now on nothing ships
   O->>Y: Void the authorised intent, or RequestRefund for a captured one
   O->>P: return gift-card value (refund_credit)
   Y-->>O: PaymentVoided / RefundSucceeded (payments.v1)
@@ -606,7 +607,7 @@ sequenceDiagram
 ```
 
 - **Alternative flows:** A1 the order is partly shipped → cancellation is refused and the shopper is offered a return (WF-26); A2 a packer and the shopper act at the same moment → exactly one wins: the order is cancelled or the parcel ships, never both; A3 a captured payment → a refund instead of a void. **[OPEN: Part 01 §1.15 puts card refunds in R2, so in R1 an order captured at placement could not be cancelled. Either R1 captures only at fulfilment, or refunds of a captured payment for cancellation (and S9) move into R1.]**
-- **Failure scenarios:** the void or refund fails → the order stays in cancellation and an exception is raised; it is never marked cancelled while it still holds the shopper's money; refund outcome unknown → S3 rules, no new key; stock release fails → retried, the order is not cancelled until it succeeds.
+- **Failure scenarios:** the void or refund fails → the order stays in cancellation and an exception is raised; it is never marked cancelled while it still holds the shopper's money; refund outcome unknown → S3 rules, no new key; stock release refused because a unit has already shipped → final: the cancellation is refused, the order stays `placed`, and the shopper returns the items instead (WF-26) (validated [✓ db/tests/inventory_test.sql: "INV-O-4 a cancellation is refused once any of the stock has shipped"]); stock release fails for any other reason → retried with the same call (the request is recorded and resumed by S5's sweeper **[TO VERIFY]**); after the retry budget an exception is raised, and the order stays `placed` until the release succeeds.
 - **Expected outcome:** a cancelled order holds nothing: no stock, no authorisation, no gift-card value.
 - **Acceptance criteria:**
   - an order with fulfilled items cannot be cancelled, and nothing ships once cancellation has started, even under a race with shipments (validated [✓ db/tests/orders_test.sql: "INV-O-4 an order with fulfilled items cannot be cancelled"] [✓ db/tests/orders_test.sql: "INV-O-4 nothing ships once cancellation has started"] [✓ db/concurrency.sh: "INV-O-4 cancellation racing $((WORKERS / 2)) shipments: never both cancelled and shipped"]);

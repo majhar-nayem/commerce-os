@@ -108,6 +108,42 @@ check "STK-1 $WORKERS two-line reservations in opposite orders: all succeed" "$o
 check "STK-1 deadlocks" "$dl" 0
 
 # ---------------------------------------------------------------------------
+# inventory: a cancellation races shipments of the same confirmed reservation (INV-O-4) — half the
+# workers cancel the order, half ship one unit each. Never both: released with nothing shipped, or shipped
+# and still confirmed.
+# ---------------------------------------------------------------------------
+CXL_ORDER=$(uid 00000000c3d1)
+sql inventory "
+  INSERT INTO stock_items (tenant_id, id, merchant_id, variant_id, location_id)
+    VALUES ('$T', '$(uid 00000000c304)', '$M', '$(uid 00000000c3f4)', '$LOC');
+  INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, actor)
+    VALUES ('$T', '$(uid 00000000c304)', 'receive', $((WORKERS * 2)), 'race');
+  -- A second, unrelated hold on the same item, so reserved >= 0 cannot stand in for the reservation lock.
+  SELECT inventory_reserve('$T', '$M', 'order:$(uid 00000000c3d2)',
+    '[{\"stock_item_id\": \"$(uid 00000000c304)\", \"quantity\": $WORKERS}]', NULL, 'race');
+  SELECT inventory_confirm('$T', inventory_reserve('$T', '$M', 'checkout:$CXL_ORDER',
+    '[{\"stock_item_id\": \"$(uid 00000000c304)\", \"quantity\": $WORKERS}]', now() + interval '15 minutes', 'race'),
+    '$CXL_ORDER');" >/dev/null
+CXL_RES="(SELECT id FROM reservations WHERE owner = 'checkout:$CXL_ORDER')"
+read -r ok bad dl oos < <(race inventory "
+  SELECT CASE WHEN {i} % 2 = 0 THEN inventory_cancel('$T', $CXL_RES, '$CXL_ORDER', 'race')
+              ELSE inventory_ship('$T', $CXL_RES, '$(uid 00000000c304)', 1, 'SHP-{i}', 'race') END")
+check "INV-O-4 $WORKERS cancellations and shipments race on one reservation: released or shipped, never both" \
+  "$(sql inventory "SELECT (status = 'released')::int + (SELECT (sum(shipped_quantity) > 0)::int FROM reservation_lines
+                       WHERE reservation_id = r.id) FROM reservations r WHERE owner = 'checkout:$CXL_ORDER'")" 1
+check "INV-STK-4 after the race, reserved matches the outcome exactly" \
+  "$(sql inventory "SELECT CASE WHEN r.status = 'released'
+                              THEN i.reserved = $WORKERS AND rel = 1 AND shipped = 0
+                              ELSE i.reserved = 2 * $WORKERS - shipped AND rel = 0 AND shipped > 0 END
+                       FROM reservations r, stock_items i,
+                            LATERAL (SELECT count(*) AS rel FROM stock_movements m
+                                      WHERE m.reservation_id = r.id AND m.kind = 'release') m,
+                            LATERAL (SELECT sum(shipped_quantity) AS shipped FROM reservation_lines l
+                                      WHERE l.reservation_id = r.id) l
+                      WHERE r.owner = 'checkout:$CXL_ORDER' AND i.id = '$(uid 00000000c304)'")" t
+check "STK deadlocks between cancellation and shipment" "$dl" 0
+
+# ---------------------------------------------------------------------------
 # pricing: single-use code held once (INV-P-4); total usage limit (INV-P-5); stored value (INV-P-7)
 # ---------------------------------------------------------------------------
 sql pricing "

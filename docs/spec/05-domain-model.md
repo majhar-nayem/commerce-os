@@ -550,7 +550,7 @@ sequenceDiagram
 
 ### S5 — Order cancellation (orchestration, owned by `orders`)
 
-`CancelOrder` (allowed only while nothing is fulfilled, INV-O-4) → release stock reservations → void each authorised intent, or refund each captured tender (M9.9) → return stored value as `refund_credit` entries → `OrderCancelled` once every effect is observed. A failed void or refund leaves the order `cancellation_pending` with an exception, never `cancelled` with money still held.
+`CancelOrder` (allowed only while nothing is fulfilled, INV-O-4) → `orders` first releases the order's confirmed stock reservation (`inventory_cancel` over gRPC, idempotent), which is refused once any unit has shipped, even one `orders` has not heard about yet; only then does the order enter `cancellation_pending`, so a refused cancellation leaves it `placed` and untouched, and a retry after a crash finds the stock already released and carries on (the request is recorded on the order before the call, and a sweeper resumes unfinished cancellations **[TO VERIFY: S5's saga log, Part 08]**); a reservation still `held` because S4's confirmation never applied is released with `inventory_release` instead → void each authorised intent, or refund each captured tender (M9.9) → return stored value as `refund_credit` entries → `OrderCancelled` once every effect is observed. A failed void or refund leaves the order `cancellation_pending` with an exception, never `cancelled` with money still held.
 
 ### S6 — Return to refund (orchestration, owned by `orders`)
 
