@@ -51,6 +51,7 @@
 | WF-37 | Refund requested from a ticket | Support agent (P6) + approver | R2 |
 | WF-38 | Escalation and SLA breach | System + support lead | R2 |
 | WF-39 | AI-drafted reply | Support agent (P6) | Later (R3 in Part 01 §1.15) |
+| WF-40 | Reconciling the store's own sales against provider payouts and bank deposits | Finance lead (P1) + system | R1 (card tenders captured once); R2 (captures on shipment, gift-card and store-credit tenders, refunds) |
 
 Conventions: "the console" = the React web app; a claim marked validated cites the test that proves it as `[✓ file: "test label"]` or `[✓ file::test_name]`, and [`docs/check_workflows.py`](../check_workflows.py) fails if the test does not exist; every mutating API call carries an `Idempotency-Key`; every state change emits an audit event (Part 05 §5.4).
 
@@ -374,7 +375,7 @@ sequenceDiagram
 
 - **Actor:** System, then reconciler.
 - **Preconditions:** a record in a confirmed match group; the provider later reports a corrected version (e.g. fee adjusted, amount corrected).
-- **Main flow:** import detects same natural key with a different content hash → new revision (INV-I-2) → `RecordRevised` event → next run evaluates the revised record: the old group is re-evaluated; if the group no longer satisfies its rule, members return to open items → `record_revised` exception (with before/after amounts) → reconciler reviews (WF-12/13).
+- **Main flow:** (provider and imported records; a first-party order revision on the `commerceos` order source is re-matched without this exception, §5.14.12, e2e in Part 15) import detects same natural key with a different content hash → new revision (INV-I-2) → `RecordRevised` event → next run evaluates the revised record: the old group is re-evaluated; if the group no longer satisfies its rule, members return to open items → `record_revised` exception (with before/after amounts) → reconciler reviews (WF-12/13).
 - **Alternative flows:** A1 revision does not affect matching fields (e.g. description changed) → group stays confirmed, no exception, revision noted in the trace.
 - **Failure scenarios:** provider re-sends an older revision (out-of-order sync) → content hash equals a previous revision; registry keeps the latest by provider-reported update time and flags the regression as a data-quality finding.
 - **Expected outcome:** corrections never silently change reconciled history; every change is visible and explained.
@@ -1377,3 +1378,83 @@ sequenceDiagram
   - the AI's tools are read-only and authorised as the agent (INV-AI-2), and no AI tool or suggestion can request a refund, return or cancellation (INV-AI-3): tool-catalogue test and e2e (Part 15);
   - on the evaluation set (Part 12), **0 displayed unverified money figures** (INV-AI-1), citation precision ≥ 0.98, and the rate of drafts sent unchanged, edited or discarded is reported **[TARGET]**;
   - a draft is ready **p95 ≤ 10 s** **[TARGET]**; cost per draft is reported.
+
+---
+
+## WF-40 Reconciling the store's own sales against provider payouts and bank deposits
+
+The store is one more source for reconciliation (Part 05 §5.14.12). Orders and payments placed in CommerceOS reach `recon` only as canonical records through `ingestion`, as an imported order would. A built-in rule links each capture to its order tender by exact ID, and the finance lead can follow every order to the bank deposit that paid it. The same engine and rules serve the standalone path. Only the connector differs.
+
+- **Actors:** Finance operations lead (P1), who reviews; system (`ingestion`, `recon`, `exceptions`); reconciler or approver for the exceptions that follow (WF-12, WF-13).
+- **Sagas:** S1 (each import triggers a run); S7 (several captures per tender); S3 (a refund counts as done only when the provider reports it).
+- **Preconditions:** the merchant's scope includes the built-in `commerceos` order source, each provider account with a connector that syncs balance transactions and payouts using a **read-only** key (WF-05, WF-07, [ADR-003](../adr/003-payments-owns-money-movement.md)), and the bank account (WF-08). Its active rule set contains the built-in, versioned rule `capture ↔ order.tender`. Money moves only through `payments`, and nothing in this workflow moves money.
+- **Main flow:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor F as Finance lead
+  participant O as orders
+  participant Y as payments
+  participant P as pricing
+  participant PSP as provider
+  participant ING as ingestion
+  participant R as recon
+  participant X as exceptions
+  participant C as console
+  O-)ING: OrderPlaced with its tenders (orders.v1)
+  Y-)ING: PaymentCaptured for each capture, carrying cos_payment_intent_id (payments.v1)
+  P-)ING: StoredValueRedeemed for gift-card and store-credit tenders (pricing.v1)
+  ING->>ING: commerceos connector writes a canonical Order on the order_source account, one row per tender, and the tenders must sum to the order
+  ING->>PSP: sync balance transactions and payouts with a read-only key (ADR-003)
+  PSP-->>ING: captures with cos_payment_intent_id in metadata, fees, refunds, payouts and their members
+  F->>C: upload the bank statement (WF-08)
+  C->>ING: POST /v1/imports [Idempotency-Key]
+  ING-)R: ImportCommitted for each import (ingestion.imports.v1)
+  R->>R: S1 run, where the built-in rule matches capture to order.tender exactly on cos_payment_intent_id with zero tolerance
+  R->>R: checks each gift-card and store-credit tender against its redemption, decomposes each payout so it sums exactly (INV-R-2), and links each payout to its bank line (M1.4)
+  R-)X: RunCompleted with the findings file (recon.runs.v1)
+  X->>X: open, add an occurrence or auto-resolve by fingerprint (WF-11)
+  F->>C: open an order, a payout or a bank deposit
+  C->>R: match groups, decomposition and bank link from the scope head (completed runs only)
+  C->>ING: the records in the chain, with revisions and references
+  C->>X: open exceptions on these records
+  C-->>F: order to tender to captures to payout to bank deposit, each step with its source and run
+```
+
+- **What the chain shows:** each step names its source record, revision and run, as in the WF-36 evidence panel.
+  1. **Order and tenders:** the canonical Order and its tender rows. A tender is either a provider tender, with its account and payment intent, or a gift card or store credit, with the instrument.
+  2. **Captures:** the provider's capture records, in the confirmed group formed by the built-in rule.
+  3. **Payout:** the payout whose members include the capture, as a `capture` component of its decomposition, next to fees, refunds and disputes (WF-32).
+  4. **Bank deposit:** the bank statement line matched to the payout. The payout is −X on the provider account and +X on the bank account (M1.4).
+- **Alternative flows:** A1 capture on shipment (S7): each parcel's capture arrives separately. The rule matches the sum of the captures to the part of the tender that has been captured. The connector carries each tender's captured and refunded amounts, and a later capture arrives as a new `Order` revision. The tender keeps one identity across revisions, and the next run returns its earlier group to the open items and matches it again: this is not a provider correction, so WF-19 and `record_revised` do not apply to the `commerceos` order source (validated [✓ db/tests/ingestion_test.sql: "a tender keeps one identity across the order's revisions"] [✓ db/tests/ingestion_test.sql: "S7 a later revision carries the captured and refunded part of each tender"]). A remainder that is voided or expires (`partially_captured → closed`) is never captured **[OPEN: how the run tells a remainder that will never be captured from a late capture, rather than raising `unmatched_order`]**. A2 gift card or store credit: there is no provider step. The tender must equal the `redeem` entry in `pricing`'s ledger, and any difference is a `data_quality` exception **[OPEN: `ingestion` has no record kind or table for `StoredValueRedeemed`]**. A3 refund (WF-25, WF-26, WF-37, or WF-13 `refund_customer`): `orders` → `payments` → provider. The chain shows `RefundSucceeded` as "confirmed by the provider, not yet reconciled" until the provider's `refund` transaction arrives in a later import and a run matches it; only then is a WF-13 exception resolved (S3 step 4). Its place in a payout comes later, as a `refund` component. The built-in rule puts a tender's captures and the provider's refunds, both on `cos_payment_intent_id`, in one group with the tender, matched when they equal its captured and refunded parts (validated [✓ db/tests/recon_test.sql: "a tender is matched with its captures and refunds in one group"] [✓ db/tests/recon_test.sql: "INV-R-1 a tender in a second confirmed group"]). A refund that no provider data shows after the expected window is an `unsettled_refund` exception on the tender — e2e (Part 15) (the type exists: validated [✓ db/tests/exceptions_test.sql: "unsettled_refund is an exception type, raised on the order tender"]). A4 the provider record has no `cos_payment_intent_id`, because the provider drops metadata or the capture was made in the provider's dashboard: the exact rule cannot fire, and heuristic rules apply only to imported orders. The result is `unmatched_capture` and `unmatched_order`, reviewed in WF-12 and matched by hand through WF-13 **[TO VERIFY per provider: which field carries `cos_payment_intent_id`, SSLCommerz included]**. A5 one payout over two deposits, or two payouts in one deposit: an `aggregate` rule (WF-10 A2). A6 the capture settles in another currency than the order: the amounts are compared through the capture's FX evidence (M5.1). Without that evidence the result is `fx_unexplained` **[TO VERIFY: Part 05 claim D6, whether the built-in rule names FX evidence (INV-R-6)]**. A7 the provider corrects a capture or a fee: WF-19.
+- **Failure scenarios:**
+
+| Point | Failure | What happens |
+|---|---|---|
+| Ingestion | The tenders of an order event do not sum to its amount | No committed Order can hold it: the import records the row as an error (INV-I-3), which surfaces as `data_quality` **[TO VERIFY: Part 08, the connector writes an import error and does not fail the whole batch]** |
+| Ingestion | A payment event arrives before its `OrderPlaced` (different topics and partition keys) | The connector holds the tender until its order exists **[TO VERIFY: Part 10, the connector's buffering]** |
+| Ingestion | The same event or sync page is delivered twice | Natural key and content hash make it a no-op (INV-I-2) — e2e (Part 15) |
+| Ingestion | A provider connector is set up with a write-capable key | Its health check fails (INV-I-7) — e2e (Part 15) |
+| Matching | The capture and its tender differ by one minor unit | No match at zero tolerance. Both stay open with a trace that names the failing predicate (`unmatched_order` / `unmatched_capture`). A variance is never accepted silently |
+| Matching | A capture with no order, such as an S9 orphan | `unmatched_capture`, shown next to its S9 void or refund |
+| Settlement | A capture appears in no payout after the settlement window | `unsettled_capture` |
+| Payout | The members do not explain the payout | A residual is recorded and becomes `payout_residual`. The decomposition still sums exactly |
+| Bank | A payout with no deposit, or a deposit with no payout | `payout_without_deposit` / `deposit_without_payout` |
+| Refund | The provider reports `refund_failure` after `RefundSucceeded` | The money is back on the merchant's provider balance and appears in the payout **[OPEN: nothing tells `orders` or `payments`, and the order still shows the refund as succeeded]** |
+| Ingestion | A stale order event arrives after a newer one | Its revision number comes from the order's version, so it would go back: refused and recorded as an import error, and the newer revision stands (validated [✓ db/tests/ingestion_test.sql: "a revision arriving late never has more captured than a later one"] [✓ db/tests/ingestion_test.sql: "a revision arriving late cannot have a tender a later revision dropped"]) |
+| Run | A run fails or is superseded | The finance lead keeps seeing the last completed run. Partial results are never shown (WF-09) |
+
+- **Expected outcome:** every order paid through a provider is linked to its captures, to the payouts that contain them and to the bank deposits that paid those payouts. Every gift-card and store-credit tender agrees with `pricing`'s ledger, and every difference is an exception with evidence. The AI never supplies a link or an amount.
+- **Acceptance criteria:**
+  - a provider tender names its account and payment intent, and an order's tenders sum to its amount, also under concurrent writers (validated [✓ db/tests/ingestion_test.sql: "provider tender must name its account and payment intent"] [✓ db/tests/ingestion_test.sql: "tenders must sum to the order amount (INV-O-1)"] [✓ db/tests/ingestion_test.sql: "balanced card + gift-card tenders accepted"] [✓ db/concurrency.sh: "INV-O-1 $WORKERS sessions each add a full tender to an unpaid order: exactly 1 succeeds"] [✓ db/tests/ingestion_test.sql: "a tender cannot have captured more than its amount"] [✓ db/tests/ingestion_test.sql: "a tender cannot have refunded more than it captured"] [✓ db/tests/ingestion_test.sql: "a later revision never lowers what a tender captured"] [✓ db/tests/ingestion_test.sql: "a later revision never lowers what a tender refunded"] [✓ db/tests/ingestion_test.sql: "a tender keeps its payment intent across revisions"] [✓ db/tests/ingestion_test.sql: "a gift-card tender is settled in full when the order is placed"] [✓ db/tests/ingestion_test.sql: "a revision arriving late never has more captured than a later one"] [✓ db/tests/ingestion_test.sql: "a revision cannot drop a tender an earlier revision had"] [✓ db/concurrency.sh: "S7 $WORKERS revisions of one order arrive at once: no later revision has less captured than an earlier one"]);
+  - provider records are never edited, and their sign, net and FX evidence hold (validated [✓ db/tests/ingestion_test.sql: "canonical records are append-only"] [✓ db/tests/ingestion_test.sql: "M1.5 negative capture"] [✓ db/tests/ingestion_test.sql: "M1.6 net must equal gross plus fee"] [✓ db/tests/ingestion_test.sql: "M5.1 FX evidence must be complete"] [✓ db/tests/ingestion_test.sql: "payout amount must be non-positive on the provider account (M1.4)"]);
+  - the built-in rule's version cannot change after it is created, and a `matched` item carries no variance (validated [✓ db/tests/recon_test.sql: "INV-R-10 rule-set version definition is immutable"] [✓ db/tests/recon_test.sql: "INV-R-4 matched item cannot carry variance"]);
+  - a record is in at most one confirmed group, and every payout decomposition sums exactly, so each order has one chain (validated [✓ db/tests/recon_test.sql: "INV-R-1 record in two confirmed groups"] [✓ db/tests/recon_test.sql: "INV-R-2 decomposition row must balance"] [✓ db/tests/recon_test.sql: "INV-R-2 components must sum to the declared total"]);
+  - the chain is read from completed runs only, and a stale run never moves the scope head (validated [✓ db/tests/recon_test.sql: "completed run must carry its result hashes"] [✓ db/tests/recon_test.sql: "CAS from a stale base changes nothing (run becomes superseded)"]);
+  - a difference opens one exception per fingerprint, and an exception closes only with a reason (validated [✓ db/tests/exceptions_test.sql: "INV-E-1 second open exception for the same fingerprint"] [✓ db/tests/exceptions_test.sql: "resolved exception must record why and when"]);
+  - a gift-card tender is settled in full at placement, and each redemption is written once to a ledger whose entries sum to the balance (validated [✓ db/tests/orders_test.sql: "a gift-card tender is settled in full at placement"] [✓ db/tests/pricing_test.sql: "INV-P-7 entries are idempotent by source (a retried issue cannot double the card)"] [✓ db/tests/pricing_test.sql: "account balance equals the sum of its entries"]);
+  - a succeeded refund carries the provider's refund ID, and refunds in flight never exceed the capture (validated [✓ db/tests/payments_test.sql: "a succeeded refund must carry the provider refund ID"] [✓ db/tests/payments_test.sql: "refunds in flight cannot exceed what was captured (INV-PAY-1)"]). Reconciliation counts the refund as done only once the provider's own record is matched — e2e (Part 15);
+  - fee totals and per-record verdicts in reports count each payout component once and follow the latest run (validated [✓ db/nosql/tests/test_clickhouse.py::test_payout_components_roll_up_once_per_payout] [✓ db/nosql/tests/test_clickhouse.py::test_a_later_run_replaces_a_records_verdict]);
+  - on the Stripe sandbox dataset, every first-party capture that carries `cos_payment_intent_id` matches its tender by the built-in rule with zero variance — e2e (Part 15);
+  - import commit to the updated chain and exceptions in **p95 ≤ 3 min** (as WF-09), and the order chain loads in **p95 ≤ 2 s** (as WF-36) **[TARGET]**. A P1 participant traces 5 seeded orders to their bank deposits in **≤ 10 min** without help (as WF-12) **[TARGET]**.

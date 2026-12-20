@@ -270,7 +270,7 @@ Forbidden inside matching: reading the wall clock (use `as_of`), randomness, map
 | `MatchGroup` (in a run) | members (`RecordRef` + role), `cardinality`, `status` (`confirmed` / `proposed`), `variance`, trace reference | Immutable once the run completes. |
 | `ReconciliationItem` (in a run) | `RecordRef`, `outcome` (`matched`, `matched_with_variance`, `proposed`, `unmatched`, `duplicate`, `excluded`), `group_id`, `age_days` | One per record considered. |
 | `DecisionTrace` (in a run) | rule ID + version, predicates evaluated with values, tolerance applied, bounded candidate list (top *k*, default 5), reason code | Explanation surface for UI, audit and AI. |
-| `PayoutDecomposition` (in a run) | `Component` list (`capture`, `refund`, `fee`, `dispute`, `dispute_reversal`, `reserve_hold`, `reserve_release`, `fx`, `adjustment`, `variance`, `residual`), each with `Money` + `RecordRef`s; linked bank line(s) | Exact-sum invariant. |
+| `PayoutDecomposition` (in a run) | `Component` list (`capture`, `refund`, `refund_failure`, `fee`, `dispute`, `dispute_reversal`, `reserve_hold`, `reserve_release`, `payout_return`, `fx`, `adjustment`, `variance`) plus a separate `residual`, each with `Money` (stored per component with a record count; the records themselves are the payout's members by `payout_external_id`); linked bank line(s) | Exact-sum invariant. |
 | `ManualDirective` | `DirectiveKind` (`force_match`, `force_unmatch`, `accept_variance`, `exclude_record`), subjects, author, justification, `resolution_id`, `revoked_by` | Append-only; revocation is a new directive. |
 | `OpenItemsSnapshot` | content hash, URI, count, producing `run_id` | Content-addressed Parquet in the object store. |
 
@@ -358,7 +358,7 @@ Events: `RunRequested`, `RunStarted`, `RunCompleted` (counters, findings URI + h
 | `amount_variance` | Variance within tolerance but above review threshold | Variance |
 | `proposed_match` | A `review`-class rule proposed a match | Amount |
 | `duplicate_record` | Duplicate or suspected duplicate | Amount |
-| `record_revised` | A record in a confirmed group was revised by the provider | Amount delta |
+| `record_revised` | A record in a confirmed group was revised by the provider (not a first-party order revision on the `commerceos` order source, which the next run re-matches, §5.14.12) | Amount delta |
 | `data_quality` | Import errors; inconsistent provider-reported membership | Error count |
 | `fx_unexplained` | Cross-currency difference without FX evidence | Amount |
 | `unsettled_refund` | A refund `payments` confirmed that no provider data shows after the expected window (S3, §5.14.12) | Amount, age |
@@ -512,7 +512,7 @@ Orchestration fits: one context owns the business outcome, there is a timeout an
    - **success** → `RefundSucceeded` (provider object ID);
    - **definite failure** (4xx with a decline reason) → `RefundFailed`; the exception or return goes back to its previous working state;
    - **timeout / 5xx / network error = unknown.** The refund is **never retried with a new key.** Payments retries with the *same* key (safe where the provider honours keys) with backoff; where keys are unsupported it queries the provider for an object carrying the CommerceOS ID in metadata. If still unknown after the retry budget, it emits `RefundOutcomeUnknown`, and a high-severity exception goes to a human.
-4. The exception resolves only when the refund **appears as a provider transaction in a later import** and a run matches it — reconciliation closes its own loop.
+4. The exception resolves only when the refund **appears as a provider transaction in a later import** and a run matches it — reconciliation closes its own loop. A refund that never appears becomes `unsettled_refund`; a provider `refund_failure` after `RefundSucceeded` raises an exception **[OPEN: how `payments` and `orders` learn that a succeeded refund was reversed]**.
 
 ### S4 — Checkout (orchestration, owned by `checkout`)
 
@@ -920,10 +920,10 @@ Events (`support.tickets.v1`): `TicketCreated`, `TicketMessageAdded` (metadata o
 
 Reconciliation stays a **downstream conformist** of ingestion's canonical records (§5.2). The store is simply one more source:
 
-1. `ingestion` runs a built-in **`commerceos` connector**. It consumes `orders.v1` and `payments.v1` and produces canonical `Order` records with a **tender breakdown**: per tender, the provider account and payment intent ID, or `gift_card` / `store_credit`, and the amounts captured and refunded so far. A later capture (S7) or refund arrives as a new `Order` revision. These records sit on the merchant's `order_source` account.
-2. Provider data (balance transactions, payouts) still arrives through the provider connectors with **read-only** keys (ADR-003). Every capture carries `cos_payment_intent_id` in its metadata.
-3. Each merchant's starting rule set includes a built-in, versioned rule: `capture ↔ order.tender` matched exactly on `cos_payment_intent_id`, at zero tolerance (claim D6). Under capture on shipment (S7) one tender has several captures, and the rule matches their sum to the captured part of the tender. Heuristic rules remain for imported, non-first-party orders.
-4. Non-provider tenders (gift card, store credit) are not matched against providers. An internal consistency rule instead checks `order total = Σ tenders`, and that each non-provider tender amount equals the `redeem` entry in pricing's stored-value ledger (published as `StoredValueRedeemed`). Any difference is a `data_quality` exception.
-5. A refund requested by `orders` closes the loop exactly like saga S3: it counts as done in reconciliation only when the provider reports it.
+1. `ingestion` runs a built-in **`commerceos` connector**. Its order revisions take their number from the order's own version in `orders`, not from arrival order (an exception to INV-I-2), so a stale event is refused as a revision that goes back, recorded as an import error and never applied; every revision carries all of the order's tenders. It consumes `orders.v1` and `payments.v1` and produces canonical `Order` records with a **tender breakdown**: per tender, the provider account and payment intent ID, or `gift_card` / `store_credit`, and the amounts captured and refunded so far. A later capture (S7) or refund arrives as a new `Order` revision. These records sit on the merchant's `order_source` account.
+2. Provider data (balance transactions, payouts) still arrives through the provider connectors with **read-only** keys (ADR-003). Every capture carries `cos_payment_intent_id` in its metadata, and the provider's mapper copies it to `provider_transactions.payment_reference` **[TO VERIFY per provider: which field carries it]**.
+3. Each merchant's starting rule set includes a built-in, versioned rule: `capture ↔ order.tender` matched exactly on `cos_payment_intent_id`, at zero tolerance (claim D6). Under capture on shipment (S7) one tender has several captures, and the rule matches their sum to the captured part of the tender. Each tender is its own record (`order_tender`), and one group holds the tender with its captures and the provider's refunds, both on `cos_payment_intent_id`; it matches when they equal the tender's captured and refunded parts, so INV-R-1 holds per tender. A tender keeps one identity across the order's revisions. A later revision supersedes the earlier one: the next run returns the tender's earlier group to the open items and matches again, without raising `record_revised`, since it is not a provider correction (WF-19). Heuristic rules remain for imported, non-first-party orders.
+4. Non-provider tenders (gift card, store credit) are not matched against providers. `ingestion` refuses an order whose tenders do not sum to its total and records an import error, which surfaces as `data_quality`. A run checks that each non-provider tender amount equals the `redeem` entry in pricing's stored-value ledger (published as `StoredValueRedeemed`); any difference is a `data_quality` exception **[OPEN: `ingestion` has no record kind for redemptions yet; a fifth canonical variant is proposed]**.
+5. A refund requested by `orders` closes the loop exactly like saga S3: it counts as done in reconciliation only when the provider reports it, and one the provider never reports becomes `unsettled_refund`.
 
 Because the store reaches reconciliation only through published events and the canonical record schema, the standalone path (Part 00 §9.4, path A) uses exactly the same engine and rules. Only the connector differs.
