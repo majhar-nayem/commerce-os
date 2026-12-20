@@ -1,0 +1,32 @@
+// Event envelope shared by every CommerceOS service (Part 05 §5.9). CloudEvents-aligned.
+// Within v1 only backward-compatible changes are allowed: add optional fields; never remove, rename
+// or re-type one. A breaking change creates a v2 package and topic.
+syntax = "proto3";
+
+package commerceos.events.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/events/v1;eventsv1";
+
+message Envelope {
+  // UUIDv7; consumers de-duplicate on it (inbox).
+  string id = 1;
+  // e.g. "commerceos.ingestion.import.committed.v1".
+  string type = 2;
+  // Producing service, validated against the topic ACL.
+  string source = 3;
+  string tenant_id = 4;
+  // Empty when the fact belongs to no merchant.
+  string merchant_id = 5;
+  string partition_key = 6;
+  // Domain time of the fact.
+  google.protobuf.Timestamp occurred_at = 7;
+  // request -> import -> run -> exception.
+  string correlation_id = 8;
+  string causation_id = 9;
+  // Minor version of the payload schema named by `type`.
+  uint32 schema_version = 10;
+  // The typed payload, serialised. Never secrets, credentials, personal data or raw provider payloads.
+  bytes data = 11;
+}

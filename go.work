@@ -1,3 +1,6 @@
 go 1.27
 
-use ./libs/go/money
+use (
+	./contracts/gen/go
+	./libs/go/money
+)
