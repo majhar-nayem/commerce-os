@@ -25,8 +25,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD":/src -w /src golang:1.27-alpine sh -euc '
             test -z "$(gofmt -l libs services contracts/gen)" || { gofmt -l libs services contracts/gen; exit 1; }
-            go vet ./libs/go/money/... ./libs/go/outbox/... ./libs/go/records/... ./services/ingestion/...
-            go test -count=1 ./libs/go/money/... ./libs/go/outbox/... ./libs/go/records/... ./services/ingestion/...'
+            go vet ./libs/go/money/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/ingestion/...
+            go test -count=1 ./libs/go/money/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/ingestion/...'
       - name: generated contracts are current
         run: |
           ./contracts/generate.sh

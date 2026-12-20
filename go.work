@@ -4,6 +4,7 @@ use (
 	./contracts/gen/go
 	./libs/go/money
 	./libs/go/outbox
+	./libs/go/recon
 	./libs/go/records
 	./services/ingestion
 )
