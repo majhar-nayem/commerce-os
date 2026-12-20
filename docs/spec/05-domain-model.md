@@ -834,7 +834,7 @@ Invariants:
 - **INV-O-2** Order lines are immutable after placement. Edits create a new quote and an `OrderAdjustment` with an explicit money difference.
 - **INV-O-3** For each tender, refunded ≤ captured. For each line, returned quantity ≤ fulfilled quantity, and refunded amount ≤ the line's paid amount.
 - **INV-O-4** A cancellation is accepted only while nothing is fulfilled. After that, the path is a return.
-- **INV-O-5** Refunds above the tenant's threshold, and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
+- **INV-O-5** Refunds above the merchant's threshold (in its reporting currency; a refund in any other currency always counts as above it **[OPEN: per-currency thresholds]**), and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
 - **INV-O-6** An order's payment status changes only from `payments` events (one owner per fact).
 
 Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundCompleted`, `OrderRefundFailed`, `StoreCreditIssued`.
