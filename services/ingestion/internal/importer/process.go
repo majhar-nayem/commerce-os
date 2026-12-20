@@ -16,6 +16,7 @@ import (
 	ingestionv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/ingestion/v1"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/snapshot"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/events"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
@@ -199,18 +200,6 @@ func (s *Service) writeErrors(ctx context.Context, tx store.Tx, imp store.Import
 	return tx.InsertErrors(ctx, imp.ID, batch)
 }
 
-// snapshotLine is one line of an import snapshot: which record each row produced. The snapshot is
-// the reproducible input manifest of a reconciliation run (INV-I-5).
-type snapshotLine struct {
-	Row         int    `json:"row"`
-	Kind        string `json:"kind"`
-	ExternalID  string `json:"external_id"`
-	RecordID    string `json:"record_id"`
-	Revision    int    `json:"revision"`
-	Outcome     string `json:"outcome"`
-	ContentHash string `json:"content_hash"`
-}
-
 // commit writes every record through the natural-key registry, the row errors, the revision events
 // and a content-addressed snapshot, then takes the next commit sequence number and announces it.
 //
@@ -279,9 +268,9 @@ func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opt
 				}
 			}
 		}
-		return enc.Encode(snapshotLine{Row: r.Row, Kind: string(r.Kind), ExternalID: r.ExternalID,
+		return enc.Encode(snapshot.Line{V: snapshot.Version, Row: r.Row, AccountID: imp.AccountID,
 			RecordID: u.RecordID, Revision: u.Revision, Outcome: string(u.Outcome),
-			ContentHash: hex.EncodeToString(r.ContentHash[:])})
+			ContentHash: hex.EncodeToString(r.ContentHash[:]), Record: r})
 	}, func(e parse.RowError) error {
 		batch = append(batch, e)
 		if len(batch) == errorBatch {
