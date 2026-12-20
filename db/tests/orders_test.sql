@@ -289,6 +289,58 @@ UPDATE orders SET order_status = 'cancelled' WHERE id = '00000000-0000-7000-8000
 SELECT pg_temp.expect_eq('S5 an order paid partly by gift card can be cancelled once both are returned',
   (SELECT count(*) FROM orders WHERE id = '00000000-0000-7000-8000-000000000503' AND order_status = 'cancelled'), 1);
 
+-- R3: a 2,000 support refund split across the card (1,000) and the gift card (1,000); only the gift-card part fails.
+-- Order 501 has 5,800 captured on the card, of which R1 already claims 1,500.
+BEGIN;
+INSERT INTO order_refunds (tenant_id, id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000803', '00000000-0000-7000-8000-000000000501', 'support:split', 'support', 2000, 'late delivery', '00000000-0000-7000-8000-0000000000b1');
+INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000803', '00000000-0000-7000-8000-000000000501', 1, 1000), ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000803', '00000000-0000-7000-8000-000000000501', 2, 1000);
+COMMIT;
+UPDATE order_refunds SET status = 'approved', approved_by = '00000000-0000-7000-8000-0000000000b2' WHERE id = '00000000-0000-7000-8000-000000000803' AND status = 'pending_approval';
+SELECT pg_temp.expect_fail('no tender is requested before its refund is processing',
+  $q$UPDATE order_refund_allocations SET status = 'requested' WHERE refund_id = '00000000-0000-7000-8000-000000000803'$q$);
+UPDATE order_refunds SET status = 'processing' WHERE id = '00000000-0000-7000-8000-000000000803';
+UPDATE order_refund_allocations SET status = 'requested' WHERE refund_id = '00000000-0000-7000-8000-000000000803';
+UPDATE order_refund_allocations SET status = 'succeeded' WHERE refund_id = '00000000-0000-7000-8000-000000000803' AND tender_index = 1;
+SELECT pg_temp.expect_fail('a refund cannot fail while a tender is still in flight',
+  $q$UPDATE order_refunds SET status = 'failed' WHERE id = '00000000-0000-7000-8000-000000000803'$q$);
+UPDATE order_refund_allocations SET status = 'failed' WHERE refund_id = '00000000-0000-7000-8000-000000000803' AND tender_index = 2;
+SELECT pg_temp.expect_fail('a refund cannot succeed while one of its tenders failed',
+  $q$UPDATE order_refunds SET status = 'succeeded' WHERE id = '00000000-0000-7000-8000-000000000803'$q$);
+UPDATE order_refunds SET status = 'failed' WHERE id = '00000000-0000-7000-8000-000000000803';
+SELECT pg_temp.expect_fail('INV-O-3 a partly failed refund still counts the tender it refunded',
+  $q$WITH r AS (
+       INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+       VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000501', 'support:again', 'support', 3301, 'second decision', '00000000-0000-7000-8000-0000000000b1') RETURNING id, order_id)
+     INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+     SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 3301 FROM r$q$);
+SELECT pg_temp.expect_fail('a refunded tender is never requested again',
+  $q$UPDATE order_refund_allocations SET status = 'requested' WHERE refund_id = '00000000-0000-7000-8000-000000000803' AND tender_index = 1$q$);
+-- The retry keeps the refund and its keys, and re-requests only the tender that failed.
+UPDATE order_refunds SET status = 'processing' WHERE id = '00000000-0000-7000-8000-000000000803';
+UPDATE order_refund_allocations SET status = 'requested' WHERE refund_id = '00000000-0000-7000-8000-000000000803' AND tender_index = 2;
+UPDATE order_refund_allocations SET status = 'succeeded' WHERE refund_id = '00000000-0000-7000-8000-000000000803' AND tender_index = 2;
+UPDATE order_refunds SET status = 'succeeded' WHERE id = '00000000-0000-7000-8000-000000000803';
+SELECT pg_temp.expect_eq('a retried refund succeeds once every tender has',
+  (SELECT count(*) FROM order_refunds WHERE id = '00000000-0000-7000-8000-000000000803' AND status = 'succeeded'), 1);
+SELECT pg_temp.expect_fail('a refund from a reconciliation exception names its resolution in its key',
+  $q$INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000501', 'support:x', 'exception', 100, 'missing refund', '00000000-0000-7000-8000-0000000000b1')$q$);
+SELECT pg_temp.expect_fail('INV-O-3 a tender part cannot move to another refund',
+  $q$UPDATE order_refund_allocations SET refund_id = '00000000-0000-7000-8000-000000000802'
+     WHERE refund_id = '00000000-0000-7000-8000-000000000803' AND tender_index = 1$q$);
+BEGIN;
+INSERT INTO order_refunds (tenant_id, id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000804', '00000000-0000-7000-8000-000000000501', 'support:claims-done', 'support', 100, 'claims it is done', '00000000-0000-7000-8000-0000000000b1');
+INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor, status)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000804', '00000000-0000-7000-8000-000000000501', 2, 100, 'succeeded');
+COMMIT;
+SELECT pg_temp.expect_eq('a new tender part starts pending, whatever the caller sends',
+  (SELECT count(*) FROM order_refund_allocations WHERE refund_id = '00000000-0000-7000-8000-000000000804' AND status = 'pending'), 1);
+SELECT pg_temp.expect_fail('a tender part cannot skip from pending to succeeded',
+  $q$UPDATE order_refund_allocations SET status = 'succeeded' WHERE refund_id = '00000000-0000-7000-8000-000000000804'$q$);
+
 -- Application role
 SET ROLE app_rw;
 SELECT pg_temp.expect_fail('INV-O-6 the app role cannot write the derived payment status',

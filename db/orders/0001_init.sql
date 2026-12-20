@@ -517,7 +517,8 @@ CREATE TABLE order_refunds (
   id                 uuid        NOT NULL DEFAULT uuidv7(),
   order_id           uuid        NOT NULL,
   idempotency_key    text        NOT NULL,     -- one refund per business decision
-  source             text        NOT NULL CHECK (source IN ('return', 'cancellation', 'support', 'goodwill')),
+  source             text        NOT NULL
+                     CHECK (source IN ('return', 'cancellation', 'support', 'goodwill', 'exception')),
   return_id          uuid,
   amount_minor       bigint      NOT NULL CHECK (amount_minor > 0),
   reason             text        NOT NULL,
@@ -534,11 +535,14 @@ CREATE TABLE order_refunds (
   FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id),
   FOREIGN KEY (tenant_id, return_id, order_id) REFERENCES return_requests (tenant_id, id, order_id),
   CONSTRAINT return_refund_names_return CHECK ((source = 'return') = (return_id IS NOT NULL)),
+  -- A refund asked for by a reconciliation exception is keyed by its resolution: one refund per resolution.
+  CONSTRAINT exception_refund_keyed_by_resolution CHECK ((source = 'exception') = (idempotency_key LIKE 'exception:%')),
   CONSTRAINT refund_four_eyes CHECK (approved_by IS NULL OR approved_by <> requested_by),            -- INV-O-5
   CONSTRAINT approval_before_money CHECK (NOT requires_approval
     OR status IN ('pending_approval', 'rejected') OR approved_by IS NOT NULL)
 );
 CREATE INDEX order_refunds_pending ON order_refunds (tenant_id, created_at) WHERE status = 'pending_approval';
+CREATE INDEX order_refunds_by_order ON order_refunds (tenant_id, order_id);          -- the INV-O-3 cap checks
 
 CREATE TRIGGER order_refunds_frozen BEFORE UPDATE ON order_refunds
   FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('order_id', 'idempotency_key', 'source', 'return_id',
@@ -581,6 +585,20 @@ BEGIN
   IF OLD.approved_by IS NOT NULL AND NEW.approved_by IS DISTINCT FROM OLD.approved_by THEN
     RAISE EXCEPTION 'refund % approval cannot be changed', OLD.id USING ERRCODE = 'check_violation';
   END IF;
+  -- The refund's outcome follows its tenders: failed only once nothing is in flight and something failed,
+  -- succeeded only once every tender has.
+  IF NEW.status = 'failed' AND OLD.status <> 'failed' AND (
+       EXISTS (SELECT 1 FROM order_refund_allocations a WHERE a.tenant_id = NEW.tenant_id AND a.refund_id = NEW.id
+                 AND a.status IN ('pending', 'requested'))
+       OR NOT EXISTS (SELECT 1 FROM order_refund_allocations a WHERE a.tenant_id = NEW.tenant_id
+                        AND a.refund_id = NEW.id AND a.status = 'failed')) THEN
+    RAISE EXCEPTION 'refund % cannot fail while a tender is in flight or none failed', NEW.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status = 'succeeded' AND EXISTS (SELECT 1 FROM order_refund_allocations a WHERE a.tenant_id = NEW.tenant_id
+                                            AND a.refund_id = NEW.id AND a.status <> 'succeeded') THEN
+    RAISE EXCEPTION 'refund % cannot succeed before every tender has', NEW.id USING ERRCODE = 'check_violation';
+  END IF;
   NEW.version := OLD.version + 1;
   RETURN NEW;
 END $$;
@@ -594,12 +612,46 @@ CREATE TABLE order_refund_allocations (
   tender_index       int     NOT NULL,
   amount_minor       bigint  NOT NULL CHECK (amount_minor > 0),
   payment_refund_id  uuid,                     -- payments' refund ID once requested (provider tenders)
+  -- Each tender's part has its own outcome, so a refund that fails on one tender does not forget the money another
+  -- tender already returned. A retry re-requests only the failed parts, with the same keys.
+  status             text    NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending', 'requested', 'succeeded', 'failed')),
   PRIMARY KEY (tenant_id, refund_id, tender_index),
   FOREIGN KEY (tenant_id, refund_id, order_id) REFERENCES order_refunds (tenant_id, id, order_id),
   FOREIGN KEY (tenant_id, order_id, tender_index) REFERENCES order_tenders (tenant_id, order_id, tender_index)
 );
+CREATE INDEX order_refund_allocations_by_order ON order_refund_allocations (tenant_id, order_id);
 CREATE TRIGGER order_refund_allocations_frozen BEFORE UPDATE ON order_refund_allocations
-  FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('order_id', 'tender_index', 'amount_minor');
+  FOR EACH ROW EXECUTE FUNCTION forbid_column_updates('refund_id', 'order_id', 'tender_index', 'amount_minor');
+
+CREATE FUNCTION order_refund_allocations_transition() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  refund_status text;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.status := 'pending';                   -- whatever the caller sends
+    RETURN NEW;
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    IF (OLD.status, NEW.status) NOT IN (('pending', 'requested'), ('requested', 'succeeded'), ('requested', 'failed'),
+                                        ('failed', 'requested')) THEN
+      RAISE EXCEPTION 'refund % tender % cannot move from % to %', OLD.refund_id, OLD.tender_index, OLD.status,
+        NEW.status USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status = 'requested' THEN           -- no money moves before approval (INV-O-5)
+      SELECT status INTO refund_status FROM order_refunds
+       WHERE tenant_id = NEW.tenant_id AND id = NEW.refund_id FOR SHARE;
+      IF refund_status <> 'processing' THEN
+        RAISE EXCEPTION 'refund % is %, so tender % cannot be requested', NEW.refund_id, refund_status,
+          NEW.tender_index USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER order_refund_allocations_transition BEFORE INSERT OR UPDATE ON order_refund_allocations
+  FOR EACH ROW EXECUTE FUNCTION order_refund_allocations_transition();
 
 -- Optional itemisation of a refund by order line (shipping and goodwill refunds may be un-itemised).
 CREATE TABLE order_refund_lines (
@@ -613,8 +665,8 @@ CREATE TABLE order_refund_lines (
   FOREIGN KEY (tenant_id, order_id, line_no) REFERENCES order_lines (tenant_id, order_id, line_no)
 );
 
--- Allocations sum to their refund, and per tender, refunds that are not rejected or failed stay within what
--- was captured (INV-O-3). Line items stay within their refund, and per line, refunds that are not rejected
+-- Allocations sum to their refund, and per tender, the parts of refunds that are not rejected and did not fail
+-- stay within what was captured (INV-O-3). A part that succeeded counts even when its refund failed elsewhere. Line items stay within their refund, and per line, refunds that are not rejected
 -- or failed stay within what the line cost (INV-O-3). The order row is locked first (§8.15), so concurrent
 -- refunds are checked in turn.
 CREATE FUNCTION order_refunds_within_captured() RETURNS trigger
@@ -638,7 +690,7 @@ BEGIN
     FROM order_refund_allocations a
     JOIN order_refunds r ON r.tenant_id = a.tenant_id AND r.id = a.refund_id
     JOIN order_tenders t ON t.tenant_id = a.tenant_id AND t.order_id = a.order_id AND t.tender_index = a.tender_index
-   WHERE a.tenant_id = NEW.tenant_id AND a.order_id = NEW.order_id AND r.status NOT IN ('rejected', 'failed')
+   WHERE a.tenant_id = NEW.tenant_id AND a.order_id = NEW.order_id AND r.status <> 'rejected' AND a.status <> 'failed'
    GROUP BY t.tender_index, t.captured_minor
   HAVING sum(a.amount_minor) > t.captured_minor
    LIMIT 1;
@@ -661,7 +713,10 @@ BEGIN
     FROM order_refund_lines rl
     JOIN order_refunds r ON r.tenant_id = rl.tenant_id AND r.id = rl.refund_id
     JOIN order_lines ol ON ol.tenant_id = rl.tenant_id AND ol.order_id = rl.order_id AND ol.line_no = rl.line_no
-   WHERE rl.tenant_id = NEW.tenant_id AND rl.order_id = NEW.order_id AND r.status NOT IN ('rejected', 'failed')
+   WHERE rl.tenant_id = NEW.tenant_id AND rl.order_id = NEW.order_id AND r.status <> 'rejected'
+     AND NOT (r.status = 'failed' AND NOT EXISTS (     -- a refund that failed on every tender frees its lines
+              SELECT 1 FROM order_refund_allocations a2
+               WHERE a2.tenant_id = r.tenant_id AND a2.refund_id = r.id AND a2.status = 'succeeded'))
    GROUP BY ol.line_no, ol.total_minor
   HAVING sum(rl.amount_minor) > ol.total_minor
    LIMIT 1;
@@ -673,7 +728,7 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER order_refunds_within_captured AFTER INSERT OR UPDATE OF status ON order_refunds
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_refunds_within_captured();
-CREATE CONSTRAINT TRIGGER order_refund_allocations_within_captured AFTER INSERT ON order_refund_allocations
+CREATE CONSTRAINT TRIGGER order_refund_allocations_within_captured AFTER INSERT OR UPDATE OF status, refund_id ON order_refund_allocations
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_refunds_within_captured();
 CREATE CONSTRAINT TRIGGER order_refund_lines_within_paid AFTER INSERT ON order_refund_lines
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION order_refunds_within_captured();

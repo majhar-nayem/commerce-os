@@ -166,11 +166,46 @@ UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000203', quote_ha
        payment_intent_id = '00000000-0000-7000-8000-000000000303'
  WHERE id = '00000000-0000-7000-8000-000000000c03';
 UPDATE checkouts SET status = 'awaiting_payment' WHERE id = '00000000-0000-7000-8000-000000000c03';
+SELECT pg_temp.expect_fail('INV-CK-2 the pivot does not start on an expired quote',
+  $q$UPDATE checkouts SET status = 'placing_order', payment_status_seen = 'authorised', payment_amount_seen_minor = 1000
+     WHERE id = '00000000-0000-7000-8000-000000000c03'$q$);
+UPDATE checkouts SET status = 'compensating' WHERE id = '00000000-0000-7000-8000-000000000c03';
+SELECT pg_temp.expect_eq('a checkout whose quote expired before the pivot compensates',
+  (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c03' AND status = 'compensating'), 1);
+
+-- Checkout c10: the quote expires while PlaceOrder is running. CK-3: after the pivot only forward recovery,
+-- so the order must still be recorded.
+INSERT INTO checkouts (tenant_id, id, merchant_id, cart_ref, cart_version, idempotency_key, currency, expires_at)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c10', '00000000-0000-7000-8000-0000000000a1',
+        'cart#10', 1, 'start:10', 'BDT', now() + interval '30 minutes');
+UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000210', quote_hash = sha256('q210'),
+       quote_total_minor = 1000, quote_expires_at = clock_timestamp() + interval '1 second',
+       payment_intent_id = '00000000-0000-7000-8000-000000000310'
+ WHERE id = '00000000-0000-7000-8000-000000000c10';
+UPDATE checkouts SET status = 'awaiting_payment' WHERE id = '00000000-0000-7000-8000-000000000c10';
 UPDATE checkouts SET status = 'placing_order', payment_status_seen = 'authorised', payment_amount_seen_minor = 1000
- WHERE id = '00000000-0000-7000-8000-000000000c03';
-SELECT pg_temp.expect_fail('INV-CK-2 an order is not placed on an expired quote, whatever time the caller sends',
-  $q$UPDATE checkouts SET status = 'completed', order_id = '00000000-0000-7000-8000-000000000503',
-       placed_at = now() - interval '1 hour' WHERE id = '00000000-0000-7000-8000-000000000c03'$q$);
+ WHERE id = '00000000-0000-7000-8000-000000000c10';
+SELECT pg_sleep(1.2);
+UPDATE checkouts SET status = 'completed', order_id = '00000000-0000-7000-8000-000000000510'
+ WHERE id = '00000000-0000-7000-8000-000000000c10';
+SELECT pg_temp.expect_eq('CK-3 a quote that expires during PlaceOrder does not strand the order',
+  (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c10'
+      AND status = 'completed' AND order_id = '00000000-0000-7000-8000-000000000510'), 1);
+
+-- Checkout c11: the quote expires while a transaction that began before the expiry is still open.
+INSERT INTO checkouts (tenant_id, id, merchant_id, cart_ref, cart_version, idempotency_key, currency, expires_at)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c11', '00000000-0000-7000-8000-0000000000a1', 'cart#11', 1, 'start:11', 'BDT', now() + interval '30 minutes');
+UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000211', quote_hash = sha256('q211'),
+       quote_total_minor = 1000, quote_expires_at = clock_timestamp() + interval '1 second',
+       payment_intent_id = '00000000-0000-7000-8000-000000000311'
+ WHERE id = '00000000-0000-7000-8000-000000000c11';
+UPDATE checkouts SET status = 'awaiting_payment' WHERE id = '00000000-0000-7000-8000-000000000c11';
+BEGIN;
+SELECT pg_sleep(1.2);
+SELECT pg_temp.expect_fail('INV-CK-2 a transaction that began before the expiry cannot start the pivot after it',
+  $q$UPDATE checkouts SET status = 'placing_order', payment_status_seen = 'authorised', payment_amount_seen_minor = 1000
+     WHERE id = '00000000-0000-7000-8000-000000000c11'$q$);
+COMMIT;
 
 -- Application role
 SET ROLE app_rw;
@@ -178,7 +213,7 @@ SELECT pg_temp.expect_fail('the saga step log is never deleted',
   $q$DELETE FROM checkout_steps WHERE true$q$);
 SELECT pg_temp.expect_fail('stored-value tenders are never deleted',
   $q$DELETE FROM checkout_stored_value WHERE true$q$);
-SELECT pg_temp.expect_eq('tenant A sees its checkouts', (SELECT count(*) FROM checkouts), 4);
+SELECT pg_temp.expect_eq('tenant A sees its checkouts', (SELECT count(*) FROM checkouts), 6);
 SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
 SELECT pg_temp.expect_eq('tenant B sees no checkouts or steps',
   (SELECT count(*) FROM checkouts) + (SELECT count(*) FROM checkout_steps), 0);

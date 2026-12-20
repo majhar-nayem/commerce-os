@@ -230,6 +230,25 @@ check "INV-CK-1 the step log and the checkout name the same single order" \
   "$(sql checkout "SELECT (SELECT remote_ref FROM checkout_steps WHERE checkout_id = '$CK' AND step = 'place_order')
                       = 'ord_' || ltrim(right(order_id::text, 12), '0') FROM checkouts WHERE id = '$CK'")" t
 
+# checkout: the quote expires while the pivot waits for a row lock (INV-CK-2). The expiry is judged when the
+# trigger runs, not when the waiting statement started.
+CK2=$(uid 00000000c702)
+sql checkout "
+  INSERT INTO checkouts (tenant_id, id, merchant_id, cart_ref, cart_version, idempotency_key, currency, expires_at)
+    VALUES ('$T', '$CK2', '$M', 'cart#lockwait', 1, 'start:lockwait', 'BDT', now() + interval '30 minutes');
+  UPDATE checkouts SET quote_id = '$(uid 00000000c712)', quote_hash = sha256('lockwait-q'), quote_total_minor = 5000,
+         quote_expires_at = clock_timestamp() + interval '2 seconds', payment_intent_id = '$(uid 00000000c722)'
+   WHERE id = '$CK2';
+  UPDATE checkouts SET status = 'awaiting_payment' WHERE id = '$CK2';" >/dev/null
+docker exec -e PGOPTIONS="-c app.tenant_id=$T" "$NAME" psql -U postgres -d checkout -qtAX \
+  -c "BEGIN" -c "SELECT 1 FROM checkouts WHERE id = '$CK2' FOR NO KEY UPDATE" -c "SELECT pg_sleep(3.5)" -c "COMMIT" >/dev/null &
+holder=$!
+sleep 0.5
+if sql checkout "UPDATE checkouts SET status = 'placing_order', payment_status_seen = 'authorised',
+                   payment_amount_seen_minor = 5000 WHERE id = '$CK2'" >/dev/null 2>&1; then lw=accepted; else lw=rejected; fi
+wait "$holder"
+check "INV-CK-2 a pivot that waited on a lock past the quote's expiry is refused" "$lw" rejected
+
 # ---------------------------------------------------------------------------
 # orders: returns and refunds compete for what was shipped and captured (INV-O-3); a cancellation races
 # shipments (INV-O-4)

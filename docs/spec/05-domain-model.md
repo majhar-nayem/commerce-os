@@ -283,7 +283,7 @@ stateDiagram-v2
   running --> completing: all partitions matched, results staged
   completing --> completed: CAS head == base_run_id (live) / no CAS (what_if)
   completing --> superseded: CAS failed (head moved)
-  superseded --> requested: re-queued on new base (live only; max 3, then alert)
+  superseded --> requested: re-queued on new base (live only, max 3, then alert)
   running --> failed: unrecoverable error (poison input, invariant violation)
   running --> requested: lease expired (worker crash), attempt + 1
   requested --> cancelled: CancelRun
@@ -414,7 +414,7 @@ stateDiagram-v2
 
 ### 5.7.6 Events
 
-`ExceptionOpened`, `ExceptionOccurred`, `ExceptionAssigned`, `ResolutionProposed`, `ResolutionApproved`, `ResolutionRejected`, `ResolutionApplying`, `ExceptionResolved`, `ExceptionDismissed`, `ExceptionReopened`; command: `RequestRefund` (to `payments.commands.v1`).
+`ExceptionOpened`, `ExceptionOccurred`, `ExceptionAssigned`, `ResolutionProposed`, `ResolutionApproved`, `ResolutionRejected`, `ResolutionApplying`, `ExceptionResolved`, `ExceptionDismissed`, `ExceptionReopened`; commands: `RequestRefund` (to `payments.commands.v1`) for orders from external platforms; `RequestOrderRefund` (to `orders.commands.v1`) for orders placed in CommerceOS, which `orders` splits across tenders.
 
 ## 5.8 Other contexts (summary)
 
@@ -448,20 +448,19 @@ stateDiagram-v2
 | `platform.audit.v1` | all | `tenant_id` | hash chain per tenant | audit-writer |
 | `ingestion.imports.v1` | ingestion | `merchant_id` | import order per merchant | recon, analytics, dispatcher |
 | `ingestion.records.v1` | ingestion | `merchant_id` | revisions per merchant | recon, exceptions, analytics |
-
 | `recon.runs.v1` | recon | `scope_id` | run order per scope | exceptions, analytics, dispatcher |
 | `recon.rules.v1` | recon | `scope_id` | activation order | analytics, dispatcher |
 | `exceptions.v1` | exceptions | `merchant_id` | lifecycle per exception | analytics, dispatcher, ai |
-| `exceptions.commands.v1` | exceptions | `merchant_id` | refund requests per merchant | payments, orders |
 | `platform.customers.v1` | platform | `customer_id` | consent and erasure per customer | orders, support, dispatcher, analytics, every PII holder (erasure) |
+| `platform.erasure-acks.v1` | every PII holder | `customer_id` | `ErasureAcknowledged` per service | platform |
 | `catalog.products.v1` | catalog | `product_id` | changes per product | catalog-indexer, pricing, inventory, analytics, ai |
-| `pricing.v1` | pricing | `merchant_id` | activation order | catalog-indexer, analytics, ingestion (stored-value redemptions) |
+| `pricing.v1` | pricing | `merchant_id` | activation order | catalog-indexer, analytics, ingestion (stored-value redemptions), orders (stored-value refunds) |
 | `inventory.stock.v1` | inventory | `variant_id` | stock changes per variant | catalog-indexer, analytics, dispatcher (low stock) |
 | `checkout.v1` | checkout | `checkout_id` | steps per checkout | analytics |
-| `payments.v1` | payments | `payment_intent_id` | lifecycle per intent (refunds included) | checkout, orders, ingestion, exceptions, analytics |
+| `payments.v1` | payments | `payment_intent_id` | lifecycle per intent (refunds included) | checkout, orders, ingestion, exceptions, analytics, dispatcher (payment and refund messages, §5.14.10) |
 | `payments.commands.v1` | orders, exceptions, checkout | `payment_intent_id` | commands per intent | payments |
-| `orders.v1` | orders | `order_id` | lifecycle per order | fulfilment, inventory, ingestion, support, dispatcher, analytics, ai |
-| `orders.commands.v1` | support, console | `order_id` | commands per order | orders |
+| `orders.v1` | orders | `order_id` | lifecycle per order | fulfilment, inventory, ingestion, support, dispatcher, analytics, ai, exceptions (refund outcomes) |
+| `orders.commands.v1` | support, console, exceptions | `order_id` | commands per order | orders |
 | `fulfilment.v1` | fulfilment | `order_id` | shipments per order | orders, inventory, support, dispatcher, analytics |
 | `support.tickets.v1` | support | `ticket_id` | lifecycle per ticket | analytics, ai, dispatcher |
 
@@ -506,7 +505,7 @@ Orchestration fits: one context owns the business outcome, there is a timeout an
 
 *Updated 2026-12-20: the executor is `payments` (ADR-003). The rules are unchanged and apply to every provider write (authorise, capture, void, refund).*
 
-1. After approval, `exceptions` (or `orders`, for first-party orders) publishes `RequestRefund` with `provider_idempotency_key = resolution_id` (or the order refund ID).
+1. After approval, `exceptions` (or `orders`, for first-party orders) publishes `RequestRefund` with `provider_idempotency_key = resolution_id` (or, from `orders`, a key from the order refund and tender: payments keeps one refund per allocation).
 2. `payments` executes it through the provider adapter with that key.
 3. Outcomes:
    - **success** → `RefundSucceeded` (provider object ID);
@@ -528,15 +527,16 @@ sequenceDiagram
   C->>P: Quote(cart) [gRPC] → quote_id, quote_hash (frozen)
   C->>I: Reserve(lines, owner=checkout:id, ttl) [gRPC]
   C->>P: Reserve codes + stored value (owner=checkout:id) [gRPC]
-  C->>Y: CreateIntent(amount = total − stored value, metadata) [command]
-  Y-->>S: client secret → hosted fields / 3DS / redirect
+  C->>Y: CreateIntent(amount = total − stored value, metadata) [gRPC, idempotent]
+  Y-->>C: client secret reference (in the gRPC reply, never in an event)
+  C-->>S: client secret → hosted fields / 3DS / redirect
   Y-->>C: PaymentAuthorised (event)
   C->>O: PlaceOrder(checkout:id, quote, tenders) [gRPC, idempotent] — PIVOT
   O-->>C: order_id
   C->>I: Confirm reservation → order:id
   C->>P: Redeem codes + stored value
   C-->>S: confirmation
-  Note over C: Before the pivot, any failure or timeout compensates in reverse:<br/>void intent · release stored value + codes · release stock.<br/>After the pivot, only forward recovery (retries; then an exception).
+  Note over C: Before the pivot, any failure or timeout compensates in reverse:<br/>void intent · release stored value + codes · release stock.<br/>After the pivot, only forward recovery (retries, then an exception).
 ```
 
 | Step | Failure | Compensation / recovery |
@@ -704,7 +704,7 @@ Invariants:
 - **INV-P-6** Promotion, price-list and tax-rule versions referenced by any quote are immutable.
 - **INV-P-7** A stored-value instrument's balance (Σ entries) is never negative, and every entry is idempotent by its source (checkout, order, refund) ID (M9.8).
 
-Events: `PriceListVersionActivated`, `PromotionActivated`, `PromotionDeactivated`, `TaxRuleVersionActivated`, `DiscountCodeRedeemed`, `DiscountCodeReleased`, `StoredValueIssued`, `StoredValueRedeemed`, `StoredValueReleased`. Quotes are not published as events: they are large and only checkout needs them, which it gets by gRPC.
+Events: `PriceListVersionActivated`, `PromotionActivated`, `PromotionDeactivated`, `TaxRuleVersionActivated`, `DiscountCodeRedeemed`, `DiscountCodeReleased`, `StoredValueIssued`, `StoredValueRedeemed`, `StoredValueReleased`, `StoredValueRefunded` (money back onto a gift card or store credit; `orders` records it on the tender). Quotes are not published as events: they are large and only checkout needs them, which it gets by gRPC.
 
 ### 5.14.4 Inventory (`inventory`)
 
@@ -744,7 +744,7 @@ Key decisions:
 Invariants:
 - **INV-CK-1** At most one order per checkout (idempotency key `checkout:<id>` on `PlaceOrder`).
 - **INV-CK-2** A checkout places an order only if the payment intent is `authorised` or `captured` for exactly the quote total minus non-provider tenders, and the quote has not expired.
-- **INV-CK-3** A checkout that ends without an order has released every reservation it made (stock, codes, gift-card amounts) and voided any authorisation. A sweeper verifies this for expired checkouts.
+- **INV-CK-3** A checkout that ends without an order has released every reservation it made (stock, codes, gift-card amounts) and voided any authorisation, or refunded it through S9 if it was already captured. A sweeper verifies this for expired checkouts.
 
 Events: `CheckoutStarted`, `CheckoutStepCompleted`, `CheckoutCompleted`, `CheckoutAbandoned`, `CheckoutFailed` (with a reason code; they drive the funnel analytics).
 
@@ -801,13 +801,13 @@ Events: `PaymentIntentCreated`, `PaymentActionRequired`, `PaymentAuthorised`, `P
 |---|---|---|
 | `Order` | `OrderLine[]` (frozen from the quote), `Tender[]`, shipping address (encrypted, CU-1), `quote_id` + `quote_hash`, three status dimensions (below), `OrderEvent` timeline, `Invoice` references | Created only by checkout's `PlaceOrder` (idempotent per checkout). |
 | `ReturnRequest` | lines and quantities, reasons, `ReturnMethod` (ship-back, drop-off), `Resolution` (`refund`, `exchange`, `store_credit`), inspection outcome, restock decision | Inside the orders service because it shares the order's money invariants (ADR-002). |
-| `OrderRefund` | amount, allocation across tenders (M9.9), triggering source (`return`, `cancellation`, `support`, `goodwill`), approval, per-tender payment refund IDs | Orders computes *what* to refund; payments executes it. |
+| `OrderRefund` | amount, allocation across tenders (M9.9), triggering source (`return`, `cancellation`, `support`, `goodwill`, `exception`: a reconciliation resolution, keyed `exception:<resolution_id>`), approval, per-tender payment refund IDs | Orders computes *what* to refund; payments executes it. |
 
 **Status is three dimensions, not one enum.** One combined state machine would need a state for every combination (for example "partially shipped, fully paid, partially refunded").
 
 | Dimension | Values |
 |---|---|
-| `order_status` | `placed`, `cancelled`, `completed` (`completed` = fulfilled and the return window has closed) |
+| `order_status` | `placed`, `cancellation_pending` (S5 under way), `cancelled`, `completed` (`completed` = fulfilled and the return window has closed) |
 | `payment_status` | `authorised`, `partially_captured`, `captured`, `partially_refunded`, `refunded`, `voided` (derived from payment events) |
 | `fulfilment_status` | `unfulfilled`, `partially_fulfilled`, `fulfilled`, `returned_partially`, `returned` |
 
@@ -837,8 +837,8 @@ Invariants:
 - **INV-O-5** Refunds above the tenant's threshold, and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
 - **INV-O-6** An order's payment status changes only from `payments` events (one owner per fact).
 
-Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundCompleted`, `StoreCreditIssued`.
-Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support and console), `PlaceOrder` (gRPC, from checkout only).
+Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundCompleted`, `OrderRefundFailed`, `StoreCreditIssued`.
+Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support, console and exceptions), `PlaceOrder` (gRPC, from checkout only).
 
 ### 5.14.8 Fulfilment (`fulfilment`)
 

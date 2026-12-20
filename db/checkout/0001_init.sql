@@ -78,7 +78,6 @@ CREATE TABLE checkouts (
     OR coalesce(payment_intent_id IS NOT NULL AND payment_status_seen IN ('authorised', 'captured')
                 AND payment_amount_seen_minor = provider_amount_minor, false)),
   CONSTRAINT completed_has_order CHECK ((status = 'completed') = (order_id IS NOT NULL AND placed_at IS NOT NULL)),
-  CONSTRAINT placed_before_quote_expiry CHECK (placed_at IS NULL OR placed_at <= quote_expires_at),  -- INV-CK-2
   CONSTRAINT ended_has_reason CHECK (status NOT IN ('failed', 'expired') OR failure_reason IS NOT NULL)
 );
 CREATE INDEX checkouts_to_sweep ON checkouts (expires_at) WHERE status IN ('open', 'awaiting_payment', 'compensating');
@@ -126,6 +125,15 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
   END IF;
+  -- INV-CK-2: the quote must be valid when the pivot starts, by the database's clock as this row changes
+  -- (clock_timestamp: now() is when the transaction began and statement_timestamp() when the statement began, and
+  -- either may be before the expiry while this statement waited for a row lock). Checked here and not at
+  -- completion: once PlaceOrder has started, orders may already have created the order, and CK-3 allows only
+  -- forward recovery, so a quote that expires during PlaceOrder must not strand it.
+  IF NEW.status = 'placing_order' AND OLD.status <> 'placing_order' AND NEW.quote_expires_at <= clock_timestamp() THEN
+    RAISE EXCEPTION 'checkout % quote expired at %: compensate and re-quote instead of placing the order',
+      NEW.id, NEW.quote_expires_at USING ERRCODE = 'check_violation';
+  END IF;
   -- The quote is frozen once payment starts (M9.3).
   IF OLD.status <> 'open' AND (NEW.quote_id, NEW.quote_hash, NEW.quote_total_minor, NEW.quote_expires_at, NEW.stored_value_minor)
        IS DISTINCT FROM (OLD.quote_id, OLD.quote_hash, OLD.quote_total_minor, OLD.quote_expires_at, OLD.stored_value_minor) THEN
@@ -134,7 +142,7 @@ BEGIN
   IF OLD.order_id IS NOT NULL AND NEW.order_id IS DISTINCT FROM OLD.order_id THEN                -- INV-CK-1
     RAISE EXCEPTION 'checkout % already placed order %', OLD.id, OLD.order_id USING ERRCODE = 'check_violation';
   END IF;
-  -- INV-CK-2: the placement time is the database's clock, so a caller cannot backdate it past the quote's expiry.
+  -- The placement time is the database's clock, never the caller's.
   IF NEW.status = 'completed' AND OLD.status <> 'completed' THEN
     NEW.placed_at := now();
   ELSIF NEW.placed_at IS DISTINCT FROM OLD.placed_at THEN
