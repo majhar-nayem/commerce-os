@@ -3,7 +3,7 @@
 > Status: **Draft v0.2** (batch B; commerce databases being added in batch B2) · Depends on: [05 — Domain model](05-domain-model.md), [Money rules](money-and-rounding.md)
 > **Normative DDL lives in [`db/`](../../db)**, not in this document. This document explains the design; the SQL is the source of truth and is validated by `db/validate.sh` (§8.21).
 >
-> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher customer messages. Pending: the NoSQL designs for the commerce scope.
+> **In progress (batch B2):** commerce service databases are added in §8.24 one service per commit. Done: `payments` (with refunds moved out of `ingestion`, [ADR-003](../adr/003-payments-owns-money-movement.md)), platform customers, catalog, pricing, inventory, checkout, orders, fulfilment, support, dispatcher customer messages. Pending: the NoSQL designs for the commerce scope (validated by `db/validate-nosql.sh`; DynamoDB done).
 
 ---
 
@@ -398,6 +398,8 @@ The first three were found by review and confirmed with the race harness (§8.23
 | Replay a completed response | same | same | `response_status`, `response_body` (≤ 350 KB, else `response_ref`) | `GetItem` (consistent read) |
 | De-duplicate a provider webhook at ingress | `T#<tenant>#WH#<provider>#<event_id>` | `WH` | `received_at`, `expires_at` (+30 days) | `PutItem` with `attribute_not_exists(PK)`; on conflict return 200 immediately |
 
+Rules the adapters follow (tested, §8.23): a takeover requires the lock to have **expired**, not merely the item to be in progress; `complete` is conditional on the owner's token, so a caller whose lock was taken over gets `LockLost` and stores nothing; and an item past `expires_at` counts as absent even before DynamoDB's TTL sweep deletes it, because that sweep can lag by hours or days.
+
 No GSIs: every access is by full key. Hot-partition risk is negligible because keys are high-cardinality by construction. **Self-hosted deployments** use the Redis adapter of the same port (`SET key value NX PX ttl` + a Lua script for the conditional takeover), selected by configuration.
 
 ## 8.19 Redis key design
@@ -499,6 +501,11 @@ s3://<bucket>/tenants/<tenant_id>/
 | 40 send workers claim one due message | send claimed once | exactly 1 claim; 1 attempt counted |
 
 Negative control: with the serialising locks of §8.15 removed from a scratch copy, the last three races failed (35,000 refunded, 0 admins left, 350,000 tendered), so these tests detect the bug class they target. Likewise, with the INV-CK-1 trigger guard removed, all 40 replicas succeeded and the checkout's order was overwritten 39 times (last writer wins). With the three order-row locks of the orders schema removed, one run gave 19 returns against 5 shipped units, 24,000 refunded against 6,000 captured, and an order both cancelling and shipped (`cancellation_pending/1`); the counts vary per run, the failure does not. Without the fulfilment-order lock, 23 units were packed for a line of 10. Without the lock on the merge target, all 40 merges succeeded and the 40 tickets formed one cycle. Without the unique key on (event, template), 40 messages were queued for one event. The claim race found a bug in the first version: the 39 losing workers' `SET status = 'sending'` on a row already sending changed nothing and so succeeded, and each would have sent the email; the attempt count still read 1, so only the claim count showed it. A claim on a message already sending is now refused. The numbers are correctness outcomes, not throughput; no latency or TPS figure is claimed here (Part 17).
+
+**NoSQL** (`db/validate-nosql.sh`, [`db/nosql`](../../db/nosql)). Each store runs alone in a throwaway container; the key-value ports have one contract test suite, run against every adapter, so the DynamoDB and Redis versions cannot drift apart. Races release 40 threads at a barrier.
+
+- **DynamoDB** **[MEASURED: `amazon/dynamodb-local` (image digest printed by the script), 2026-12-20]** — 22 contract tests and 8 race tests passed. Edge (§8.18): reserve, in-progress, conflict on a different body, replay, takeover only after lock expiry with the old owner refused, completed keys never taken over, expired items treated as absent, per-tenant keys, webhook passed once. Carts (§8.24.6): versions, quantity bounds, the 50-line cap, stale versions refused, current cart by customer, merge (adds, caps at 999, refuses past 50 lines without changing anything, a full 50-line merge fits one transaction). Races: 40 reservations of one key → 1 owner; 40 takeovers of an expired lock → 1; 40 deliveries of one webhook → 1 passed; 40 adds of 1 to one line → 40, versions 1–40 each returned once; 40 new lines on a cart with 45 → exactly 5; a merge racing 39 edits of the anonymous cart → every edit either merged or refused, none lost. Negative controls, run on every pass: without the lock-expiry check, more than one caller owned a key; without the version guard, concurrent adds lost updates. DynamoDB Local runs with `-disableTelemetry` (it is on by default).
+- **[TO VERIFY on AWS]** DynamoDB Local does not reproduce: TTL deletion (never runs locally; the adapters do not depend on it), throttling and on-demand scaling, transaction conflict rates under real contention, GSI propagation delay (the test polls for up to 3 s), and KMS encryption (dropped from the local table definitions).
 
 Not yet covered (tracked for Part 15): recon races (parallel run claimers, competing CAS commits) and exception-sync races, migration compatibility tests, and query-plan assertions for Q1–Q7 at realistic data volumes.
 
@@ -629,18 +636,20 @@ Design notes:
 - **Sweeper.** `checkouts_to_sweep` (partial on non-final statuses, by `expires_at`) drives the expiry job, which compensates and ends checkouts, so INV-CK-3 is verified for every expired checkout by the same deferred trigger.
 - **A checkout is born empty.** The first version reset only the status and order on insert, so a checkout could be created with a quote and 3,000 of gift-card value and no gift card behind it: the balance check ran on tender writes and on updates of the declared value, never on the insert, and the provider would have been asked for 3,000 less than the total (found in review, reproduced as the application role). Now the insert clears the quote, the declared value and the payment fields, and the balance check also fires on insert; the quote and the value arrive by update while the checkout is open, where the check sees them.
 
-**Cart store (DynamoDB on AWS, Redis adapter self-hosted).** Carts are high-churn, key-value, and not authoritative for anything financial (prices come from the quote, stock from inventory), so they stay out of Postgres. *[TO VERIFY with `db/validate-nosql.sh` against `amazon/dynamodb-local` in the NoSQL commit of this batch.]*
+**Cart store (DynamoDB on AWS, Redis adapter self-hosted).** Carts are high-churn, key-value, and not authoritative for anything financial (prices come from the quote, stock from inventory), so they stay out of Postgres. *[MEASURED against DynamoDB Local, §8.23; behaviour that DynamoDB Local does not reproduce is listed there as TO VERIFY on AWS.]*
 
 Table `commerceos-carts`, on-demand capacity, TTL on `expires_at` (30 days anonymous, 90 days signed-in, refreshed on write):
 
 | Access pattern | Key | Operation |
 |---|---|---|
 | Read a cart with its lines | PK `T#<tenant>#CART#<cart_id>`; SK `META` and `LINE#<variant_id>` | `Query` on PK, consistent read |
-| Add or change a line | the line item plus `META` | `TransactWriteItems`: put or `ADD qty` on the line (`qty` 1–999) and `version = version + 1` on `META` |
+| Add or change a line | the line item plus `META` | consistent read, then `TransactWriteItems`: put, update or delete the line conditional on the quantity read (`qty` 1–999), and `version = read + 1` on `META` conditional on the version read; a cancelled transaction re-reads and decides again. At most 50 lines (`line_count` on `META`) |
 | Start checkout from a known version | `META` | consistent read; the checkout stores `cart_ref` + `cart_version`; a later edit raises the version, so a checkout priced on an old cart is detectable |
 | Find a shopper's current cart | GSI1 PK `T#<tenant>#CUST#<customer_id>`, SK `CART#<updated_at>` (sparse: only signed-in `META`) | `Query`, newest first, limit 1 |
-| Merge an anonymous cart at sign-in | both carts | `TransactWriteItems` (≤ 100 items; carts are capped at 100 lines for this reason) |
+| Merge an anonymous cart at sign-in | both carts | `TransactWriteItems`: the customer cart's changed lines + both `META` items, each conditional on what was read; the anonymous `META` gets `merged_into` and its lines are left to expire, so a merge writes at most 50 + 2 items. Quantities add, capped at 999; a merge past 50 lines is refused and changes nothing |
 | Abandoned-cart reminders | DynamoDB Streams → dispatcher, after consent check | no scans |
+
+*Correction:* the first version capped carts at 100 lines "so a merge fits one transaction", but a merge that deleted the anonymous lines touched up to 100 + 100 + 2 items, over DynamoDB's 100-item limit. Leaving the merged cart's lines to expire and capping carts at 50 lines makes the bound hold (tested with a full 50-line merge).
 
 Lines are separate items, so a cart never approaches the 400 KB item limit, and two devices editing different lines do not overwrite each other. The anonymous token is stored hashed. The Redis adapter keeps the same port: one hash per cart, a `version` field bumped in a Lua script (compare-and-set), and `EXPIRE` for the TTL.
 

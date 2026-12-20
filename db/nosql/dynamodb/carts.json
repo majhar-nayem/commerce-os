@@ -1,0 +1,30 @@
+{
+  "comment": "Part 08 §8.24.6: carts. One META item per cart (version, line count, owner) and one LINE item per variant. GSI1 is sparse: only a signed-in cart's META carries GSI1PK, so 'find my current cart' never reads anonymous carts. Items expire through TTL on expires_at (epoch seconds).",
+  "table": {
+    "TableName": "commerceos-carts",
+    "BillingMode": "PAY_PER_REQUEST",
+    "AttributeDefinitions": [
+      {"AttributeName": "PK", "AttributeType": "S"},
+      {"AttributeName": "SK", "AttributeType": "S"},
+      {"AttributeName": "GSI1PK", "AttributeType": "S"},
+      {"AttributeName": "GSI1SK", "AttributeType": "S"}
+    ],
+    "KeySchema": [
+      {"AttributeName": "PK", "KeyType": "HASH"},
+      {"AttributeName": "SK", "KeyType": "RANGE"}
+    ],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "GSI1",
+        "KeySchema": [
+          {"AttributeName": "GSI1PK", "KeyType": "HASH"},
+          {"AttributeName": "GSI1SK", "KeyType": "RANGE"}
+        ],
+        "Projection": {"ProjectionType": "KEYS_ONLY"}
+      }
+    ],
+    "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "NEW_AND_OLD_IMAGES"},
+    "SSESpecification": {"Enabled": true, "SSEType": "KMS"}
+  },
+  "ttl_attribute": "expires_at"
+}

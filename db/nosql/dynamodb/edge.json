@@ -1,0 +1,17 @@
+{
+  "comment": "Part 08 §8.18: edge idempotency keys and provider-webhook de-duplication. Every access is by full key, so there are no indexes. Items expire through TTL on expires_at (epoch seconds); TTL deletion lags, so readers also treat an item past expires_at as absent.",
+  "table": {
+    "TableName": "commerceos-edge",
+    "BillingMode": "PAY_PER_REQUEST",
+    "AttributeDefinitions": [
+      {"AttributeName": "PK", "AttributeType": "S"},
+      {"AttributeName": "SK", "AttributeType": "S"}
+    ],
+    "KeySchema": [
+      {"AttributeName": "PK", "KeyType": "HASH"},
+      {"AttributeName": "SK", "KeyType": "RANGE"}
+    ],
+    "SSESpecification": {"Enabled": true, "SSEType": "KMS"}
+  },
+  "ttl_attribute": "expires_at"
+}

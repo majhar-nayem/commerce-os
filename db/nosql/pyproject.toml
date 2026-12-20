@@ -1,0 +1,24 @@
+[project]
+name = "commerceos-nosql"
+version = "0.1.0"
+description = "Reference adapters and contract tests for CommerceOS's NoSQL stores (Part 08 §8.18-§8.20, §8.24)"
+requires-python = ">=3.12"
+dependencies = [
+  "boto3>=1.35",
+  "redis>=5.2",
+  "opensearch-py>=2.7",
+  "clickhouse-connect>=0.8",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "race: many concurrent clients against one key (run by validate-nosql.sh --concurrency)",
+]
+addopts = "-ra"
+
+[tool.uv]
+package = false
