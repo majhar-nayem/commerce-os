@@ -32,7 +32,7 @@
 | WF-18 | What-if replay of a rule change | Rule author | MVP |
 | WF-19 | Provider correction of an already-reconciled record | System + reconciler | MVP |
 
-Conventions: "the console" = the React web app; every mutating API call carries an `Idempotency-Key`; every state change emits an audit event (Part 05 §5.4).
+Conventions: "the console" = the React web app; a claim marked validated cites the test that proves it as `[✓ file: "test label"]` or `[✓ file::test_name]`, and [`docs/check_workflows.py`](../check_workflows.py) fails if the test does not exist; every mutating API call carries an `Idempotency-Key`; every state change emits an audit event (Part 05 §5.4).
 
 ---
 
@@ -70,7 +70,7 @@ Conventions: "the console" = the React web app; every mutating API call carries 
 - **Alternative flows:** A1 multi-tenant service provider creates further tenants via the operator API with a platform-operator credential; A2 admin email domain restricted by OIDC claim.
 - **Failure scenarios:** slug taken → 409 `tenant_slug_conflict`; invitation expired (72 h) → re-issue; OIDC subject already bound to another user → refusal with audit event.
 - **Expected outcome:** a tenant with exactly one active admin; replicas of the tenant exist in every service within the replication SLO.
-- **Acceptance criteria:** tenant and admin created in one idempotent command (re-running returns the same tenant); `TenantCreated` visible in all service replicas in **p95 ≤ 5 s**; INV-T-5 holds (cannot revoke the last admin — validated in `db/tests`); bootstrap token use is audited.
+- **Acceptance criteria:** tenant and admin created in one idempotent command (re-running returns the same tenant); `TenantCreated` visible in all service replicas in **p95 ≤ 5 s**; INV-T-5 holds: the last admin cannot be revoked (validated [✓ db/tests/platform_test.sql: "INV-T-5 revoking the last admin"]); bootstrap token use is audited.
 
 ## WF-03 Merchant onboarding
 
@@ -166,7 +166,7 @@ sequenceDiagram
   ING->>BUS: ImportCommitted(merchant, snapshot_hash, commit_seq)
   BUS->>SCH: deliver (inbox de-dup)
   SCH->>SCH: debounce per scope (60 s, max 10 min)
-  SCH->>DB: insert run (requested; fingerprint of inputs)
+  SCH->>DB: insert run (requested, fingerprint of inputs)
   W->>DB: claim run (SKIP LOCKED, lease + fencing token)
   W->>S3: read base open items + input snapshots
   W->>DB: create run_partitions (by blocking-key hash)
@@ -274,7 +274,7 @@ sequenceDiagram
 - **Alternative flows:** A1 approver rejects with a reason → back to `investigating`; A2 proposer withdraws before approval; A3 AI-suggested resolution accepted by the proposer (`suggested_by = ai:…`) — identical flow, labelled.
 - **Failure scenarios:** saga deadline passes (no reflecting run in 30 min) → compensation: revoke directive, back to `investigating`, proposer notified. This applies to engine-effect kinds only: a requested refund has no deadline compensation, because reopening it could start a second refund while the first is in flight; it waits for its outcome event and the later import (S3); refund definitely failed → back to `investigating` with the provider's reason; recon unavailable → gRPC retries with backoff; directive recording is idempotent by `resolution_id`; refund outcome unknown → no new attempt with a new key, high-severity exception for a human (Part 05 S3); approver loses role between notification and approval → 403.
 - **Expected outcome:** a resolved exception with an immutable decision record and an observed effect.
-- **Acceptance criteria:** four-eyes enforced in API **and** DB (validated in `db/tests`); a resolution's decision fields cannot change after creation (validated); every resolution links reason code, evidence and (where applicable) directive or `payments` refund; no money-moving action can be executed without an approval by a second person (tested at API, service and DB layers); engine-effect resolutions reach `resolved` in **p95 ≤ 5 min** **[TARGET]**.
+- **Acceptance criteria:** four-eyes enforced in API **and** DB (DB validated [✓ db/tests/exceptions_test.sql: "INV-E-3 proposer cannot approve their own resolution"] [✓ db/tests/exceptions_test.sql: "approval cannot be skipped when required"]); a resolution's decision fields cannot change after creation (validated [✓ db/tests/exceptions_test.sql: "resolution decision fields are immutable"]); every resolution links reason code, evidence and (where applicable) directive or `payments` refund; no money-moving action can be executed without an approval by a second person (tested at API, service and DB layers); engine-effect resolutions reach `resolved` in **p95 ≤ 5 min** **[TARGET]**.
 
 ## WF-14 Generating reports
 
@@ -295,7 +295,7 @@ sequenceDiagram
 - **Alternative flows:** A1 stream audit events to an external SIEM via webhook or log shipping.
 - **Failure scenarios:** chain break detected → integrity alarm (critical alert), the export marks the break position; very large period → asynchronous export job.
 - **Expected outcome:** a trustworthy record of who did what, when, and why.
-- **Acceptance criteria:** every state-changing API call and every resolution, approval, rule activation, role change and connector change produces exactly one audit entry (contract test per endpoint); the chain verifier detects any modified, deleted or reordered entry (tamper tests); the application role cannot update or delete audit entries (validated in `db/tests`).
+- **Acceptance criteria:** every state-changing API call and every resolution, approval, rule activation, role change and connector change produces exactly one audit entry (contract test per endpoint); the chain verifier detects any modified, deleted or reordered entry (tamper tests); the application role cannot update or delete audit entries (validated [✓ db/tests/platform_test.sql: "audit log is append-only for the app role"] [✓ db/tests/platform_test.sql: "audit log cannot be deleted by the app role"]).
 
 ## WF-16 AI-assisted exception investigation (later release)
 
@@ -321,7 +321,7 @@ sequenceDiagram
     AI-->>R: answer with clickable citations + inert suggested actions
     R->>X: (optional) accept a suggestion → ProposeResolution (human proposer of record)
   else any citation fails
-    AI-->>R: refuse to show claims; show evidence summary only + "verification failed"
+    AI-->>R: refuse to show claims, show evidence summary only + "verification failed"
   end
 ```
 
