@@ -18,6 +18,16 @@ SELECT pg_temp.expect_fail('INV-T-5 revoking the last admin',
   $q$UPDATE role_bindings SET revoked_at = now(), revoked_by = '00000000-0000-7000-8000-0000000000c1'
      WHERE tenant_id = '00000000-0000-7000-8000-00000000000a' AND role = 'admin'$q$);
 
+INSERT INTO role_bindings (tenant_id, principal_type, principal_id, role, merchant_id, granted_by) VALUES
+  ('00000000-0000-7000-8000-00000000000a', 'user', '00000000-0000-7000-8000-0000000000c1', 'support_agent',
+   '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-0000000000c1');
+SELECT pg_temp.expect_eq('commerce and support roles can be granted, merchant-scoped',
+  (SELECT count(*) FROM role_bindings WHERE role = 'support_agent' AND merchant_id IS NOT NULL), 1);
+SELECT pg_temp.expect_fail('an unknown role cannot be granted',
+  $q$INSERT INTO role_bindings (tenant_id, principal_type, principal_id, role, granted_by)
+     VALUES ('00000000-0000-7000-8000-00000000000a', 'user', '00000000-0000-7000-8000-0000000000c1', 'support_god',
+       '00000000-0000-7000-8000-0000000000c1')$q$);
+
 -- RLS: the application role sees only the tenant in its session context, and nothing without one.
 GRANT USAGE ON SCHEMA public TO app_rw;
 SET ROLE app_rw;
