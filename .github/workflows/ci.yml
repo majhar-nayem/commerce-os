@@ -35,6 +35,25 @@ jobs:
           ./contracts/generate.sh
           git diff --exit-code -- contracts/gen
 
+  typescript:
+    name: typescript (typecheck, unit, money vectors)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build, typecheck and unit tests
+        run: |
+          docker run --rm -v "$PWD":/src:ro node:24 bash -euo pipefail -c '
+            mkdir /work && cd /src
+            tar --exclude=node_modules --exclude=dist -cf - package.json pnpm-workspace.yaml pnpm-lock.yaml \
+              tsconfig.base.json libs/ts contracts/gen/ts contracts/money services/exceptions | tar -xf - -C /work
+            cd /work
+            npm install --global --silent --no-fund --no-audit pnpm@9.15.9
+            pnpm install --frozen-lockfile --ignore-scripts --reporter=silent
+            pnpm build && pnpm typecheck && pnpm test'
+
   schema:
     name: schema invariants (PostgreSQL 18)
     runs-on: ubuntu-24.04
@@ -71,3 +90,15 @@ jobs:
       - run: ./services/recon/scripts/integration.sh
       - name: image builds
         run: docker build -f services/recon/Dockerfile -t commerceos/recon:ci .
+
+  exceptions-integration:
+    name: exceptions integration (PostgreSQL 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/exceptions/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/exceptions/Dockerfile -t commerceos/exceptions:ci .
