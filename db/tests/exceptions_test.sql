@@ -61,3 +61,39 @@ UPDATE exception_resolutions SET status = 'applying', approved_by = '00000000-00
 WHERE id = '00000000-0000-7000-8000-0000000000f1';
 SELECT pg_temp.expect_eq('approval by a second person advances the saga',
   (SELECT count(*) FROM exception_resolutions WHERE status = 'applying'), 1);
+
+-- 0002: saga S2 bookkeeping.
+SELECT pg_temp.expect_fail('a directive is recorded with the time recon created it',
+  $q$UPDATE exception_resolutions SET directive_id = gen_random_uuid() WHERE id = '00000000-0000-7000-8000-0000000000f1'$q$);
+UPDATE exception_resolutions SET directive_id = '00000000-0000-7000-8000-0000000000d1', directive_recorded_at = now()
+WHERE id = '00000000-0000-7000-8000-0000000000f1';
+SELECT pg_temp.expect_fail('a recorded directive cannot be swapped for another',
+  $q$UPDATE exception_resolutions SET directive_id = gen_random_uuid() WHERE id = '00000000-0000-7000-8000-0000000000f1'$q$);
+SELECT pg_temp.expect_fail('a failed saga names its failure',
+  $q$UPDATE exception_resolutions SET status = 'failed' WHERE id = '00000000-0000-7000-8000-0000000000f1'$q$);
+UPDATE exception_resolutions SET status = 'failed', failure_code = 'deadline_passed',
+       revoke_directive_id = '00000000-0000-7000-8000-0000000000d2', compensated_at = now()
+WHERE id = '00000000-0000-7000-8000-0000000000f1';
+SELECT pg_temp.expect_fail('a compensation records one revocation, once',
+  $q$UPDATE exception_resolutions SET revoke_directive_id = gen_random_uuid() WHERE id = '00000000-0000-7000-8000-0000000000f1'$q$);
+SELECT pg_temp.expect_fail('a revocation needs a directive to revoke',
+  $q$INSERT INTO exception_resolutions (tenant_id, exception_id, kind, status, reason_code, evidence, proposed_by,
+       requires_approval, revoke_directive_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000e1', 'manual_match', 'pending_approval',
+       'matched_manually', '[{"kind":"run","id":"r"}]', '00000000-0000-7000-8000-0000000000c1', true, gen_random_uuid())$q$);
+
+INSERT INTO scope_syncs (tenant_id, scope_id, merchant_id, last_run_id, last_completed_at, last_as_of, findings_hash, findings_count)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000051', '00000000-0000-7000-8000-0000000000a1',
+        gen_random_uuid(), now(), now(), sha256('findings'), 0);
+SELECT pg_temp.expect_fail('one sync watermark per scope',
+  $q$INSERT INTO scope_syncs (tenant_id, scope_id, merchant_id, last_run_id, last_completed_at, last_as_of, findings_hash, findings_count)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000051', '00000000-0000-7000-8000-0000000000a1',
+       gen_random_uuid(), now(), now(), sha256('findings'), 0)$q$);
+SELECT pg_temp.expect_fail('the engine finding kind is a code, not free text',
+  $q$UPDATE exceptions SET finding_kind = 'Unmatched Order!' WHERE fingerprint = sha256('fp-refund')$q$);
+INSERT INTO exception_resolutions (tenant_id, id, exception_id, kind, status, reason_code, evidence, proposed_by, requires_approval)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000f2', '00000000-0000-7000-8000-0000000000e1',
+        'manual_match', 'pending_approval', 'matched_manually', '[{"kind":"run","id":"r"}]', '00000000-0000-7000-8000-0000000000c1', true);
+UPDATE exception_resolutions SET status = 'revoked' WHERE id = '00000000-0000-7000-8000-0000000000f2';
+SELECT pg_temp.expect_eq('an unapproved proposal is revoked when its problem goes away',
+  (SELECT count(*) FROM exception_resolutions WHERE id = '00000000-0000-7000-8000-0000000000f2' AND status = 'revoked'), 1);
