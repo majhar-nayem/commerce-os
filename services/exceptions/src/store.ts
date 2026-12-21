@@ -1,7 +1,7 @@
 // SQL shared by the finding sync, the workflow commands and the saga. Every function runs inside the
 // caller's tenant transaction. Lock order everywhere: an exception row first, then its resolutions.
 import { ResolutionFailedSchema } from "@commerceos/contracts/exceptions/v1/events";
-import type { Tx } from "./db.js";
+import type { Tx } from "@commerceos/runtime";
 import { appendOutbox, event, EventType, type Meta } from "./events.js";
 import type { ResolutionStatus } from "./model.js";
 

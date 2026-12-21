@@ -1,4 +1,4 @@
 packages:
   - libs/ts/*
   - contracts/gen/ts
-  - services/exceptions
+  - services/*

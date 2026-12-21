@@ -1,6 +1,6 @@
 // Database access. Tenant work runs in transactions that set app.tenant_id locally, so forced
-// row-level security decides what the service sees (DB-4). Only the saga sweeper's listing and the
-// outbox relay cross tenants, on a separate pool that switches to svc_maintenance (BYPASSRLS).
+// row-level security decides what a service sees (DB-4). Cross-tenant work (the outbox relay, a
+// sweeper's listing) runs on a separate pool that switches to svc_maintenance (BYPASSRLS).
 import pg from "pg";
 
 // bigint columns are minor units and counters: never let them become imprecise JavaScript numbers.
@@ -26,12 +26,17 @@ export function newPool(url: string, max: number, onError: (err: Error) => void,
   return pool;
 }
 
+export interface TxOptions {
+  /** One consistent read-only snapshot for the whole transaction (REPEATABLE READ READ ONLY). */
+  snapshot?: boolean;
+}
+
 /** Runs fn in one transaction with app.tenant_id set for that transaction only. */
-export async function inTenant<T>(pool: Pool, tenantID: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+export async function inTenant<T>(pool: Pool, tenantID: string, fn: (tx: Tx) => Promise<T>, opts: TxOptions = {}): Promise<T> {
   const client = await pool.connect();
   let broken = false;
   try {
-    await client.query("BEGIN");
+    await client.query(opts.snapshot === true ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN");
     // Bounded waits: a stuck lock holder fails this transaction (55P03, retried) instead of
     // holding a consumer partition or an API request forever.
     await client.query(

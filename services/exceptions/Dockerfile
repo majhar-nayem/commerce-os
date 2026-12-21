@@ -11,7 +11,7 @@ COPY contracts/gen/ts contracts/gen/ts
 COPY services/exceptions services/exceptions
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm-store \
     pnpm config set store-dir /pnpm-store && pnpm install --frozen-lockfile --ignore-scripts
-RUN pnpm --filter @commerceos/money build && pnpm --filter @commerceos/exceptions build
+RUN pnpm --filter "@commerceos/exceptions..." build
 # A self-contained copy of the service with its production dependencies only.
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm-store \
     pnpm --filter @commerceos/exceptions deploy --prod /out

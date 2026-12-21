@@ -4,7 +4,7 @@ The open-source commerce platform that can prove where every unit of money went:
 
 Adopt the whole store, or run just the reconciliation engine (**CommerceOS Reconcile**: a CLI on CSV exports or a self-hosted service) alongside the store you already have.
 
-> **Status: implementation, service by service.** The specification in [`docs/spec`](docs/spec/README.md) is the source of truth (Batch B3 complete: workflows WF-01..WF-41 cite the SQL and NoSQL tests where a rule is validated). Built so far: [`ingestion`](services/ingestion/README.md) and [`recon`](services/recon/README.md) with the `cos` CLI (Go), the deterministic [matching engine](libs/go/recon), [`exceptions`](services/exceptions/README.md) (TypeScript), the shared money libraries ([Go](libs/go/money), [TypeScript](libs/ts/money)) and the [event contracts](contracts/proto). Next: platform.
+> **Status: implementation, service by service.** The specification in [`docs/spec`](docs/spec/README.md) is the source of truth (Batch B3 complete: workflows WF-01..WF-41 cite the SQL and NoSQL tests where a rule is validated). Built so far: [`ingestion`](services/ingestion/README.md) and [`recon`](services/recon/README.md) with the `cos` CLI (Go), the deterministic [matching engine](libs/go/recon), [`exceptions`](services/exceptions/README.md) and [`platform`](services/platform/README.md) (identity, tenancy and the audit chain; TypeScript), the shared money libraries ([Go](libs/go/money), [TypeScript](libs/ts/money)) and the [event contracts](contracts/proto). Next: catalog.
 
 - Specification index: [docs/spec/README.md](docs/spec/README.md)
 - Architecture decision records: [docs/adr](docs/adr/README.md) *(ADR-001–003 now; the full set in batch G)*

@@ -66,7 +66,7 @@ docker run --rm --network "$NET" \
     npm install --global --silent --no-fund --no-audit pnpm@9.15.9
     pnpm config set store-dir /pnpm-store >/dev/null
     pnpm install --frozen-lockfile --ignore-scripts --reporter=silent
-    pnpm --filter @commerceos/money build >/dev/null
+    pnpm --filter "@commerceos/exceptions^..." build >/dev/null
     cd services/exceptions
     pnpm exec vitest run test/integration "$@"
   ' integration "$@"

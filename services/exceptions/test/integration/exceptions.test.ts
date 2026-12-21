@@ -10,7 +10,7 @@ import pg from "pg";
 import { pino } from "pino";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { newPool, type Pool } from "../../src/db.js";
+import { newPool, type Pool } from "@commerceos/runtime";
 import { buildApi } from "../../src/http.js";
 import { FSObjects } from "../../src/objects.js";
 import { ReconClient } from "../../src/recon-client.js";

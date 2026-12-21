@@ -35,6 +35,12 @@ export class Relay {
   private readonly idleMs: number;
 
   constructor(private readonly o: RelayOptions) {
+    // Each shard holds one pooled connection (and its advisory lock) for as long as it runs: a smaller
+    // pool would leave shards waiting forever and their events unpublished.
+    const max = (o.pool as { options?: { max?: number } }).options?.max;
+    if (max !== undefined && max < SHARDS) {
+      throw new Error(`the relay needs a pool of at least ${SHARDS} connections (one per shard); this one has ${max}`);
+    }
     this.batch = o.batch ?? 500;
     this.idleMs = o.idleMs ?? 200;
   }
