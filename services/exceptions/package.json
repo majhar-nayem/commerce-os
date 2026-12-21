@@ -19,6 +19,7 @@
     "@bufbuild/protobuf": "2.17.0",
     "@commerceos/contracts": "workspace:*",
     "@commerceos/money": "workspace:*",
+    "@commerceos/runtime": "workspace:*",
     "@platformatic/kafka": "2.23.0",
     "fastify": "5.12.10",
     "pg": "8.23.1",

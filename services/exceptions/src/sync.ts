@@ -10,7 +10,7 @@ import {
   FindingsSyncedSchema,
 } from "@commerceos/contracts/exceptions/v1/events";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
-import { inTenant, type Pool, type Tx } from "./db.js";
+import { inTenant, type Pool, type Tx } from "@commerceos/runtime";
 import { appendOutbox, event, EventType, type Meta, type OutboxRow } from "./events.js";
 import { FindingsError, parseFindings, stage, type Staged } from "./findings.js";
 import type { ObjectReader } from "./objects.js";

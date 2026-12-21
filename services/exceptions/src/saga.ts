@@ -7,7 +7,7 @@
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { ResolutionApplyingSchema } from "@commerceos/contracts/exceptions/v1/events";
 import type { Logger } from "pino";
-import { inTenant, type Pool, type Tx } from "./db.js";
+import { inTenant, type Pool, type Tx } from "@commerceos/runtime";
 import { appendOutbox, event, EventType } from "./events.js";
 import { DIRECTIVE_KIND, isEngineKind, type ResolutionKind } from "./model.js";
 import type { DirectiveRequest, ReconDirectives } from "./recon-client.js";

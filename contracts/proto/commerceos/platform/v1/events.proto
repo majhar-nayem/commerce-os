@@ -1,0 +1,96 @@
+// Facts published by the platform service (Part 05 §5.4, §5.9). Every message travels inside
+// commerceos.events.v1.Envelope, keyed by tenant_id so one tenant's changes stay in order.
+//
+// Topic platform.tenancy.v1: the tenancy state every service replicates into its replica_* tables
+// (db/shared/0001_tenancy_replica.sql). Each message carries the whole current state of one row and
+// its `version`; a projector applies it only when the version is newer than the one it holds, so
+// redelivery and reordering are harmless.
+//
+// Topic platform.audit.v1: audit entries from every service, appended to the tenant's hash chain by
+// the audit writer (INV-A-1..3).
+//
+// Identifiers, codes and settings only: never names, e-mail addresses, secrets or token material.
+syntax = "proto3";
+
+package commerceos.platform.v1;
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/platform/v1;platformv1";
+
+// type commerceos.platform.tenant.created.v1 (WF-02). Followed by a TenantSettingsChanged.
+message TenantCreated {
+  string tenant_id = 1;
+  string slug = 2;
+}
+
+// type commerceos.platform.tenant.settings_changed.v1 → replica_tenant_settings.
+message TenantSettingsChanged {
+  string tenant_id = 1;
+  // "active", "suspended" or "offboarding".
+  string status = 2;
+  int64 tolerance_ceiling_abs_minor = 3;
+  int32 tolerance_ceiling_bps = 4;
+  bool require_rule_approval = 5;
+  int64 version = 6;
+}
+
+// type commerceos.platform.merchant.changed.v1 → replica_merchants.
+message MerchantChanged {
+  string merchant_id = 1;
+  // IANA time zone, e.g. "Asia/Dhaka".
+  string timezone = 2;
+  string reporting_currency = 3;
+  int64 approval_threshold_minor = 4;
+  int64 review_variance_threshold_minor = 5;
+  // "active", "suspended" or "archived".
+  string status = 6;
+  int64 version = 7;
+}
+
+// type commerceos.platform.provider_account.changed.v1 → replica_provider_accounts.
+message ProviderAccountChanged {
+  string account_id = 1;
+  string merchant_id = 2;
+  string provider = 3;
+  // "psp", "wallet", "bank" or "order_source".
+  string account_kind = 4;
+  // Empty for a multi-currency order source.
+  string currency = 5;
+  // Empty for an order source.
+  string settlement_tz = 6;
+  // "active" or "disabled".
+  string status = 7;
+  int64 version = 8;
+}
+
+// type commerceos.platform.role_binding.changed.v1 → replica_role_bindings. A grant is version 1,
+// its revocation version 2; a revoked binding never becomes active again (a new grant is a new id).
+message RoleBindingChanged {
+  string binding_id = 1;
+  // "user" or "api_key".
+  string principal_type = 2;
+  string principal_id = 3;
+  string role = 4;
+  // Empty: every merchant of the tenant.
+  string merchant_id = 5;
+  bool revoked = 6;
+  int64 version = 7;
+}
+
+// type commerceos.platform.audit.recorded.v1 on platform.audit.v1: one audit entry requested by the
+// envelope's `source` service for the envelope's tenant and merchant, at the envelope's occurred_at.
+// The audit writer accepts an action only from the service it names (its first segment), so no
+// service can write another's entries (INV-A-3).
+message AuditRecorded {
+  // "user", "api_key", "service" or "system".
+  string actor_type = 1;
+  string actor_id = 2;
+  // "<service>.<subject>.<verb>", e.g. "platform.role_binding.granted".
+  string action = 3;
+  string subject_type = 4;
+  string subject_id = 5;
+  string request_id = 6;
+  // Empty when not known.
+  string client_ip = 7;
+  // A JSON object of identifiers and codes describing the change (before/after references).
+  string details_json = 8;
+}

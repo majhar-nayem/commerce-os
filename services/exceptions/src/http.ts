@@ -6,7 +6,7 @@ import { timingSafeEqual, createHash } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { Logger } from "pino";
 import { v4 as uuidv4 } from "uuid";
-import { inTenant, sqlState, type Pool, type Tx } from "./db.js";
+import { inTenant, sqlState, type Pool, type Tx } from "@commerceos/runtime";
 import { UUID_RE, type Principal } from "./model.js";
 import * as wf from "./workflow.js";
 

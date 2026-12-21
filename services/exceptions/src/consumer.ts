@@ -12,11 +12,10 @@ import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
 import { RunCompletedSchema, RunMode } from "@commerceos/contracts/recon/v1/events";
 import type { Logger } from "pino";
-import { sqlState } from "./db.js";
 import { FindingsError } from "./findings.js";
 import { UUID_RE } from "./model.js";
 import { ObjectError } from "./objects.js";
-import { sleep } from "./relay.js";
+import { sleep, sqlState } from "@commerceos/runtime";
 import { syncRun, type RunCompletedFact, type SyncDeps, type SyncOutcome } from "./sync.js";
 
 export const RUNS_TOPIC = "recon.runs.v1";
