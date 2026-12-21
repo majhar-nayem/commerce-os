@@ -1,0 +1,34 @@
+{
+  "name": "@commerceos/exceptions",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CommerceOS exceptions service: finding sync, the exception workflow and the resolution saga (Part 05 \u00a75.7).",
+  "type": "module",
+  "main": "dist/main.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "vitest run test/unit",
+    "test:integration": "vitest run test/integration",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@commerceos/contracts": "workspace:*",
+    "@commerceos/money": "workspace:*",
+    "@platformatic/kafka": "2.23.0",
+    "fastify": "5.12.10",
+    "pg": "8.23.1",
+    "pino": "10.4.0",
+    "uuid": "14.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}
