@@ -1,0 +1,142 @@
+// Facts published by the exceptions service (Part 05 §5.7.6) on topic exceptions.v1, inside
+// commerceos.events.v1.Envelope, keyed by merchant_id so one merchant's exception lifecycle stays in
+// order. Identifiers, amounts and states only: never comments, notes or personal data.
+syntax = "proto3";
+
+package commerceos.exceptions.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/exceptions/v1;exceptionsv1";
+
+// type commerceos.exceptions.exception.opened.v1: a finding with no open exception (E1, WF-11).
+message ExceptionOpened {
+  string exception_id = 1;
+  string merchant_id = 2;
+  string scope_id = 3;
+  // Hex SHA-256 identity of the problem across runs.
+  string fingerprint = 4;
+  // One of the exception types of Part 05 §5.7.2, e.g. "unmatched_order".
+  string type = 5;
+  string severity = 6;
+  int64 amount_minor = 7;
+  string currency = 8;
+  string run_id = 9;
+  google.protobuf.Timestamp opened_at = 10;
+}
+
+// type commerceos.exceptions.exception.occurred.v1: a later run saw an open exception again with a
+// different amount or severity. A run that sees it unchanged adds an occurrence row and no event.
+message ExceptionOccurred {
+  string exception_id = 1;
+  string merchant_id = 2;
+  string run_id = 3;
+  string severity = 4;
+  int64 amount_minor = 5;
+  string currency = 6;
+  int32 age_days = 7;
+}
+
+// type commerceos.exceptions.exception.reopened.v1: a closed exception came back, because its
+// fingerprint reappeared in a run or a person reopened it.
+message ExceptionReopened {
+  string exception_id = 1;
+  string merchant_id = 2;
+  // "fingerprint_reappeared" or "reopened_by_user".
+  string cause = 3;
+  // The run that showed it again; empty when a person reopened it.
+  string run_id = 4;
+}
+
+// type commerceos.exceptions.exception.assigned.v1.
+message ExceptionAssigned {
+  string exception_id = 1;
+  string merchant_id = 2;
+  string assignee_user_id = 3;
+}
+
+// type commerceos.exceptions.exception.resolved.v1 (INV-E-5: only by an observed effect).
+message ExceptionResolved {
+  string exception_id = 1;
+  string merchant_id = 2;
+  // "resolved_by_reconciliation" or "resolved_by_resolution".
+  string closed_reason = 3;
+  // The run whose result showed the problem gone; empty for a resolution with no engine effect.
+  string run_id = 4;
+  string resolution_id = 5;
+}
+
+// type commerceos.exceptions.exception.dismissed.v1.
+message ExceptionDismissed {
+  string exception_id = 1;
+  string merchant_id = 2;
+  string resolution_id = 3;
+  google.protobuf.Timestamp suppressed_until = 4;
+}
+
+// type commerceos.exceptions.findings.synced.v1: one per live run synced, with what changed.
+message FindingsSynced {
+  string run_id = 1;
+  string scope_id = 2;
+  string merchant_id = 3;
+  int32 findings = 4;
+  int32 opened = 5;
+  int32 occurred = 6;
+  int32 reopened = 7;
+  int32 auto_resolved = 8;
+  int32 suppressed = 9;
+  // Resolutions whose effect this run showed, and those it showed not to have worked.
+  int32 resolutions_applied = 10;
+  int32 resolutions_failed = 11;
+}
+
+// type commerceos.exceptions.resolution.proposed.v1.
+message ResolutionProposed {
+  string resolution_id = 1;
+  string exception_id = 2;
+  string merchant_id = 3;
+  // One of the resolution kinds of Part 05 §5.7.4.
+  string kind = 4;
+  bool requires_approval = 5;
+  string proposed_by = 6;
+  // "ai:<investigation id>" when an AI investigation suggested it (INV-E-6); empty otherwise.
+  string suggested_by = 7;
+}
+
+// type commerceos.exceptions.resolution.approved.v1.
+message ResolutionApproved {
+  string resolution_id = 1;
+  string exception_id = 2;
+  string merchant_id = 3;
+  string approved_by = 4;
+}
+
+// type commerceos.exceptions.resolution.rejected.v1: rejected by an approver, or withdrawn by its
+// proposer before approval.
+message ResolutionRejected {
+  string resolution_id = 1;
+  string exception_id = 2;
+  string merchant_id = 3;
+  string rejected_by = 4;
+  bool withdrawn = 5;
+}
+
+// type commerceos.exceptions.resolution.applying.v1: the saga started (S2); for an engine-effect
+// kind the directive is recorded in recon next.
+message ResolutionApplying {
+  string resolution_id = 1;
+  string exception_id = 2;
+  string merchant_id = 3;
+  string kind = 4;
+  google.protobuf.Timestamp saga_deadline = 5;
+}
+
+// type commerceos.exceptions.resolution.failed.v1: the saga was compensated (its directive revoked)
+// and the exception went back to investigating.
+message ResolutionFailed {
+  string resolution_id = 1;
+  string exception_id = 2;
+  string merchant_id = 3;
+  // e.g. "deadline_passed", "effect_not_observed", "run_failed", "directive_refused".
+  string failure_code = 4;
+}
