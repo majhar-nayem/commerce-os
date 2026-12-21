@@ -167,6 +167,13 @@ SELECT pg_temp.expect_fail('a revision cannot drop a tender an earlier revision 
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000bc', '2026-12-05 10:00+00',
        1, 'provider', '00000000-0000-7000-8000-0000000000d1', 'pi_1', 10000, 5000, 500, 'BDT')$q$);
 
+-- Built-in CSV profiles are seeded by migration 0002, each with the hash of its definition.
+SELECT pg_temp.expect_eq('the built-in profiles are seeded with one version each',
+  (SELECT count(*) FROM csv_profiles p JOIN csv_profile_versions v ON v.profile_id = p.id
+    WHERE p.tenant_id IS NULL AND v.version = 1), 4);
+SELECT pg_temp.expect_eq('a built-in definition hash is the SHA-256 of its jsonb text',
+  (SELECT count(*) FROM csv_profile_versions
+    WHERE tenant_id IS NULL AND definition_hash <> sha256(convert_to(definition::text, 'UTF8'))), 0);
 -- RLS: built-in CSV profiles visible to every tenant, a tenant's own profiles only to it.
 INSERT INTO csv_profiles (tenant_id, name, provider, source_kind) VALUES
   (NULL, 'stripe-balance-transactions', 'stripe', 'provider_transactions'),
@@ -174,7 +181,34 @@ INSERT INTO csv_profiles (tenant_id, name, provider, source_kind) VALUES
 GRANT USAGE ON SCHEMA public TO app_rw;
 SET ROLE app_rw;
 SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
-SELECT pg_temp.expect_eq('tenant A sees built-in profile but not tenant B''s', (SELECT count(*) FROM csv_profiles), 1);
+SELECT pg_temp.expect_eq('tenant A sees the five built-in profiles but not tenant B''s', (SELECT count(*) FROM csv_profiles), 5);
+SELECT pg_temp.expect_eq('tenant A sees the seeded built-in versions', (SELECT count(*) FROM csv_profile_versions), 4);
+SELECT pg_temp.expect_fail('the runtime role cannot write a built-in profile',
+  $q$INSERT INTO csv_profiles (tenant_id, name, provider, source_kind) VALUES (NULL, 'forged', 'generic', 'orders')$q$);
+SELECT pg_temp.expect_fail('a tenant cannot add a version to a built-in profile',
+  $q$INSERT INTO csv_profile_versions (profile_id, version, tenant_id, definition, definition_hash, created_by)
+     VALUES ('00000000-0000-7000-8000-0000000c0001', 99, app_current_tenant(), '{}', sha256('x'::bytea), 'test')$q$);
+SELECT pg_temp.expect_fail('the runtime role cannot write a built-in version',
+  $q$INSERT INTO csv_profile_versions (profile_id, version, tenant_id, definition, definition_hash, created_by)
+     VALUES ('00000000-0000-7000-8000-0000000c0001', 99, NULL, '{}', sha256('x'::bytea), 'test')$q$);
 SELECT pg_temp.expect_eq('tenant A sees its capture through the partitioned parent', (SELECT count(*) FROM provider_transactions), 1);
+-- Partitions on demand (migration 0003): the runtime role gets them through one bounded function only.
+SELECT pg_temp.expect_eq('an import of older data creates the partitions of its table and months only',
+  ensure_record_partitions('provider_transactions', ARRAY['2019-03-15', '2019-03-02', '2019-07-31']::date[]), 2);
+SELECT pg_temp.expect_eq('creating record partitions twice creates nothing',
+  ensure_record_partitions('provider_transactions', ARRAY['2019-03-01', '2019-07-01']::date[]), 0);
+SELECT pg_temp.expect_eq('a month between two imported months is not created',
+  (SELECT count(*) FROM pg_class WHERE relname = 'provider_transactions_p201905'), 0);
+SELECT pg_temp.expect_eq('another record table gets no partition it did not ask for',
+  (SELECT count(*) FROM pg_class WHERE relname = 'orders_p201903'), 0);
+SELECT pg_temp.expect_fail('only the three partitioned record tables',
+  $q$SELECT ensure_record_partitions('outbox_events', ARRAY['2019-03-01']::date[])$q$);
+SELECT pg_temp.expect_fail('record partitions are not created before 2000',
+  $q$SELECT ensure_record_partitions('orders', ARRAY['1999-12-01']::date[])$q$);
+SELECT pg_temp.expect_fail('record partitions are not created more than a year ahead',
+  $q$SELECT ensure_record_partitions('orders', ARRAY[(current_date + interval '2 years')::date])$q$);
+SELECT pg_temp.expect_fail('at most 12 months per call',
+  $q$SELECT ensure_record_partitions('orders', ARRAY(SELECT ('2005-01-01'::date + make_interval(months => i))::date FROM generate_series(0, 12) i))$q$);
+SELECT pg_temp.expect_fail('the runtime role still cannot run DDL', $q$CREATE TABLE forged_partition (id int)$q$);
 RESET app.tenant_id;
 RESET ROLE;

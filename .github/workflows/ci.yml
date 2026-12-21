@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: go (fmt, vet, unit, contracts drift)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: unit tests
+        run: |
+          docker run --rm -v "$PWD":/src -w /src golang:1.27-alpine sh -euc '
+            test -z "$(gofmt -l libs services contracts/gen)" || { gofmt -l libs services contracts/gen; exit 1; }
+            go vet ./libs/go/money/... ./libs/go/objectstore/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/ingestion/... ./services/recon/...
+            go vet -tags integration ./services/ingestion/... ./services/recon/...
+            go test -count=1 ./libs/go/money/... ./libs/go/objectstore/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/ingestion/... ./services/recon/...
+            cd examples/recon && go run ../../services/recon/cmd/cos reconcile reconcile.json --out /tmp/report \
+              && go run ../../services/recon/cmd/cos replay /tmp/report/manifest.json'
+      - name: generated contracts are current
+        run: |
+          ./contracts/generate.sh
+          git diff --exit-code -- contracts/gen
+
+  schema:
+    name: schema invariants (PostgreSQL 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./db/validate.sh --concurrency
+      # The NoSQL invariants are Python tests run with uv (db/nosql/pyproject.toml, uv.lock).
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: ./db/validate-nosql.sh
+
+  ingestion-integration:
+    name: ingestion integration (PostgreSQL 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/ingestion/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/ingestion/Dockerfile -t commerceos/ingestion:ci .
+
+  recon-integration:
+    name: recon integration (PostgreSQL 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/recon/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/recon/Dockerfile -t commerceos/recon:ci .

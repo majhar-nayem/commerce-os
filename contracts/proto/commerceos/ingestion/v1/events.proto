@@ -1,0 +1,60 @@
+// Facts published by the ingestion service (Part 05 §5.5) on topics ingestion.imports.v1 and
+// ingestion.records.v1, inside commerceos.events.v1.Envelope. Identifiers only: no personal data.
+syntax = "proto3";
+
+package commerceos.ingestion.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/ingestion/v1;ingestionv1";
+
+enum SourceKind {
+  SOURCE_KIND_UNSPECIFIED = 0;
+  SOURCE_KIND_ORDERS = 1;
+  SOURCE_KIND_PROVIDER_TRANSACTIONS = 2;
+  SOURCE_KIND_PAYOUTS = 3;
+  SOURCE_KIND_BANK_STATEMENT = 4;
+}
+
+// type commerceos.ingestion.import.committed.v1, topic ingestion.imports.v1, key merchant_id.
+message ImportCommitted {
+  string import_id = 1;
+  string merchant_id = 2;
+  string provider_account_id = 3;
+  SourceKind source_kind = 4;
+  // Global commit order: the input watermark for reconciliation runs.
+  int64 commit_seq = 5;
+  // Hex SHA-256 of the content-addressed snapshot (INV-I-5) and where it is stored.
+  string snapshot_hash = 6;
+  string snapshot_uri = 7;
+  // INV-I-3: rows_total = records_created + records_unchanged + records_revised + error_count.
+  int32 rows_total = 8;
+  int32 records_created = 9;
+  int32 records_unchanged = 10;
+  int32 records_revised = 11;
+  int32 error_count = 12;
+  google.protobuf.Timestamp committed_at = 13;
+}
+
+// type commerceos.ingestion.import.failed.v1, topic ingestion.imports.v1, key merchant_id.
+message ImportFailed {
+  string import_id = 1;
+  string merchant_id = 2;
+  string provider_account_id = 3;
+  SourceKind source_kind = 4;
+  string failure_code = 5;
+}
+
+// type commerceos.ingestion.record.revised.v1, topic ingestion.records.v1, key merchant_id.
+// Published only for a record that already existed (M8.2).
+message RecordRevised {
+  // "order" | "provider_transaction" | "payout" | "bank_statement_line".
+  string record_kind = 1;
+  string account_id = 2;
+  string external_id = 3;
+  string previous_record_id = 4;
+  string record_id = 5;
+  int32 revision = 6;
+  string import_id = 7;
+  string merchant_id = 8;
+}

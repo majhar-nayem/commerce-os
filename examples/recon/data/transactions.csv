@@ -1,0 +1,5 @@
+id,created_at,type,amount,fee,net,settlement_date,payout_id,order_reference,payment_reference,description,currency
+ch_001,2026-12-01T09:13:10Z,capture,1250.50,-36.27,1214.23,2026-12-03,po_501,ORD-1001,,,BDT
+ch_002,2026-12-01T10:41:02Z,capture,480.00,-13.92,466.08,2026-12-03,po_501,ORD-1002,,,BDT
+ch_003,2026-12-01T13:06:45Z,capture,2199.50,-63.79,2135.71,2026-12-03,po_501,ORD-1003,,,BDT
+ch_004,2026-12-02T11:00:00Z,capture,75.00,-2.18,72.82,2026-12-04,po_502,ORD-9999,,,BDT

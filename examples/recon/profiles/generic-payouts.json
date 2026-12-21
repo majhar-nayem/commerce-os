@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "source_kind": "payouts",
+  "delimiter": ",",
+  "decimal_mark": ".",
+  "excess_precision": "reject",
+  "timezone": "UTC",
+  "datetime_format": "rfc3339",
+  "date_format": "iso_date",
+  "currency": {
+    "column": "currency"
+  },
+  "columns": {
+    "external_id": "id",
+    "initiated_at": "created_at",
+    "amount": "amount",
+    "status": "status",
+    "arrival_date": "arrival_date",
+    "reported_member_count": "transaction_count"
+  },
+  "negate": [
+    "amount"
+  ],
+  "status_map": {
+    "pending": "pending",
+    "in_transit": "in_transit",
+    "paid": "paid",
+    "failed": "failed",
+    "canceled": "canceled"
+  },
+  "max_error_rate_bps": 100
+}

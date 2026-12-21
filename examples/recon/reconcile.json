@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "scope": "demo-shop",
+  "as_of": "2026-12-10T00:00:00Z",
+  "rules": "rules.json",
+  "tolerance_ceiling": {"abs_minor": 10000, "bps": 100},
+  "inputs": [
+    {"account": "shop", "profile": "profiles/generic-orders.json", "file": "data/orders.csv"},
+    {"account": "psp", "profile": "profiles/generic-provider-transactions.json", "file": "data/transactions.csv"},
+    {"account": "psp", "profile": "profiles/generic-payouts.json", "file": "data/payouts.csv"},
+    {"account": "bank", "profile": "profiles/generic-bank-statement.json", "file": "data/bank.csv"}
+  ]
+}

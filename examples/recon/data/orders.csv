@@ -1,0 +1,5 @@
+order_id,ordered_at,total,status,payment_reference,customer_reference,currency
+ORD-1001,2026-12-01T09:12:00Z,1250.50,paid,,,BDT
+ORD-1002,2026-12-01T10:40:00Z,480.00,paid,,,BDT
+ORD-1003,2026-12-01T13:05:00Z,2200.00,paid,,,BDT
+ORD-1004,2026-12-02T08:30:00Z,99.99,paid,,,BDT

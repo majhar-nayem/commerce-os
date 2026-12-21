@@ -1,0 +1,12 @@
+go 1.27
+
+use (
+	./contracts/gen/go
+	./libs/go/money
+	./libs/go/objectstore
+	./libs/go/outbox
+	./libs/go/recon
+	./libs/go/records
+	./services/ingestion
+	./services/recon
+)

@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "source_kind": "orders",
+  "delimiter": ",",
+  "decimal_mark": ".",
+  "excess_precision": "reject",
+  "timezone": "UTC",
+  "datetime_format": "rfc3339",
+  "date_format": "iso_date",
+  "currency": {
+    "column": "currency"
+  },
+  "columns": {
+    "external_id": "order_id",
+    "ordered_at": "ordered_at",
+    "amount": "total",
+    "merchant_status": "status",
+    "payment_reference": "payment_reference",
+    "customer_ref": "customer_reference"
+  },
+  "max_error_rate_bps": 100
+}
