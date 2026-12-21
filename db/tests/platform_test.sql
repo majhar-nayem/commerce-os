@@ -136,3 +136,89 @@ SELECT pg_temp.expect_eq('the app role still cannot read another tenant''s keys 
   (SELECT count(*) FROM api_keys), 0);
 RESET app.tenant_id;
 RESET ROLE;
+
+-- Runtime additions (0004): invitations, sign-in lookups, bootstrap state, audit partitions.
+INSERT INTO users (tenant_id, id, email, display_name, status) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000c2', 'new@example.com', 'New', 'invited');
+SELECT pg_temp.expect_eq('an invited user needs no OIDC identity yet',
+  (SELECT count(*) FROM users WHERE id = '00000000-0000-7000-8000-0000000000c2' AND oidc_subject IS NULL), 1);
+SELECT pg_temp.expect_fail('an active user must have an OIDC identity',
+  $q$UPDATE users SET status = 'active' WHERE id = '00000000-0000-7000-8000-0000000000c2'$q$);
+SELECT pg_temp.expect_fail('an identity is an issuer and a subject together',
+  $q$UPDATE users SET oidc_subject = 'half' WHERE id = '00000000-0000-7000-8000-0000000000c2'$q$);
+INSERT INTO user_invitations (tenant_id, user_id, token_hash, expires_at) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000c2', sha256('invite-1'), now() + interval '72 hours');
+SELECT pg_temp.expect_fail('a user has at most one open invitation',
+  $q$INSERT INTO user_invitations (tenant_id, user_id, token_hash, expires_at) VALUES
+     ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000c2', sha256('invite-2'), now() + interval '72 hours')$q$);
+SELECT pg_temp.expect_fail('an invitation is accepted or revoked, not both',
+  $q$UPDATE user_invitations SET accepted_at = now(), revoked_at = now() WHERE token_hash = sha256('invite-1')$q$);
+INSERT INTO platform_bootstrap (spent_for_tenant) VALUES ('00000000-0000-7000-8000-00000000000a');
+SELECT pg_temp.expect_fail('the bootstrap token is spent once per installation',
+  $q$INSERT INTO platform_bootstrap (spent_for_tenant) VALUES ('00000000-0000-7000-8000-00000000000b')$q$);
+
+INSERT INTO users (tenant_id, id, email, display_name, status) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000c3', 'withdrawn@example.com', 'Withdrawn', 'invited');
+UPDATE users SET status = 'disabled' WHERE id = '00000000-0000-7000-8000-0000000000c3';
+SELECT pg_temp.expect_eq('an invited user can be disabled without ever having an identity',
+  (SELECT count(*) FROM users WHERE id = '00000000-0000-7000-8000-0000000000c3' AND status = 'disabled' AND oidc_subject IS NULL), 1);
+
+SET ROLE app_rw;
+RESET app.tenant_id;
+SELECT pg_temp.expect_eq('sign-in finds a tenant by slug before any tenant is known',
+  (SELECT count(*) FROM auth_lookup_tenant('tenant-b')), 1);
+SELECT pg_temp.expect_eq('sign-in finds the tenants of an OIDC identity',
+  (SELECT count(*) FROM auth_lookup_user('https://idp', 'u1')), 1);
+SELECT pg_temp.expect_eq('sign-in finds nothing for an unknown identity',
+  (SELECT count(*) FROM auth_lookup_user('https://idp', 'nobody')), 0);
+SELECT pg_temp.expect_eq('an invitation is found only by its exact token hash',
+  (SELECT count(*) FROM auth_lookup_invitation(sha256('invite-1'))) * 10
+    + (SELECT count(*) FROM auth_lookup_invitation(sha256('invite-x'))), 10);
+SELECT pg_temp.expect_eq('without a tenant the app role reads no users or invitations directly',
+  (SELECT count(*) FROM users) + (SELECT count(*) FROM user_invitations), 0);
+SELECT pg_temp.expect_eq('the audit writer can make sure audit partitions exist',
+  (SELECT ensure_audit_partitions() >= 0)::int, 1);
+SELECT pg_temp.expect_fail('the app role runs no other DDL',
+  $q$CREATE TABLE audit_log_p209901 PARTITION OF audit_log FOR VALUES FROM ('2099-01-01') TO ('2099-02-01')$q$);
+RESET ROLE;
+
+-- The chain's shape is enforced by the database (0004), whoever writes.
+INSERT INTO audit_chain_heads (tenant_id) VALUES ('00000000-0000-7000-8000-00000000000b')
+  ON CONFLICT DO NOTHING;
+INSERT INTO tenants (id, slug, name) VALUES ('00000000-0000-7000-8000-00000000000c', 'tenant-c', 'Tenant C');
+SELECT pg_temp.expect_fail('a new chain head starts empty',
+  $q$INSERT INTO audit_chain_heads (tenant_id, last_seq) VALUES ('00000000-0000-7000-8000-00000000000c', 5)$q$);
+SELECT pg_temp.expect_fail('an audit entry must be the head''s next one',
+  $q$INSERT INTO audit_log (tenant_id, seq, occurred_at, event_id, actor_type, actor_id, action, subject_type, subject_id,
+                            source_service, prev_hash, hash)
+     SELECT tenant_id, last_seq + 2, now(), uuidv7(), 'system', 's', 'platform.test.x', 't', 'x', 'platform', last_hash, sha256('a')
+       FROM audit_chain_heads WHERE tenant_id = '00000000-0000-7000-8000-00000000000b'$q$);
+SELECT pg_temp.expect_fail('an audit entry must link to the head''s hash',
+  $q$INSERT INTO audit_log (tenant_id, seq, occurred_at, event_id, actor_type, actor_id, action, subject_type, subject_id,
+                            source_service, prev_hash, hash)
+     SELECT tenant_id, last_seq + 1, now(), uuidv7(), 'system', 's', 'platform.test.x', 't', 'x', 'platform', sha256('x'), sha256('a')
+       FROM audit_chain_heads WHERE tenant_id = '00000000-0000-7000-8000-00000000000b'$q$);
+-- An append and its head move are one transaction, as the writer makes them.
+BEGIN;
+INSERT INTO audit_log (tenant_id, seq, occurred_at, event_id, actor_type, actor_id, action, subject_type, subject_id,
+                       source_service, prev_hash, hash)
+SELECT tenant_id, last_seq + 1, now(), uuidv7(), 'system', 's', 'platform.test.x', 't', 'x', 'platform', last_hash, sha256('a')
+  FROM audit_chain_heads WHERE tenant_id = '00000000-0000-7000-8000-00000000000b';
+SELECT pg_temp.expect_fail('the head''s next entry is appended once (no fork before the head moves)',
+  $q$INSERT INTO audit_log (tenant_id, seq, occurred_at, event_id, actor_type, actor_id, action, subject_type, subject_id,
+                            source_service, prev_hash, hash)
+     SELECT tenant_id, last_seq + 1, now(), uuidv7(), 'system', 's', 'platform.test.y', 't', 'x', 'platform', last_hash, sha256('c')
+       FROM audit_chain_heads WHERE tenant_id = '00000000-0000-7000-8000-00000000000b'$q$);
+SELECT pg_temp.expect_fail('the head cannot skip ahead of the appended entries',
+  $q$UPDATE audit_chain_heads SET last_seq = last_seq + 2, last_hash = sha256('a')
+      WHERE tenant_id = '00000000-0000-7000-8000-00000000000b'$q$);
+SELECT pg_temp.expect_fail('the head cannot move onto a hash that was not appended',
+  $q$UPDATE audit_chain_heads SET last_seq = last_seq + 1, last_hash = sha256('b')
+      WHERE tenant_id = '00000000-0000-7000-8000-00000000000b'$q$);
+UPDATE audit_chain_heads SET last_seq = last_seq + 1, last_hash = sha256('a')
+ WHERE tenant_id = '00000000-0000-7000-8000-00000000000b';
+COMMIT;
+SELECT pg_temp.expect_eq('the head moves onto the entry just appended',
+  (SELECT count(*) FROM audit_chain_heads WHERE tenant_id = '00000000-0000-7000-8000-00000000000b' AND last_hash = sha256('a')), 1);
+SELECT pg_temp.expect_fail('the head cannot be rewound',
+  $q$UPDATE audit_chain_heads SET last_seq = 0 WHERE tenant_id = '00000000-0000-7000-8000-00000000000b'$q$);
