@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "source_kind": "bank_statement",
+  "delimiter": ",",
+  "decimal_mark": ".",
+  "excess_precision": "reject",
+  "timezone": "UTC",
+  "datetime_format": "rfc3339",
+  "date_format": "iso_date",
+  "currency": {
+    "column": "currency"
+  },
+  "columns": {
+    "booked_date": "date",
+    "amount": "amount",
+    "value_date": "value_date",
+    "description": "description",
+    "counterparty_name": "counterparty",
+    "bank_reference": "reference"
+  },
+  "max_error_rate_bps": 100
+}

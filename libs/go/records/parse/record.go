@@ -24,6 +24,20 @@ type Date struct{ time.Time }
 // MarshalJSON writes YYYY-MM-DD, so content hashes do not depend on a time zone.
 func (d Date) MarshalJSON() ([]byte, error) { return json.Marshal(d.Format(time.DateOnly)) }
 
+// UnmarshalJSON reads YYYY-MM-DD as midnight UTC, the form the parser produces.
+func (d *Date) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	t, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		return err
+	}
+	d.Time = t
+	return nil
+}
+
 // Order is a merchant order as the merchant reported it.
 type Order struct {
 	OrderedAt        time.Time `json:"ordered_at"`
@@ -99,6 +113,9 @@ func (r *Record) PartitionTime() time.Time {
 		return r.BankLine.BookedDate.Time
 	}
 }
+
+// Rehash recomputes the content hash of a record read back from its JSON form (a snapshot).
+func (r *Record) Rehash() error { return r.hash() }
 
 // hash computes the content hash: SHA-256 of the record's canonical JSON. Struct field order is
 // fixed and instants are UTC, so equal content always hashes equally (M8.2).

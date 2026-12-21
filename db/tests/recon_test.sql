@@ -114,3 +114,41 @@ SELECT pg_temp.expect_fail('directives are idempotent per resolution',
       'confirmed by finance lead', 'u1', '00000000-0000-7000-8000-0000000000cc'),
      ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000051', 'force_match', '[{"id":"a"},{"id":"b"}]',
       'confirmed by finance lead', 'u1', '00000000-0000-7000-8000-0000000000cc')$q$);
+
+-- Migration 0002: input snapshots, result partitions on demand, the worker's queue access.
+INSERT INTO input_snapshots (tenant_id, import_id, merchant_id, account_id, source_kind, commit_seq, snapshot_hash,
+                             snapshot_uri, committed_at) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000001a1', '00000000-0000-7000-8000-0000000000a1',
+   '00000000-0000-7000-8000-0000000000d1', 'orders', 41, decode(repeat('ab', 32), 'hex'), 'snapshots/a/ab', now());
+SELECT pg_temp.expect_fail('a commit sequence number is used once (ingestion''s order is global)',
+  $q$INSERT INTO input_snapshots (tenant_id, import_id, merchant_id, account_id, source_kind, commit_seq, snapshot_hash,
+                                  snapshot_uri, committed_at) VALUES
+     ('00000000-0000-7000-8000-00000000000b', gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'orders', 41,
+      decode(repeat('cd', 32), 'hex'), 'snapshots/b/cd', now())$q$);
+
+SET ROLE app_rw;
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
+SELECT pg_temp.expect_eq('another tenant cannot see an input snapshot', (SELECT count(*) FROM input_snapshots), 0);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+SELECT pg_temp.expect_eq('the owner tenant sees its input snapshot', (SELECT count(*) FROM input_snapshots), 1);
+SELECT pg_temp.expect_fail('the runtime role cannot rewrite an input snapshot',
+  $q$UPDATE input_snapshots SET commit_seq = 42$q$);
+SELECT pg_temp.expect_eq('result partitions for the current month are created on demand',
+  (ensure_result_partitions(current_date) >= 0)::int, 1);
+SELECT pg_temp.expect_eq('creating them twice creates nothing', ensure_result_partitions(current_date), 0);
+SELECT pg_temp.expect_eq('a run that waited months in the queue still gets its partitions',
+  (ensure_result_partitions((current_date - interval '3 months')::date) >= 0)::int, 1);
+SELECT pg_temp.expect_fail('result partitions are not created beyond the retention horizon',
+  $q$SELECT ensure_result_partitions((current_date - interval '25 months')::date)$q$);
+SELECT pg_temp.expect_fail('result partitions are not created far ahead',
+  $q$SELECT ensure_result_partitions((current_date + interval '3 months')::date)$q$);
+SELECT pg_temp.expect_fail('the runtime role cannot run DDL itself', $q$CREATE TABLE forged_result (id int)$q$);
+RESET app.tenant_id;
+RESET ROLE;
+
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_eq('the worker role sees runs of every tenant to claim them',
+  (SELECT (count(*) >= 1)::int FROM reconciliation_runs), 1);
+SELECT pg_temp.expect_fail('the worker role cannot write results',
+  $q$INSERT INTO run_diffs VALUES ('00000000-0000-7000-8000-00000000000a', gen_random_uuid(), gen_random_uuid(), 0, 0, 0, '[]', 'x', now())$q$);
+RESET ROLE;

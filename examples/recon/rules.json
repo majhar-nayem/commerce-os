@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "rules": [
+    {"key": "capture_to_order", "priority": 10, "kind": "one_to_one",
+     "left": {"record": "provider_transaction", "txn_kinds": ["capture"]}, "right": {"record": "order"},
+     "block": {"left": "order_reference", "right": "external_id"},
+     "amount": {"left": "amount", "right": "amount", "abs_minor": 100, "bps": 0},
+     "date_window_days": 3, "confidence": "auto"}
+  ],
+  "payouts": {"enabled": true, "bank_window_days": 5}
+}

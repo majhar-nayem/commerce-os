@@ -15,9 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/objectstore"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/parse"
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/profile"
+	"github.com/majhar-nayem/commerce-os/libs/go/objectstore"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
 

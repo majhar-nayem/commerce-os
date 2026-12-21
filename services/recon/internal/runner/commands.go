@@ -1,0 +1,409 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/majhar-nayem/commerce-os/libs/go/recon"
+	"github.com/majhar-nayem/commerce-os/services/recon/internal/store"
+)
+
+// Principal is the caller the gateway asserted.
+type Principal struct {
+	TenantID string
+	Type     string // user | api_key
+	ID       string
+}
+
+func (p Principal) by() string { return p.Type + ":" + p.ID }
+
+// Roles per action (Part 06 roles: viewer < reconciler < rule_author < approver; admin).
+var (
+	ReadRoles      = []string{"viewer", "reconciler", "rule_author", "approver", "integrator", "admin"}
+	RunRoles       = []string{"reconciler", "approver", "admin"}
+	RuleRoles      = []string{"rule_author", "admin"}
+	ScopeRoles     = []string{"admin"}
+	DirectiveRoles = []string{"approver", "admin"}
+)
+
+// Errors the API maps to problems.
+var (
+	ErrNotFound  = errors.New("not found")
+	ErrForbidden = errors.New("forbidden")
+)
+
+// InvalidError is a request the domain refuses (422).
+type InvalidError struct{ Code, Detail string }
+
+func (e *InvalidError) Error() string { return e.Code + ": " + e.Detail }
+
+// ConflictError is a state conflict (409).
+type ConflictError struct{ Detail string }
+
+func (e *ConflictError) Error() string { return e.Detail }
+
+func mapStore(err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return ErrNotFound
+	case errors.Is(err, store.ErrConflict):
+		return &ConflictError{Detail: strings.TrimPrefix(err.Error(), store.ErrConflict.Error()+": ")}
+	case errors.Is(err, store.ErrInvalid):
+		return &InvalidError{Code: "invalid", Detail: strings.TrimPrefix(err.Error(), store.ErrInvalid.Error()+": ")}
+	}
+	return err
+}
+
+// authorize checks a role for the merchant. A caller who may not even read gets not-found, so
+// existence does not leak across merchants.
+func authorize(ctx context.Context, tx store.Tx, p Principal, merchantID string, roles []string) error {
+	ok, err := tx.HasRole(ctx, p.Type, p.ID, merchantID, roles)
+	if err != nil || ok {
+		return err
+	}
+	if slices.Equal(roles, ReadRoles) {
+		return ErrNotFound
+	}
+	if canRead, err := tx.HasRole(ctx, p.Type, p.ID, merchantID, ReadRoles); err != nil {
+		return err
+	} else if !canRead {
+		return ErrNotFound
+	}
+	return ErrForbidden
+}
+
+var namePattern = regexp.MustCompile(`^[\p{L}\p{N} _.\-]{1,100}$`)
+
+// CreateScope creates a scope over provider accounts of one merchant.
+func (s *Service) CreateScope(ctx context.Context, p Principal, merchantID, name string, accounts []string) (store.Scope, error) {
+	if _, err := uuid.Parse(merchantID); err != nil {
+		return store.Scope{}, &InvalidError{"invalid_merchant", "merchant_id must be a UUID"}
+	}
+	if !namePattern.MatchString(name) {
+		return store.Scope{}, &InvalidError{"invalid_name", "name must be 1-100 letters, digits, spaces or _.-"}
+	}
+	if len(accounts) < 1 || len(accounts) > 20 {
+		return store.Scope{}, &InvalidError{"invalid_accounts", "a scope reconciles 1 to 20 accounts"}
+	}
+	norm := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		id, err := uuid.Parse(a)
+		if err != nil {
+			return store.Scope{}, &InvalidError{"invalid_accounts", "account ids must be UUIDs"}
+		}
+		norm = append(norm, id.String())
+	}
+	slices.Sort(norm)
+	if len(slices.Compact(norm)) != len(accounts) {
+		return store.Scope{}, &InvalidError{"invalid_accounts", "account ids must be distinct"}
+	}
+	var sc store.Scope
+	err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
+		if err := authorize(ctx, tx, p, merchantID, ScopeRoles); err != nil {
+			return err
+		}
+		var err error
+		sc, err = tx.CreateScope(ctx, merchantID, name, norm, p.by())
+		return err
+	})
+	return sc, mapStore(err)
+}
+
+// withScope runs fn on a scope the principal may act on with roles.
+func (s *Service) withScope(ctx context.Context, p Principal, scopeID string, roles []string, lock bool,
+	fn func(store.Tx, store.Scope) error) error {
+	if _, err := uuid.Parse(scopeID); err != nil {
+		return ErrNotFound
+	}
+	err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
+		sc, err := tx.GetScope(ctx, scopeID, lock)
+		if err != nil {
+			return err
+		}
+		if err := authorize(ctx, tx, p, sc.MerchantID, roles); err != nil {
+			return err
+		}
+		return fn(tx, sc)
+	})
+	return mapStore(err)
+}
+
+// GetScope reads a scope.
+func (s *Service) GetScope(ctx context.Context, p Principal, id string) (store.Scope, error) {
+	var out store.Scope
+	err := s.withScope(ctx, p, id, ReadRoles, false, func(_ store.Tx, sc store.Scope) error { out = sc; return nil })
+	return out, err
+}
+
+// DraftRuleSet validates a rule-set definition against the tenant's ceiling and stores it as a
+// draft version.
+func (s *Service) DraftRuleSet(ctx context.Context, p Principal, scopeID, name string, definition []byte) (store.RuleSetVersion, error) {
+	if !namePattern.MatchString(name) {
+		return store.RuleSetVersion{}, &InvalidError{"invalid_name", "name must be 1-100 letters, digits, spaces or _.-"}
+	}
+	var out store.RuleSetVersion
+	err := s.withScope(ctx, p, scopeID, RuleRoles, false, func(tx store.Tx, sc store.Scope) error {
+		ceiling, err := tx.Ceiling(ctx)
+		if err != nil {
+			return err
+		}
+		rs, canon, hash, err := recon.ParseRuleSet(definition, ceiling)
+		if err != nil {
+			return &InvalidError{"invalid_rule_set", strings.TrimPrefix(err.Error(), recon.ErrInvalidRuleSet.Error()+": ")}
+		}
+		out, err = tx.CreateRuleSetVersion(ctx, sc.ID, name, rs, canon, hash, p.by())
+		return err
+	})
+	return out, err
+}
+
+// ActivateRuleSet makes a draft the scope's active rules and requests a run with them
+// [OPEN: tenant-required approval before activation, WF-02 step 4].
+func (s *Service) ActivateRuleSet(ctx context.Context, p Principal, versionID string) (store.RuleSetVersion, error) {
+	// Rules decide what auto-matches: a person turns them on, never an API key or an agent.
+	if p.Type != "user" {
+		return store.RuleSetVersion{}, ErrForbidden
+	}
+	if _, err := uuid.Parse(versionID); err != nil {
+		return store.RuleSetVersion{}, ErrNotFound
+	}
+	var out store.RuleSetVersion
+	err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
+		v, err := tx.GetRuleSetVersion(ctx, versionID, false)
+		if err != nil {
+			return err
+		}
+		// Lock order: scope, then version (as everywhere else).
+		sc, err := tx.GetScope(ctx, v.ScopeID, true)
+		if err != nil {
+			return err
+		}
+		if err := authorize(ctx, tx, p, sc.MerchantID, RuleRoles); err != nil {
+			return err
+		}
+		if v, err = tx.GetRuleSetVersion(ctx, versionID, true); err != nil {
+			return err
+		}
+		// The ceiling may have been lowered since the draft was written.
+		ceiling, err := tx.Ceiling(ctx)
+		if err != nil {
+			return err
+		}
+		if _, _, _, err := recon.ParseRuleSet(v.Definition, ceiling); err != nil {
+			return &InvalidError{"invalid_rule_set", strings.TrimPrefix(err.Error(), recon.ErrInvalidRuleSet.Error()+": ")}
+		}
+		if err := tx.ActivateRuleSetVersion(ctx, v, p.by()); err != nil {
+			return err
+		}
+		if _, _, err := tx.RequestRun(ctx, v.ScopeID, s.requestOptions(p.by(), 0)); err != nil {
+			return err
+		}
+		out, err = tx.GetRuleSetVersion(ctx, versionID, false)
+		return err
+	})
+	return out, mapStore(err)
+}
+
+// RequestRun is a manual run (WF-09 A1): no debounce.
+func (s *Service) RequestRun(ctx context.Context, p Principal, scopeID string) (string, string, error) {
+	var id, outcome string
+	err := s.withScope(ctx, p, scopeID, RunRoles, false, func(tx store.Tx, _ store.Scope) error {
+		var err error
+		id, outcome, err = tx.RequestRun(ctx, scopeID, store.RequestOptions{By: p.by()})
+		return err
+	})
+	if err == nil && outcome == store.RequestInactive {
+		return "", outcome, &ConflictError{"the scope is not active or has no active rule set"}
+	}
+	return id, outcome, err
+}
+
+// withRun runs fn on a run the principal may act on.
+func (s *Service) withRun(ctx context.Context, p Principal, runID string, roles []string, fn func(store.Tx, store.Run) error) error {
+	if _, err := uuid.Parse(runID); err != nil {
+		return ErrNotFound
+	}
+	err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
+		r, err := tx.GetRun(ctx, runID, false)
+		if err != nil {
+			return err
+		}
+		merchant, err := tx.MerchantOf(ctx, r.ScopeID)
+		if err != nil {
+			return err
+		}
+		if err := authorize(ctx, tx, p, merchant, roles); err != nil {
+			return err
+		}
+		return fn(tx, r)
+	})
+	return mapStore(err)
+}
+
+// GetRun reads a run.
+func (s *Service) GetRun(ctx context.Context, p Principal, id string) (store.Run, error) {
+	var out store.Run
+	err := s.withRun(ctx, p, id, ReadRoles, func(_ store.Tx, r store.Run) error { out = r; return nil })
+	return out, err
+}
+
+// ListRuns lists a scope's latest runs.
+func (s *Service) ListRuns(ctx context.Context, p Principal, scopeID string, limit int) ([]store.Run, error) {
+	var out []store.Run
+	err := s.withScope(ctx, p, scopeID, ReadRoles, false, func(tx store.Tx, _ store.Scope) error {
+		var err error
+		out, err = tx.ListRuns(ctx, scopeID, limit)
+		return err
+	})
+	return out, err
+}
+
+// CancelRun cancels a queued or running run, then serves any follow-up deferred while it ran.
+func (s *Service) CancelRun(ctx context.Context, p Principal, id string) error {
+	return s.withRun(ctx, p, id, RunRoles, func(tx store.Tx, r store.Run) error {
+		if err := tx.CancelRun(ctx, r.ID); err != nil {
+			return err
+		}
+		return tx.FollowUp(ctx, r.ScopeID, s.requestOptions("system:follow_up", 0))
+	})
+}
+
+var outcomes = []string{"", recon.OutcomeMatched, recon.OutcomeVariance, recon.OutcomeProposed, recon.OutcomeUnmatched,
+	recon.OutcomeDuplicate, recon.OutcomeExcluded}
+
+// ListItems pages a completed run's items.
+func (s *Service) ListItems(ctx context.Context, p Principal, runID string, f store.ItemFilter) ([]recon.Item, error) {
+	if !slices.Contains(outcomes, f.Outcome) {
+		return nil, &InvalidError{"invalid_outcome", "unknown outcome filter"}
+	}
+	if f.After != "" {
+		if _, err := uuid.Parse(f.After); err != nil {
+			return nil, &InvalidError{"invalid_cursor", "after must be a record id"}
+		}
+	}
+	var out []recon.Item
+	err := s.withRun(ctx, p, runID, ReadRoles, func(tx store.Tx, r store.Run) error {
+		if r.Status != "completed" {
+			return &ConflictError{"the run has no results: it is " + r.Status}
+		}
+		var err error
+		out, err = tx.ListItems(ctx, r.ID, r.RequestedAt, f)
+		return err
+	})
+	return out, err
+}
+
+// ListDecompositions reads a completed run's payout decompositions.
+func (s *Service) ListDecompositions(ctx context.Context, p Principal, runID string) ([]recon.Decomposition, error) {
+	var out []recon.Decomposition
+	err := s.withRun(ctx, p, runID, ReadRoles, func(tx store.Tx, r store.Run) error {
+		if r.Status != "completed" {
+			return &ConflictError{"the run has no results: it is " + r.Status}
+		}
+		var err error
+		out, err = tx.ListDecompositions(ctx, r.ID, r.RequestedAt)
+		return err
+	})
+	return out, err
+}
+
+// DirectiveRequest is a manual directive (D4).
+type DirectiveRequest struct {
+	Kind          string
+	Subjects      []string
+	Justification string
+	ResolutionID  string
+	Revokes       string
+}
+
+var directiveKinds = []string{"force_match", "force_unmatch", "accept_variance", "exclude_record", "revoke"}
+
+// RecordDirective appends a directive and requests a run that applies it. Directives change what
+// counts as reconciled, so only a human approver may record one: never an API key, never an
+// automated caller (the AI may propose, a person decides).
+func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID string, d DirectiveRequest) (store.Directive, bool, error) {
+	if p.Type != "user" {
+		return store.Directive{}, false, ErrForbidden
+	}
+	if !slices.Contains(directiveKinds, d.Kind) {
+		return store.Directive{}, false, &InvalidError{"invalid_kind", "kind must be one of " + strings.Join(directiveKinds, ", ")}
+	}
+	if j := strings.TrimSpace(d.Justification); len(j) < 10 || len(j) > 2000 {
+		return store.Directive{}, false, &InvalidError{"invalid_justification", "a justification of 10 to 2000 characters is required"}
+	}
+	want := map[string][2]int{"force_match": {2, 50}, "force_unmatch": {2, 2}, "accept_variance": {2, 50},
+		"exclude_record": {1, 1}, "revoke": {0, 0}}[d.Kind]
+	if len(d.Subjects) < want[0] || len(d.Subjects) > want[1] {
+		return store.Directive{}, false, &InvalidError{"invalid_subjects",
+			fmt.Sprintf("%s takes %d to %d record ids", d.Kind, want[0], want[1])}
+	}
+	subs := make([]string, len(d.Subjects))
+	for i, id := range d.Subjects {
+		u, err := uuid.Parse(id)
+		if err != nil {
+			return store.Directive{}, false, &InvalidError{"invalid_subjects", "subjects must be record ids"}
+		}
+		subs[i] = u.String()
+	}
+	if c := slices.Clone(subs); len(slices.Compact(slices.Sorted(slices.Values(c)))) != len(subs) {
+		return store.Directive{}, false, &InvalidError{"invalid_subjects", "subjects must be distinct"}
+	}
+	in := store.Directive{ScopeID: scopeID, Kind: d.Kind, Subjects: subs, Justification: strings.TrimSpace(d.Justification),
+		Author: p.by()}
+	if d.ResolutionID != "" {
+		u, err := uuid.Parse(d.ResolutionID)
+		if err != nil {
+			return store.Directive{}, false, &InvalidError{"invalid_resolution", "resolution_id must be a UUID"}
+		}
+		r := u.String()
+		in.ResolutionID = &r
+	}
+	if (d.Kind == "revoke") != (d.Revokes != "") {
+		return store.Directive{}, false, &InvalidError{"invalid_revoke", "revokes_directive_id is required for, and only for, revoke"}
+	}
+	var out store.Directive
+	var created bool
+	// The scope lock orders directives against run requests: see store.RequestRun on as_of.
+	err := s.withScope(ctx, p, scopeID, DirectiveRoles, true, func(tx store.Tx, _ store.Scope) error {
+		if d.Kind == "revoke" {
+			if _, err := uuid.Parse(d.Revokes); err != nil {
+				return &InvalidError{"invalid_revoke", "revokes_directive_id must be a directive of this scope"}
+			}
+			target, err := tx.GetDirective(ctx, d.Revokes)
+			if errors.Is(err, store.ErrNotFound) || err == nil && (target.ScopeID != scopeID || target.Kind == "revoke") {
+				return &InvalidError{"invalid_revoke", "revokes_directive_id must be a directive of this scope"}
+			}
+			if err != nil {
+				return err
+			}
+			in.Revokes = &target.ID
+		}
+		var err error
+		if out, created, err = tx.RecordDirective(ctx, in); err != nil {
+			return err
+		}
+		if !created {
+			same := out.ScopeID == scopeID && out.Kind == d.Kind && slices.Equal(out.Subjects, subs) &&
+				equalPtr(out.ResolutionID, in.ResolutionID)
+			switch {
+			case same:
+				return nil // a replay: answer with the directive it created
+			case d.Kind == "revoke":
+				return &ConflictError{"the directive is already revoked"}
+			default:
+				return &ConflictError{"resolution_id was already used for a different directive"}
+			}
+		}
+		_, _, err = tx.RequestRun(ctx, scopeID, store.RequestOptions{By: p.by()})
+		return err
+	})
+	return out, created, err
+}
+
+func equalPtr(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/profile"
+	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
 

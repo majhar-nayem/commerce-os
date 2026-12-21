@@ -1,9 +1,12 @@
 # syntax=docker/dockerfile:1
-# Build from the repository root, which holds the money library and the generated contracts:
+# Build from the repository root, which holds the shared libraries and the generated contracts:
 #   docker build -f services/ingestion/Dockerfile -t commerceos/ingestion .
 FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY libs/go/money libs/go/money
+COPY libs/go/objectstore libs/go/objectstore
+COPY libs/go/outbox libs/go/outbox
+COPY libs/go/records libs/go/records
 COPY contracts/gen/go contracts/gen/go
 COPY services/ingestion services/ingestion
 WORKDIR /src/services/ingestion
