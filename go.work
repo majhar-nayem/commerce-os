@@ -7,6 +7,7 @@ use (
 	./libs/go/outbox
 	./libs/go/recon
 	./libs/go/records
+	./services/catalog
 	./services/ingestion
 	./services/recon
 )

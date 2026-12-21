@@ -1,0 +1,44 @@
+// Stored script 'product_apply' (Part 08 §8.24.3). Applies one source's event to a product document.
+// params: source ('catalog' | 'pricing' | 'inventory'), version (that source's event version), fields,
+// at (event time), guard (true; false only in the race tests' negative control).
+// Each source is versioned on its own: an event at or below the stored version for its source is a no-op,
+// so redelivered and out-of-order events never undo newer data, and sources never block each other.
+if (ctx._source.versions == null) { ctx._source.versions = [:]; }
+def seen = ctx._source.versions[params.source];
+if (params.guard && seen != null && ((Number) seen).longValue() >= params.version) {
+  ctx.op = 'none';
+  return;
+}
+ctx._source.versions[params.source] = params.version;
+if (params.source == 'catalog') {
+  for (def e : params.fields.entrySet()) { ctx._source[e.getKey()] = e.getValue(); }
+} else if (params.source == 'pricing') {
+  ctx._source.variant_prices = params.fields.prices;
+  ctx._source.currency = params.fields.currency;
+} else if (params.source == 'inventory') {
+  ctx._source.variant_stock = params.fields.stock;
+}
+// Rebuild the indexed price and stock fields from the stored maps and the current variants.
+def prices = ctx._source.variant_prices == null ? [:] : ctx._source.variant_prices;
+def stock = ctx._source.variant_stock == null ? [:] : ctx._source.variant_stock;
+def lo = null;
+def hi = null;
+boolean any = false;
+if (ctx._source.variants != null) {
+  for (def v : ctx._source.variants) {
+    def p = prices[v.variant_id];
+    v.price_minor = p;
+    boolean s = stock[v.variant_id] == true;
+    v.in_stock = s;
+    any = any || s;
+    if (p != null) {
+      long pl = ((Number) p).longValue();
+      if (lo == null || pl < lo) { lo = pl; }
+      if (hi == null || pl > hi) { hi = pl; }
+    }
+  }
+}
+ctx._source.price_min_minor = lo;
+ctx._source.price_max_minor = hi;
+ctx._source.in_stock = any;
+ctx._source.updated_at = params.at;

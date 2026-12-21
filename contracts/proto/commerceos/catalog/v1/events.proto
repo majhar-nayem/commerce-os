@@ -1,0 +1,106 @@
+// Facts published by the catalog service (Part 05 §5.14.2) on topic catalog.products.v1, inside
+// commerceos.events.v1.Envelope, keyed by merchant_id. Every product event carries the product's whole
+// state at one version, so a consumer (catalog-indexer, pricing, inventory) can apply events in any
+// order: it keeps the highest version it has seen and ignores the rest. No prices and no stock: pricing
+// and inventory own those (CAT-1).
+syntax = "proto3";
+
+package commerceos.catalog.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/catalog/v1;catalogv1";
+
+enum ProductStatus {
+  PRODUCT_STATUS_UNSPECIFIED = 0;
+  PRODUCT_STATUS_DRAFT = 1;
+  PRODUCT_STATUS_SCHEDULED = 2;
+  PRODUCT_STATUS_PUBLISHED = 3;
+  PRODUCT_STATUS_ARCHIVED = 4;
+}
+
+enum VariantStatus {
+  VARIANT_STATUS_UNSPECIFIED = 0;
+  VARIANT_STATUS_ACTIVE = 1;
+  VARIANT_STATUS_ARCHIVED = 2;
+}
+
+// A purchasable unit. Archived variants stay in the snapshot: order lines keep referring to them (INV-CAT-4).
+message Variant {
+  string variant_id = 1;
+  string sku = 2;
+  // In the order of Product.options.
+  repeated string option_values = 3;
+  VariantStatus status = 4;
+  string tax_class = 5;
+  // Absent when unknown.
+  optional int32 weight_grams = 6;
+  string barcode = 7;
+}
+
+message Media {
+  string media_id = 1;
+  // Empty when the media belongs to the product as a whole.
+  string variant_id = 2;
+  string object_key = 3;
+  string content_type = 4;
+  string alt_text = 5;
+  int32 position = 6;
+}
+
+message Category {
+  string category_id = 1;
+  // ltree path, for example "clothing.shirts"; a filter on "clothing" matches it.
+  string path = 2;
+  string name = 3;
+}
+
+// The whole product at one version.
+message Product {
+  string product_id = 1;
+  string merchant_id = 2;
+  // Increases with every change to the product or anything it holds (variants, options, media,
+  // categories, including a category moved above it).
+  int64 version = 3;
+  string handle = 4;
+  string title = 5;
+  string description = 6;
+  ProductStatus status = 7;
+  google.protobuf.Timestamp publish_at = 8;
+  // JSON objects, as stored.
+  string attributes_json = 9;
+  string seo_json = 10;
+  repeated string options = 11;
+  repeated Variant variants = 12;
+  repeated Media media = 13;
+  repeated Category categories = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+// type commerceos.catalog.product.updated.v1: any change that is not one of the events below,
+// including a new draft.
+message ProductUpdated {
+  Product product = 1;
+}
+
+// type commerceos.catalog.product.published.v1: the product became published (now or on schedule).
+message ProductPublished {
+  Product product = 1;
+}
+
+// type commerceos.catalog.product.archived.v1: withdrawn from sale and search.
+message ProductArchived {
+  Product product = 1;
+}
+
+// type commerceos.catalog.variant.created.v1: a variant that pricing and inventory can now key by.
+message VariantCreated {
+  Product product = 1;
+  string variant_id = 2;
+}
+
+// type commerceos.catalog.variant.archived.v1
+message VariantArchived {
+  Product product = 1;
+  string variant_id = 2;
+}

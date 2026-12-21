@@ -9,6 +9,9 @@ BEGIN;
 INSERT INTO products (tenant_id, id, merchant_id, handle, title, status)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01', '00000000-0000-7000-8000-0000000000a1',
         'linen-shirt', 'Linen shirt', 'published');
+INSERT INTO product_options (tenant_id, product_id, position, name) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01', 1, 'Colour'),
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01', 2, 'Size');
 INSERT INTO variants (tenant_id, id, product_id, merchant_id, sku, option_values)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f11', '00000000-0000-7000-8000-000000000f01',
         '00000000-0000-7000-8000-0000000000a1', 'LS-RED-M', ARRAY['Red', 'M']);
@@ -35,7 +38,7 @@ SELECT pg_temp.expect_fail('INV-CAT-2 an option combination occurs once per prod
 SELECT pg_temp.expect_fail('option values cannot contain the key separator',
   $q$INSERT INTO variants (tenant_id, product_id, merchant_id, sku, option_values)
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01',
-       '00000000-0000-7000-8000-0000000000a1', 'LS-X', ARRAY[E'Red\x1fM'])$q$);
+       '00000000-0000-7000-8000-0000000000a1', 'LS-X', ARRAY[E'Red\x1fM', 'S'])$q$);
 
 SELECT pg_temp.expect_fail('a variant belongs to its product''s merchant',
   $q$INSERT INTO variants (tenant_id, product_id, merchant_id, sku, option_values)
@@ -62,6 +65,52 @@ SELECT pg_temp.expect_fail('a category needs its parent',
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'home.kitchen', 'Kitchen')$q$);
 SELECT pg_temp.expect_eq('subtree query finds every descendant',
   (SELECT count(*) FROM categories WHERE path <@ 'clothing'), 3);
+
+-- 0002: rules the API relies on.
+SELECT pg_temp.expect_fail('a variant has one value per product option',
+  $q$INSERT INTO variants (tenant_id, product_id, merchant_id, sku, option_values)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01',
+       '00000000-0000-7000-8000-0000000000a1', 'LS-RED', ARRAY['Red'])$q$);
+SELECT pg_temp.expect_fail('options are fixed once the product has a variant',
+  $q$INSERT INTO product_options (tenant_id, product_id, position, name)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01', 3, 'Fit')$q$);
+SELECT pg_temp.expect_fail('an option cannot be renamed under existing variants',
+  $q$UPDATE product_options SET name = 'Color' WHERE product_id = '00000000-0000-7000-8000-000000000f01' AND position = 1$q$);
+INSERT INTO products (tenant_id, id, merchant_id, handle, title)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f03', '00000000-0000-7000-8000-0000000000a1',
+        'tote', 'Tote'),
+       ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f04', '00000000-0000-7000-8000-0000000000a2',
+        'mug', 'Mug');
+INSERT INTO categories (tenant_id, merchant_id, path, name) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a2', 'kitchen', 'Kitchen');
+SELECT pg_temp.expect_fail('a product''s category belongs to its merchant',
+  $q$INSERT INTO product_categories (tenant_id, product_id, category_id)
+     SELECT '00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f04', id
+       FROM categories WHERE path = 'clothing'$q$);
+INSERT INTO product_categories (tenant_id, product_id, category_id)
+SELECT '00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f04', id FROM categories WHERE path = 'kitchen';
+SELECT pg_temp.expect_fail('media of a variant belongs to that variant''s product',
+  $q$INSERT INTO media (tenant_id, product_id, variant_id, object_key, content_type, position)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f03',
+       '00000000-0000-7000-8000-000000000f11', 'm/1.jpg', 'image/jpeg', 1)$q$);
+SELECT pg_temp.expect_fail('a category with children cannot be deleted',
+  $q$DELETE FROM categories WHERE path = 'clothing.shirts'$q$);
+DELETE FROM categories WHERE path = 'clothing.shirts.linen';
+SELECT pg_temp.expect_eq('a leaf category can be deleted', (SELECT count(*) FROM categories WHERE path <@ 'clothing'), 2);
+SELECT pg_temp.expect_fail('a product''s merchant never changes',
+  $q$UPDATE products SET merchant_id = '00000000-0000-7000-8000-0000000000a1'
+      WHERE id = '00000000-0000-7000-8000-000000000f04'$q$);
+SELECT pg_temp.expect_fail('a category''s merchant never changes',
+  $q$UPDATE categories SET merchant_id = '00000000-0000-7000-8000-0000000000a1' WHERE path = 'kitchen'$q$);
+SELECT pg_temp.expect_eq('the storefront handle key is the lower-cased handle',
+  (SELECT count(*) FROM products WHERE id = '00000000-0000-7000-8000-000000000f04' AND handle_key = 'mug'), 1);
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_eq('the scheduler reads the scheduling columns across tenants',
+  (SELECT count(*) FROM products WHERE status IN ('draft', 'published')), 3);
+SELECT pg_temp.expect_eq('the scheduler joins due products to their merchant',
+  (SELECT count(*) FROM products p JOIN replica_merchants r ON r.tenant_id = p.tenant_id AND r.id = p.merchant_id), 3);
+SELECT pg_temp.expect_fail('the scheduler reads nothing else', $q$SELECT title FROM products$q$);
+RESET ROLE;
 
 SELECT pg_temp.expect_fail('import must account for every row',
   $q$INSERT INTO import_jobs (tenant_id, merchant_id, file_sha256, mapping, status, rows_total, rows_created, requested_by)
