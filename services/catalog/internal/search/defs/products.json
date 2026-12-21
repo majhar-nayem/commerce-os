@@ -1,0 +1,53 @@
+{
+  "_comment": "Part 08 §8.24.3: the storefront product search projection (CAT-1). Built by catalog-indexer from catalog, pricing and inventory events; never written directly; rebuildable. One document per product, id '<tenant>:<product>'. Each source has its own version in 'versions', applied by the product_apply script, so a late event from one source never undoes a newer one. Price and stock maps are stored, not indexed; the indexed fields are rebuilt from them on every update. Strict mapping: an unknown field is an error, not a new field.",
+  "settings": {
+    "index": {
+      "number_of_shards": 3,
+      "number_of_replicas": 0,
+      "refresh_interval": "1s",
+      "mapping": {"total_fields": {"limit": 200}, "nested_objects": {"limit": 500}}
+    },
+    "analysis": {
+      "normalizer": {"lower": {"type": "custom", "filter": ["lowercase", "asciifolding"]}},
+      "analyzer": {
+        "title": {"type": "custom", "tokenizer": "standard", "filter": ["lowercase", "asciifolding", "porter_stem"]}
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "_routing": {"required": true},
+    "properties": {
+      "tenant_id":   {"type": "keyword"},
+      "merchant_id": {"type": "keyword"},
+      "product_id":  {"type": "keyword"},
+      "handle":      {"type": "keyword"},
+      "status":      {"type": "keyword"},
+      "title":       {"type": "text", "analyzer": "title", "fields": {"sort": {"type": "keyword", "normalizer": "lower"}}},
+      "description": {"type": "text", "analyzer": "title"},
+      "brand":       {"type": "keyword", "normalizer": "lower"},
+      "categories":  {"type": "keyword"},
+      "collections": {"type": "keyword"},
+      "attributes":  {"type": "flat_object"},
+      "variants": {
+        "type": "nested",
+        "dynamic": "strict",
+        "properties": {
+          "variant_id":    {"type": "keyword"},
+          "sku":           {"type": "keyword", "normalizer": "lower"},
+          "option_values": {"type": "keyword", "normalizer": "lower"},
+          "price_minor":   {"type": "long"},
+          "in_stock":      {"type": "boolean"}
+        }
+      },
+      "currency":        {"type": "keyword"},
+      "price_min_minor": {"type": "long"},
+      "price_max_minor": {"type": "long"},
+      "in_stock":        {"type": "boolean"},
+      "variant_prices":  {"type": "object", "enabled": false},
+      "variant_stock":   {"type": "object", "enabled": false},
+      "versions":        {"type": "object", "enabled": false},
+      "updated_at":      {"type": "date"}
+    }
+  }
+}
