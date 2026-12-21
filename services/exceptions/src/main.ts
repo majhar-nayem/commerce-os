@@ -4,11 +4,10 @@ import { Consumer, Producer } from "@platformatic/kafka";
 import { pino } from "pino";
 import { loadConfig } from "./config.js";
 import { handleRunRecord, RUNS_TOPIC } from "./consumer.js";
-import { newPool } from "./db.js";
 import { buildApi } from "./http.js";
 import { FSObjects } from "./objects.js";
 import { ReconClient } from "./recon-client.js";
-import { Relay, sleep, type Publisher } from "./relay.js";
+import { newPool, Relay, sleep, type Publisher } from "@commerceos/runtime";
 import { Saga } from "./saga.js";
 
 const CONSUMER_GROUP = "exceptions";

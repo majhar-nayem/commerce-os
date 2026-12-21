@@ -13,7 +13,7 @@ import {
   ResolutionRejectedSchema,
 } from "@commerceos/contracts/exceptions/v1/events";
 import { toJSON as moneyJSON } from "@commerceos/money";
-import { constraintOf, sqlState, type Tx } from "./db.js";
+import { constraintOf, sqlState, type Tx } from "@commerceos/runtime";
 import { appendOutbox, event, EventType, type Meta, type OutboxRow } from "./events.js";
 import type { SubjectRef } from "./findings.js";
 import { APPROVER_ROLES, isEngineKind, READ_ROLES, UUID_RE, WORK_ROLES, type Principal, type ResolutionKind } from "./model.js";
