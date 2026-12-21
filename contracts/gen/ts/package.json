@@ -1,0 +1,16 @@
+{
+  "name": "@commerceos/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Generated TypeScript for the CommerceOS event contracts (contracts/proto). Do not edit: run contracts/generate.sh.",
+  "type": "module",
+  "exports": {
+    "./*": {
+      "types": "./commerceos/*_pb.d.ts",
+      "default": "./commerceos/*_pb.js"
+    }
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0"
+  }
+}

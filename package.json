@@ -1,0 +1,14 @@
+{
+  "name": "commerceos",
+  "private": true,
+  "description": "TypeScript workspace of CommerceOS: libraries under libs/ts, services under services/*.",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "build": "pnpm -r --if-present build"
+  }
+}
