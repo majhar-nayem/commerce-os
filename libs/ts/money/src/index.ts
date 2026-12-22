@@ -349,19 +349,32 @@ export function within(t: Tolerance, a: bigint, b: bigint): boolean {
   return true;
 }
 
-/** The tax on a net amount: round(net * rate), half away from zero (M9.6, M9.7). */
-export function taxExclusive(net: bigint, taxRate: string): bigint {
+/**
+ * How a tax region rounds (M9.6): half away from zero unless the region's rule says half-even. Every
+ * tax function takes it last and defaults to half_up, the mode the shared golden vectors use.
+ */
+export type TaxRounding = "half_up" | "half_even";
+
+function taxMode(mode: TaxRounding): Rounding {
+  if (mode !== "half_up" && mode !== "half_even") {
+    throw new MoneyError("invalid_rate", `rounding mode ${JSON.stringify(mode)}`);
+  }
+  return mode;
+}
+
+/** The tax on a net amount: round(net * rate) (M9.6, M9.7). */
+export function taxExclusive(net: bigint, taxRate: string, mode: TaxRounding = "half_up"): bigint {
   const r = parseRate(taxRate, TAX_RATE_SCALE);
-  return checkInt64(divRound(checkInt64(net) * r.num, pow10(r.scale), "half_up"));
+  return checkInt64(divRound(checkInt64(net) * r.num, pow10(r.scale), taxMode(mode)));
 }
 
 /**
  * Splits a tax-inclusive gross amount: net = round(gross / (1 + rate)) as an exact rational,
  * tax = gross - net, so net + tax = gross exactly (M9.7, TV-9.2).
  */
-export function taxInclusive(gross: bigint, taxRate: string): { net: bigint; tax: bigint } {
+export function taxInclusive(gross: bigint, taxRate: string, mode: TaxRounding = "half_up"): { net: bigint; tax: bigint } {
   const r = parseRate(taxRate, TAX_RATE_SCALE);
-  const net = checkInt64(divRound(checkInt64(gross) * pow10(r.scale), pow10(r.scale) + r.num, "half_up"));
+  const net = checkInt64(divRound(checkInt64(gross) * pow10(r.scale), pow10(r.scale) + r.num, taxMode(mode)));
   return { net, tax: gross - net }; // |net| <= |gross|, so the difference cannot overflow
 }
 
@@ -376,7 +389,7 @@ export interface TaxLine {
  * total is allocated to the lines by largest remainder in proportion to their exact tax (M9.6,
  * TV-9.4). Lines must not mix positive and negative amounts.
  */
-export function taxOrder(lines: readonly TaxLine[]): { total: bigint; perLine: bigint[] } {
+export function taxOrder(lines: readonly TaxLine[], mode: TaxRounding = "half_up"): { total: bigint; perLine: bigint[] } {
   const weights: bigint[] = [];
   let exact = 0n; // sum of line taxes, scaled by 10^TAX_RATE_SCALE
   let pos = false;
@@ -392,10 +405,61 @@ export function taxOrder(lines: readonly TaxLine[]): { total: bigint; perLine: b
   if (pos && negative) {
     throw new MoneyError("invalid_weight", "order-level tax over lines of both signs");
   }
-  const rounded = checkInt64(divRound(exact, pow10(TAX_RATE_SCALE), "half_up"));
+  const rounded = checkInt64(divRound(exact, pow10(TAX_RATE_SCALE), taxMode(mode)));
   if (!pos && !negative) {
     return { total: 0n, perLine: lines.map(() => 0n) };
   }
+  return { total: rounded, perLine: allocateBig(rounded, weights, lines.map((l) => l.id)) };
+}
+
+export interface GrossLine {
+  readonly id: string;
+  readonly gross: bigint;
+  readonly rate: string;
+}
+
+function gcd(a: bigint, b: bigint): bigint {
+  while (b !== 0n) {
+    [a, b] = [b, a % b];
+  }
+  return a;
+}
+
+/**
+ * Order-level rounding for tax-inclusive prices (M9.6 with M9.7): each line's exact tax is
+ * gross * rate / (1 + rate), a rational; the exact taxes are summed over a common denominator,
+ * rounded once and allocated to the lines by largest remainder in proportion to their exact tax.
+ * Each line's net is its gross less its allocated tax, so net + tax = gross line by line.
+ * Lines must not mix positive and negative amounts.
+ */
+export function taxOrderInclusive(lines: readonly GrossLine[], mode: TaxRounding = "half_up"): { total: bigint; perLine: bigint[] } {
+  const scale = pow10(TAX_RATE_SCALE);
+  const parts = lines.map((l) => {
+    const r = parseRate(l.rate, TAX_RATE_SCALE);
+    const n = r.num * pow10(TAX_RATE_SCALE - r.scale); // the rate scaled to 10^6
+    return { num: checkInt64(l.gross) * n, den: scale + n };
+  });
+  let common = 1n;
+  for (const p of parts) {
+    common = (common / gcd(common, p.den)) * p.den;
+  }
+  let exact = 0n;
+  let pos = false;
+  let negative = false;
+  const weights = parts.map((p) => {
+    const w = p.num * (common / p.den);
+    exact += w;
+    pos ||= w > 0n;
+    negative ||= w < 0n;
+    return w < 0n ? -w : w;
+  });
+  if (pos && negative) {
+    throw new MoneyError("invalid_weight", "order-level tax over lines of both signs");
+  }
+  if (!pos && !negative) {
+    return { total: 0n, perLine: lines.map(() => 0n) };
+  }
+  const rounded = checkInt64(divRound(exact, common, taxMode(mode)));
   return { total: rounded, perLine: allocateBig(rounded, weights, lines.map((l) => l.id)) };
 }
 
