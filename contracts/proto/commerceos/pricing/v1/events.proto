@@ -1,0 +1,113 @@
+// Facts published by the pricing service (Part 05 §5.14.3) on topic pricing.v1, inside
+// commerceos.events.v1.Envelope. Version activations are keyed by merchant_id; code redemptions by
+// checkout_id; stored-value movements by account_id, so every movement of one gift card or
+// store-credit account keeps its order. Amounts are int64 minor units of `currency` (M1.1); rates
+// are exact decimal strings (M9.1). Quotes are not events: checkout fetches them directly.
+syntax = "proto3";
+
+package commerceos.pricing.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/pricing/v1;pricingv1";
+
+message VariantPrice {
+  string variant_id = 1;
+  int64 amount_minor = 2;
+  // Absent when the variant shows no "was" price.
+  optional int64 compare_at_minor = 3;
+}
+
+// commerceos.pricing.price_list_version.activated.v1: a version was published. It is in force during
+// [valid_from, valid_until); an absent valid_until means open-ended. The whole price set is carried
+// so a projection (the search index's price range) needs nothing else.
+message PriceListVersionActivated {
+  string price_list_id = 1;
+  string version_id = 2;
+  string currency = 3;
+  bool prices_include_tax = 4;
+  google.protobuf.Timestamp valid_from = 5;
+  google.protobuf.Timestamp valid_until = 6;
+  // The published version this one replaced, retired in the same transaction; empty when none.
+  string superseded_version_id = 7;
+  repeated VariantPrice prices = 8;
+}
+
+// commerceos.pricing.promotion.activated.v1
+message PromotionActivated {
+  string promotion_id = 1;
+  string version_id = 2;
+  // percent_off, amount_off, free_shipping or buy_x_get_y.
+  string kind = 3;
+  // line, order or shipping.
+  string scope = 4;
+  // exclusive, stackable or best_of.
+  string stacking_class = 5;
+  int32 priority = 6;
+  google.protobuf.Timestamp valid_from = 7;
+  google.protobuf.Timestamp valid_until = 8;
+  string superseded_version_id = 9;
+}
+
+// commerceos.pricing.promotion.deactivated.v1: a published version was retired before or instead of
+// running its course. Quotes that cite it keep it (INV-P-1, INV-P-6).
+message PromotionDeactivated {
+  string promotion_id = 1;
+  string version_id = 2;
+  // retired (by a merchandiser) or superseded (by a newer version).
+  string reason = 3;
+}
+
+message TaxRate {
+  string tax_class = 1;
+  // Exact decimal in [0, 1), e.g. "0.075".
+  string rate = 2;
+  bool applies_to_shipping = 3;
+}
+
+// commerceos.pricing.tax_rule_version.activated.v1
+message TaxRuleVersionActivated {
+  string tax_region_id = 1;
+  string version_id = 2;
+  string country = 3;
+  // ISO 3166-2 suffix; empty for the whole country.
+  string subdivision = 4;
+  google.protobuf.Timestamp valid_from = 5;
+  google.protobuf.Timestamp valid_until = 6;
+  string superseded_version_id = 7;
+  repeated TaxRate rates = 8;
+}
+
+// commerceos.pricing.discount_code.redeemed.v1 and commerceos.pricing.discount_code.released.v1: a
+// checkout's use of a promotion became final (an order was placed) or was given back (the checkout
+// failed or expired). Automatic promotions, which have no code, are reported too, with code_id empty.
+message DiscountCodeRedemption {
+  string redemption_id = 1;
+  string promotion_id = 2;
+  string code_id = 3;
+  string checkout_id = 4;
+  // Set on redeemed only.
+  string order_id = 5;
+  // Empty for guests.
+  string customer_id = 6;
+}
+
+// commerceos.pricing.stored_value.issued.v1, .redeemed.v1, .released.v1 and .refunded.v1: one entry
+// of a gift card's or store-credit account's ledger (M9.8). `refunded` is money going back onto the
+// instrument, which orders records on the tender (INV-O-3).
+message StoredValueMovement {
+  string account_id = 1;
+  string entry_id = 2;
+  // gift_card or store_credit.
+  string account_kind = 3;
+  string currency = 4;
+  // Always positive; the event type says which way it moved.
+  int64 amount_minor = 5;
+  int64 balance_after_minor = 6;
+  // checkout, order, refund, purchase or support, with the id of that source.
+  string source_kind = 7;
+  string source_id = 8;
+  // Empty unless the movement belongs to an order (redeemed, refunded).
+  string order_id = 9;
+  string customer_id = 10;
+}

@@ -194,6 +194,94 @@ SELECT pg_temp.expect_fail('INV-P-7 an adjustment cannot overdraw',
        'support', 't2', 'agent', 'goodwill reversal')$q$);
 
 -- ---------------------------------------------------------------------------
+-- Runtime additions (0002): what quotes cite stays put; one store-credit account per customer
+-- ---------------------------------------------------------------------------
+SELECT pg_temp.expect_fail('INV-P-6 a price list''s currency cannot change',
+  $q$UPDATE price_lists SET currency = 'USD' WHERE id = '00000000-0000-7000-8000-000000000101'$q$);
+SELECT pg_temp.expect_fail('INV-P-6 a price list cannot switch between tax-inclusive and exclusive prices',
+  $q$UPDATE price_lists SET prices_include_tax = false WHERE id = '00000000-0000-7000-8000-000000000101'$q$);
+UPDATE price_lists SET name = 'BDT retail (main)', priority = 5 WHERE id = '00000000-0000-7000-8000-000000000101';
+SELECT pg_temp.expect_eq('a price list''s name and priority stay editable',
+  (SELECT priority FROM price_lists WHERE id = '00000000-0000-7000-8000-000000000101'), 5);
+SELECT pg_temp.expect_fail('a code''s text cannot change',
+  $q$UPDATE promotion_codes SET code = 'WELCOME-RINA2' WHERE id = '00000000-0000-7000-8000-000000000311'$q$);
+SELECT pg_temp.expect_eq('a code is looked up by its lowercase key',
+  (SELECT count(*) FROM promotion_codes WHERE code_key = 'welcome-rina'), 1);
+SELECT pg_temp.expect_fail('a code cannot stop being single-use',
+  $q$UPDATE promotion_codes SET single_use = false WHERE id = '00000000-0000-7000-8000-000000000311'$q$);
+
+-- A BEFORE trigger runs before the unique check, so ON CONFLICT DO NOTHING used to keep the
+-- trigger's effect while skipping the row. Replays must now fail, leaving balances and counts alone.
+SELECT pg_temp.expect_fail('a replayed credit cannot slip past the trigger with ON CONFLICT DO NOTHING',
+  $q$INSERT INTO stored_value_entries (tenant_id, account_id, kind, amount_minor, source_kind, source_id, actor)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000401', 'issue', 5000, 'purchase', 'ord-gc-1', 'system')
+     ON CONFLICT DO NOTHING$q$);
+SELECT pg_temp.expect_eq('the refused replay left the balance alone',
+  (SELECT balance_minor FROM stored_value_accounts WHERE id = '00000000-0000-7000-8000-000000000401'), 2000);
+SELECT pg_temp.expect_fail('a replayed reservation cannot slip past the usage count with ON CONFLICT DO NOTHING',
+  $q$INSERT INTO promotion_redemptions (tenant_id, promotion_id, code_id, checkout_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000301',
+       '00000000-0000-7000-8000-000000000312', '00000000-0000-7000-8000-000000000c05')
+     ON CONFLICT DO NOTHING$q$);
+SELECT pg_temp.expect_eq('the refused replay left the usage count alone',
+  (SELECT used_count FROM promotions WHERE id = '00000000-0000-7000-8000-000000000301'), 3);
+
+-- A checkout that dropped a promotion (the cart fell below a threshold) can take it again.
+UPDATE promotion_redemptions SET status = 'released'
+ WHERE checkout_id = '00000000-0000-7000-8000-000000000c05' AND promotion_id = '00000000-0000-7000-8000-000000000301';
+INSERT INTO promotion_redemptions (tenant_id, promotion_id, code_id, checkout_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000301', '00000000-0000-7000-8000-000000000312',
+        '00000000-0000-7000-8000-000000000c05');
+SELECT pg_temp.expect_eq('a checkout takes a released promotion again, counted once',
+  (SELECT used_count FROM promotions WHERE id = '00000000-0000-7000-8000-000000000301'), 3);
+SELECT pg_temp.expect_fail('but holds it at most once at a time',
+  $q$INSERT INTO promotion_redemptions (tenant_id, promotion_id, code_id, checkout_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000301',
+       '00000000-0000-7000-8000-000000000312', '00000000-0000-7000-8000-000000000c05')$q$);
+
+INSERT INTO tax_regions (tenant_id, id, merchant_id, country, rounding_level)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a21',
+        '00000000-0000-7000-8000-0000000000a1', 'NP', 'line');
+INSERT INTO tax_rule_versions (tenant_id, id, tax_region_id, valid_during, source_note)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a22',
+        '00000000-0000-7000-8000-000000000a21', tstzrange('2027-01-01', NULL), 'merchant-supplied fixture');
+INSERT INTO tax_rates (tenant_id, version_id, tax_class, rate, applies_to_shipping)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a22', 'standard', 0.13, true);
+SELECT pg_temp.expect_fail('a tax rule version taxes shipping at one rate at most',
+  $q$INSERT INTO tax_rates (tenant_id, version_id, tax_class, rate, applies_to_shipping)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a22', 'reduced', 0.05, true)$q$);
+SELECT pg_temp.expect_fail('a tax region cannot move to another country',
+  $q$UPDATE tax_regions SET country = 'IN' WHERE id = '00000000-0000-7000-8000-000000000a21'$q$);
+UPDATE tax_regions SET rounding_level = 'order' WHERE id = '00000000-0000-7000-8000-000000000a21';
+
+INSERT INTO stored_value_accounts (tenant_id, id, merchant_id, kind, currency, customer_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a31',
+        '00000000-0000-7000-8000-0000000000a1', 'store_credit', 'BDT', '00000000-0000-7000-8000-000000000c31');
+SELECT pg_temp.expect_fail('one store-credit account per customer and currency',
+  $q$INSERT INTO stored_value_accounts (tenant_id, merchant_id, kind, currency, customer_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'store_credit', 'BDT',
+       '00000000-0000-7000-8000-000000000c31')$q$);
+INSERT INTO stored_value_accounts (tenant_id, merchant_id, kind, currency, customer_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'store_credit', 'USD',
+        '00000000-0000-7000-8000-000000000c31');
+SELECT pg_temp.expect_eq('the same customer may hold credit in another currency',
+  (SELECT count(*) FROM stored_value_accounts WHERE customer_id = '00000000-0000-7000-8000-000000000c31'), 2);
+
+INSERT INTO catalog_products (tenant_id, id, merchant_id, status, version)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a41',
+        '00000000-0000-7000-8000-0000000000a1', 'published', 3),
+       ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a42',
+        '00000000-0000-7000-8000-0000000000a1', 'draft', 1);
+INSERT INTO catalog_variants (tenant_id, id, product_id, merchant_id, sku, tax_class, weight_grams, status)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f11',
+        '00000000-0000-7000-8000-000000000a41', '00000000-0000-7000-8000-0000000000a1', 'LS-1', 'standard', 300, 'active');
+SELECT pg_temp.expect_fail('a replicated variant never moves to another product',
+  $q$UPDATE catalog_variants SET product_id = '00000000-0000-7000-8000-000000000a42'
+     WHERE id = '00000000-0000-7000-8000-000000000f11'$q$);
+SELECT pg_temp.expect_fail('a replicated variant cannot name a tax class the catalog would refuse',
+  $q$UPDATE catalog_variants SET tax_class = 'Standard Rate' WHERE id = '00000000-0000-7000-8000-000000000f11'$q$);
+
+-- ---------------------------------------------------------------------------
 -- Application role
 -- ---------------------------------------------------------------------------
 SET ROLE app_rw;
@@ -211,5 +299,7 @@ SELECT pg_temp.expect_eq('the app role reserves through the ledger',
 SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
 SELECT pg_temp.expect_eq('tenant B sees no prices, quotes or gift cards',
   (SELECT count(*) FROM prices) + (SELECT count(*) FROM quotes) + (SELECT count(*) FROM stored_value_accounts), 0);
+SELECT pg_temp.expect_eq('tenant B sees no replicated catalog rows',
+  (SELECT count(*) FROM catalog_products) + (SELECT count(*) FROM catalog_variants), 0);
 RESET app.tenant_id;
 RESET ROLE;
