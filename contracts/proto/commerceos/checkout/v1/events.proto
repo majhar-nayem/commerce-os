@@ -1,0 +1,88 @@
+// Facts published by the checkout service (Part 05 §5.14.5, saga S4) on topic checkout.v1, inside
+// commerceos.events.v1.Envelope, keyed by checkout_id so every event of one checkout keeps its order.
+// Amounts are int64 minor units of `currency` (M1.1). They carry no personal data: no email, no
+// address, no payment client secret (that travels only in checkout's reply to the storefront).
+//
+// The analytics funnel (§8.20 funnel_events) reads them as: CheckoutStarted → checkout_started;
+// CheckoutStepCompleted with step "create_payment_intent" (or "reserve_promotions" when stored value
+// covers the whole total, so no intent exists) → payment_submitted; CheckoutCompleted → order_placed.
+// Its session is cart_ref, which every event carries.
+syntax = "proto3";
+
+package commerceos.checkout.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/checkout/v1;checkoutv1";
+
+// commerceos.checkout.started.v1: a checkout was created from a cart and priced (its binding quote).
+message CheckoutStarted {
+  string checkout_id = 1;
+  string cart_ref = 2;
+  int64 cart_version = 3;
+  // Empty for a guest.
+  string customer_id = 4;
+  string currency = 5;
+  string quote_id = 6;
+  int64 quote_total_minor = 7;
+  google.protobuf.Timestamp expires_at = 8;
+}
+
+// commerceos.checkout.step_completed.v1: a saga step succeeded. One event per step, the first time
+// it succeeds; a retried step that had already succeeded is not announced again.
+message CheckoutStepCompleted {
+  string checkout_id = 1;
+  string cart_ref = 2;
+  // quote, reserve_stock, reserve_promotions, create_payment_intent, payment_confirmed, place_order,
+  // confirm_stock or redeem_promotions. payment_confirmed is not a step row: it is the payment seen
+  // authorised or captured for the exact provider amount.
+  string step = 3;
+  // How many times the step was started before it succeeded (0 for payment_confirmed).
+  int32 attempts = 4;
+}
+
+// commerceos.checkout.completed.v1: the pivot succeeded, an order exists (CK-3).
+message CheckoutCompleted {
+  string checkout_id = 1;
+  string cart_ref = 2;
+  string order_id = 3;
+  string currency = 4;
+  int64 quote_total_minor = 5;
+  // Paid by gift cards and store credit.
+  int64 stored_value_minor = 6;
+  // Paid through the provider: quote total minus stored value.
+  int64 provider_amount_minor = 7;
+  // Empty when stored value covered the whole total.
+  string payment_intent_id = 8;
+  google.protobuf.Timestamp placed_at = 9;
+}
+
+// commerceos.checkout.abandoned.v1: the shopper left; every hold was released (INV-CK-3).
+message CheckoutAbandoned {
+  string checkout_id = 1;
+  string cart_ref = 2;
+  // The status the shopper left from: open or awaiting_payment.
+  string from_status = 3;
+}
+
+// commerceos.checkout.failed.v1: the checkout ended without an order; every hold was released
+// (INV-CK-3). reason_code names why, e.g. out_of_stock, promotion_unavailable, quote_expired,
+// order_refused.
+message CheckoutFailed {
+  string checkout_id = 1;
+  string cart_ref = 2;
+  string reason_code = 3;
+  // The step that failed; empty when the checkout failed between steps.
+  string step = 4;
+}
+
+// commerceos.checkout.expired.v1: the checkout's time ran out before an order was placed; every hold
+// was released (INV-CK-3).
+message CheckoutExpired {
+  string checkout_id = 1;
+  string cart_ref = 2;
+  // The status it expired in: open or awaiting_payment.
+  string from_status = 3;
+  // The payment status last seen (requires_action, authorised, captured, failed), empty when none.
+  string payment_status_seen = 4;
+}
