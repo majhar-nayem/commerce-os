@@ -1,0 +1,219 @@
+// Who may call what, decided before Nest sees the request. A Fastify onRequest hook classifies every
+// request by its matched route (never the raw URL: the router decodes the path, so an encoded path
+// could slip past a check on the text) and runs before the body is parsed:
+//
+//   public      /healthz, /readyz
+//   internal    /internal/v1/*        Bearer service token (payments), X-Tenant-Id, X-Caller-Service
+//   storefront  everything else       the gateway token and X-Tenant-Id; X-Customer-Id when the edge
+//                                     signed the shopper in (the edge sets or strips it, never passing a
+//                                     client's); X-Cart-Token and X-Checkout-Token for a guest's cart and checkout
+//
+// An unknown path answers 401 before 404, so an unauthenticated caller learns nothing about the
+// API's shape. Errors leave as RFC 9457 problems.
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Catch, createParamDecorator, HttpException, type ArgumentsHost, type ExceptionFilter, type ExecutionContext, type PipeTransform } from "@nestjs/common";
+import { sqlState } from "@commerceos/runtime";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Logger } from "pino";
+import type { z } from "zod";
+import type { Config } from "../config.js";
+import { ApiError, notFound, UUID_RE, type RequestInfo, type ServiceCaller, type Shopper } from "../model.js";
+
+const PUBLIC = new Set(["/healthz", "/readyz"]);
+
+const TITLES: Record<number, string> = {
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  409: "Conflict",
+  413: "Content Too Large",
+  415: "Unsupported Media Type",
+  422: "Unprocessable Content",
+  428: "Precondition Required",
+  503: "Service Unavailable",
+};
+
+export function problem(reply: FastifyReply, status: number, code: string, detail: string, extra: Record<string, unknown> = {}): FastifyReply {
+  return reply
+    .code(status)
+    .type("application/problem+json")
+    .send({ type: `https://commerceos.dev/problems/${code}`, title: TITLES[status] ?? "Internal Server Error", status, code, detail, ...extra });
+}
+
+const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest();
+
+/** Constant-time, whatever the lengths: compares digests. */
+export function tokenMatches(got: string | undefined, want: string): boolean {
+  if (got === undefined || want === "") {
+    return false;
+  }
+  return timingSafeEqual(sha256(got), sha256(want));
+}
+
+interface Attached {
+  service?: ServiceCaller;
+  shopper?: Shopper;
+}
+const attached = new WeakMap<object, Attached>();
+
+function info(req: FastifyRequest, reply: FastifyReply): RequestInfo {
+  let corr = String(req.headers["x-correlation-id"] ?? "").toLowerCase();
+  if (!UUID_RE.test(corr)) {
+    corr = req.id;
+  }
+  void reply.header("X-Correlation-Id", corr);
+  return { correlationID: corr, requestID: req.id };
+}
+
+const tenantOf = (req: FastifyRequest) => String(req.headers["x-tenant-id"] ?? "").toLowerCase();
+
+export function installAccessHook(app: FastifyInstance, cfg: Config): void {
+  app.addHook("onRequest", async (req, reply) => {
+    const route = req.routeOptions.url;
+    if (route !== undefined && PUBLIC.has(route)) {
+      return;
+    }
+    if (route?.startsWith("/internal/") === true) {
+      const bearer = /^Bearer ([\x21-\x7e]{1,512})$/.exec(String(req.headers.authorization ?? ""))?.[1];
+      if (cfg.serviceToken !== "" && !tokenMatches(bearer, cfg.serviceToken)) {
+        return problem(reply, 401, "unauthenticated", "send Authorization: Bearer <service token>");
+      }
+      const tenant = tenantOf(req);
+      const service = String(req.headers["x-caller-service"] ?? "");
+      if (!UUID_RE.test(tenant) || !/^[a-z_]{2,40}$/.test(service)) {
+        return problem(reply, 401, "unauthenticated", "send X-Tenant-Id and X-Caller-Service");
+      }
+      attached.set(req.raw, { service: { tenantID: tenant, service, ...info(req, reply) } });
+      return;
+    }
+    if (cfg.gatewayToken !== "" && !tokenMatches(req.headers["x-gateway-token"] as string | undefined, cfg.gatewayToken)) {
+      return problem(reply, 401, "unauthenticated", "the request did not come through the gateway");
+    }
+    const tenant = tenantOf(req);
+    if (!UUID_RE.test(tenant)) {
+      return problem(reply, 401, "unauthenticated", "missing or malformed X-Tenant-Id");
+    }
+    const customer = String(req.headers["x-customer-id"] ?? "").toLowerCase();
+    if (customer !== "" && !UUID_RE.test(customer)) {
+      return problem(reply, 401, "unauthenticated", "malformed X-Customer-Id");
+    }
+    const token = (name: string): string | null => {
+      const v = req.headers[name];
+      return typeof v === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(v) ? v : null;
+    };
+    attached.set(req.raw, {
+      shopper: {
+        tenantID: tenant,
+        customerID: customer === "" ? null : customer,
+        cartToken: token("x-cart-token"),
+        checkoutToken: token("x-checkout-token"),
+        ...info(req, reply),
+      },
+    });
+  });
+}
+
+function attachedTo(ctx: ExecutionContext): Attached {
+  const req = ctx.switchToHttp().getRequest<FastifyRequest>();
+  const a = attached.get(req.raw);
+  if (a === undefined) {
+    throw new Error("the access hook did not run for this route");
+  }
+  return a;
+}
+
+/** The service calling an internal route. */
+export const Service = createParamDecorator((_: unknown, ctx: ExecutionContext): ServiceCaller => {
+  const s = attachedTo(ctx).service;
+  if (s === undefined) {
+    throw new Error("route has no service caller");
+  }
+  return s;
+});
+
+/** The storefront shopper. */
+export const ShopperOf = createParamDecorator((_: unknown, ctx: ExecutionContext): Shopper => {
+  const s = attachedTo(ctx).shopper;
+  if (s === undefined) {
+    throw new Error("route has no shopper");
+  }
+  return s;
+});
+
+/** Validates a body or query against a zod schema. */
+export class Zod<S extends z.ZodType> implements PipeTransform<unknown, z.infer<S>> {
+  constructor(private readonly schema: S) {}
+
+  transform(value: unknown): z.infer<S> {
+    const r = this.schema.safeParse(value ?? {});
+    if (!r.success) {
+      const first = r.error.issues[0];
+      const where = first === undefined || first.path.length === 0 ? "" : `${first.path.join(".")}: `;
+      throw new ApiError(400, "invalid_request", `${where}${first?.message ?? "the request does not match the documented shape"}`);
+    }
+    return r.data;
+  }
+}
+
+/** A path id: anything but a lowercase UUID names nothing (404, like an unknown one). */
+export class Id implements PipeTransform<string, string> {
+  constructor(private readonly what: string) {}
+
+  transform(value: string): string {
+    if (!UUID_RE.test(value)) {
+      throw notFound(this.what);
+    }
+    return value;
+  }
+}
+
+/** Every error leaves as a problem document; internal ones are logged and not described. */
+@Catch()
+export class ProblemFilter implements ExceptionFilter {
+  constructor(private readonly log: Logger) {}
+
+  catch(err: unknown, host: ArgumentsHost): void {
+    const reply = host.switchToHttp().getResponse<FastifyReply>();
+    const req = host.switchToHttp().getRequest<FastifyRequest>();
+    if (err instanceof ApiError) {
+      void problem(reply, err.status, err.code, err.message, err.extra);
+      return;
+    }
+    const status = err instanceof HttpException ? err.getStatus() : (err as { statusCode?: number }).statusCode;
+    switch (status) {
+      case 404:
+        void problem(reply, 404, "not_found", "no such route");
+        return;
+      case 413:
+        void problem(reply, 413, "body_too_large", "the request body is too large");
+        return;
+      case 415:
+        void problem(reply, 415, "unsupported_media_type", "send application/json");
+        return;
+      case 400:
+        void problem(reply, 400, "invalid_json", "the body must be one JSON object");
+        return;
+    }
+    if (err instanceof HttpException && err.getStatus() < 500) {
+      void problem(reply, err.getStatus(), "invalid_request", "the request is not acceptable");
+      return;
+    }
+    const state = sqlState(err);
+    if (state === "23505") {
+      void problem(reply, 409, "conflict", "a concurrent change got there first: reload and retry");
+      return;
+    }
+    if (state.startsWith("22")) {
+      void problem(reply, 400, "invalid_request", "a value is out of range or malformed");
+      return;
+    }
+    if (state === "40001" || state === "40P01" || state === "55P03" || state === "57014") {
+      void reply.header("Retry-After", "1");
+      void problem(reply, 503, "retry", "the request conflicted with another; retry it");
+      return;
+    }
+    this.log.error({ err, req_id: req.id }, "request failed");
+    void problem(reply, 500, "internal", "something went wrong; it has been logged");
+  }
+}
