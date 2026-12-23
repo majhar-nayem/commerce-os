@@ -727,7 +727,7 @@ Invariants:
 - **INV-STK-3** A reservation is applied at most once per owner (idempotent by owner ID).
 - **INV-STK-4** An expired or released reservation returns exactly its quantities.
 
-Events: `StockReserved`, `ReservationConfirmed`, `ReservationReleased`, `ReservationExpired`, `StockAdjusted` (any non-reservation movement: receive, adjust, return restock, transfer; the movement kind is in the payload), `StockLow`, `StockAvailabilityChanged` (crossing zero, for the indexer).
+Events: `StockReserved`, `ReservationConfirmed`, `ReservationReleased`, `ReservationExpired`, `StockAdjusted` (any non-reservation movement: receive, adjust, return restock, transfer; the movement kind is in the payload), `StockShipped` (confirmed stock consumed by a shipment, per shipment reference), `StockLow`, `StockAvailabilityChanged` (crossing zero, for the indexer).
 
 ### 5.14.5 Cart and checkout (`checkout`)
 
