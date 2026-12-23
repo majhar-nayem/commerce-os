@@ -1,0 +1,133 @@
+// Facts published by the inventory service (Part 05 §5.14.4) on topic inventory.stock.v1, inside
+// commerceos.events.v1.Envelope, keyed by merchant_id. Every event that changes a quantity carries the
+// whole StockLevel of each stock item it changed, at that item's version, so a consumer (catalog-indexer,
+// analytics, dispatcher) can keep the highest version it has seen per stock item and ignore the rest.
+// Postgres stays authoritative (STK-1): these are announcements, never a source of stock to sell from.
+syntax = "proto3";
+
+package commerceos.inventory.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/inventory/v1;inventoryv1";
+
+// One stock item (a variant at a location) after a change.
+message StockLevel {
+  string stock_item_id = 1;
+  string variant_id = 2;
+  string location_id = 3;
+  int64 on_hand = 4;
+  int64 reserved = 5;
+  int64 backorder_limit = 6;
+  // on_hand + backorder_limit - reserved: what can still be reserved. Never negative (INV-STK-1).
+  int64 available = 7;
+  // Increases with every change to the stock item.
+  int64 version = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message ReservationLine {
+  string stock_item_id = 1;
+  string variant_id = 2;
+  string location_id = 3;
+  int64 quantity = 4;
+}
+
+enum ReservationStatus {
+  RESERVATION_STATUS_UNSPECIFIED = 0;
+  RESERVATION_STATUS_HELD = 1;
+  RESERVATION_STATUS_CONFIRMED = 2;
+  RESERVATION_STATUS_RELEASED = 3;
+  RESERVATION_STATUS_EXPIRED = 4;
+  RESERVATION_STATUS_FULFILLED = 5;
+}
+
+message Reservation {
+  string reservation_id = 1;
+  // checkout:<id> or order:<id>; one reservation per owner (INV-STK-3).
+  string owner = 2;
+  ReservationStatus status = 3;
+  // Empty until the reservation is confirmed for an order.
+  string order_id = 4;
+  // Set while a checkout hold is held.
+  google.protobuf.Timestamp expires_at = 5;
+  repeated ReservationLine lines = 6;
+}
+
+// type commerceos.inventory.stock.reserved.v1: every line was reserved (all or nothing, STK-1).
+message StockReserved {
+  Reservation reservation = 1;
+  repeated StockLevel levels = 2;
+}
+
+// type commerceos.inventory.reservation.confirmed.v1: a held reservation now belongs to an order. No
+// quantity changes: confirmed stock stays reserved until it ships.
+message ReservationConfirmed {
+  Reservation reservation = 1;
+}
+
+enum ReleaseReason {
+  RELEASE_REASON_UNSPECIFIED = 0;
+  // The checkout gave the hold up.
+  RELEASE_REASON_RELEASED = 1;
+  // The order was cancelled before anything shipped (S5, INV-O-4).
+  RELEASE_REASON_ORDER_CANCELLED = 2;
+}
+
+// type commerceos.inventory.reservation.released.v1: exactly the reserved quantities came back (INV-STK-4).
+message ReservationReleased {
+  Reservation reservation = 1;
+  repeated StockLevel levels = 2;
+  ReleaseReason reason = 3;
+}
+
+// type commerceos.inventory.reservation.expired.v1: a checkout hold ran out; its quantities came back.
+message ReservationExpired {
+  Reservation reservation = 1;
+  repeated StockLevel levels = 2;
+}
+
+// type commerceos.inventory.stock.shipped.v1: confirmed stock left the building (a shipment or a
+// pickup handover); on_hand and reserved fell together. Fulfilment waits for this (INV-F-2).
+message StockShipped {
+  Reservation reservation = 1;
+  string shipment_ref = 2;
+  repeated ReservationLine shipped = 3;
+  repeated StockLevel levels = 4;
+}
+
+enum MovementKind {
+  MOVEMENT_KIND_UNSPECIFIED = 0;
+  MOVEMENT_KIND_RECEIVE = 1;
+  MOVEMENT_KIND_ADJUST = 2;
+  MOVEMENT_KIND_RETURN_RESTOCK = 3;
+  MOVEMENT_KIND_TRANSFER_OUT = 4;
+  MOVEMENT_KIND_TRANSFER_IN = 5;
+}
+
+// type commerceos.inventory.stock.adjusted.v1: any movement that is not a reservation's (receive,
+// adjust, return restock, either side of a transfer).
+message StockAdjusted {
+  string movement_id = 1;
+  MovementKind kind = 2;
+  // Signed for adjustments; positive otherwise.
+  int64 quantity = 3;
+  string reference = 4;
+  string reason = 5;
+  string actor = 6;
+  StockLevel level = 7;
+}
+
+// type commerceos.inventory.stock.low.v1: availability fell to or below the item's low-stock threshold.
+// Sent once per crossing, not on every change below it.
+message StockLow {
+  StockLevel level = 1;
+  int64 threshold = 2;
+}
+
+// type commerceos.inventory.stock.availability_changed.v1: the item went from sellable to sold out, or
+// back (available crossed zero). The indexer's in-stock flag follows this.
+message StockAvailabilityChanged {
+  StockLevel level = 1;
+  bool in_stock = 2;
+}
