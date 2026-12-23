@@ -1,0 +1,478 @@
+// Integration tests against PostgreSQL 18 with the real migrations (scripts/integration.sh): the
+// catalog replica consumer, the console's rules and their versioning, display and binding quotes,
+// quote verification, holds (reserve, redeem, release) with their races, gift cards and store
+// credit, idempotency, and tenant isolation. All data is synthetic.
+import { create, toBinary } from "@bufbuild/protobuf";
+import { ProductStatus, ProductUpdatedSchema, VariantStatus } from "@commerceos/contracts/catalog/v1/events";
+import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
+import { newPool, type Pool } from "@commerceos/runtime";
+import pg from "pg";
+import { pino } from "pino";
+import { v7 as uuidv7 } from "uuid";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { loadConfig, type Config } from "../../src/config.js";
+import { buildApi } from "../../src/http/app.js";
+import { apply, decode, handleCatalogRecord } from "../../src/replica.js";
+
+const env = (k: string): string => {
+  const v = process.env[k];
+  if (v === undefined || v === "") {
+    throw new Error(`${k} is required: run scripts/integration.sh`);
+  }
+  return v;
+};
+
+const GATEWAY = "gateway-token-for-integration-tests-0001";
+const SERVICE = "service-token-for-integration-tests-0001";
+const log = pino({ level: "silent" });
+
+let admin: pg.Pool; // superuser: seeds the tenancy replica and inspects, bypassing RLS
+let pool: Pool;
+let cfg: Config;
+let api: Awaited<ReturnType<typeof buildApi>>;
+
+const T = uuidv7(); // tenant
+const T2 = uuidv7(); // another tenant
+const M = uuidv7(); // merchant
+const MERCH = uuidv7(); // merchandiser
+const ADMIN = uuidv7(); // admin
+const VIEWER = uuidv7(); // a role that may only read
+const OUTSIDER = uuidv7(); // no role
+const PRODUCT = uuidv7();
+const VA = uuidv7();
+const VB = uuidv7();
+const CUSTOMER = uuidv7();
+
+interface Res {
+  status: number;
+  // biome-ignore lint: response bodies are inspected loosely in tests
+  body: any;
+  headers: Record<string, string | string[] | number | undefined>;
+}
+
+type Method = "GET" | "POST" | "PUT" | "PATCH";
+
+async function call(method: Method, url: string, headers: Record<string, string>, payload?: object): Promise<Res> {
+  const r = await api.inject({ method, url, headers, ...(payload === undefined ? {} : { payload }) });
+  return { status: r.statusCode, body: r.body === "" ? undefined : JSON.parse(r.body), headers: r.headers };
+}
+
+const as = (who: string, tenant = T, extra: Record<string, string> = {}) => ({
+  "x-gateway-token": GATEWAY,
+  "x-tenant-id": tenant,
+  "x-principal-type": "user",
+  "x-principal-id": who,
+  ...extra,
+});
+const svc = (tenant = T) => ({ authorization: `Bearer ${SERVICE}`, "x-tenant-id": tenant, "x-caller-service": "checkout" });
+const shop = (tenant = T) => ({ "x-gateway-token": GATEWAY, "x-tenant-id": tenant });
+
+const console_ = (method: Method, url: string, body?: object, who = MERCH, extra: Record<string, string> = {}) => call(method, url, as(who, T, extra), body);
+const internal = (method: Method, url: string, body?: object, tenant = T) => call(method, url, svc(tenant), body);
+
+function catalogEvent(version: bigint, status: ProductStatus, variants: { id: string; sku: string; status: VariantStatus; taxClass?: string; weight?: number }[], tenant = T): Buffer {
+  const data = toBinary(
+    ProductUpdatedSchema,
+    create(ProductUpdatedSchema, {
+      product: {
+        productId: PRODUCT,
+        merchantId: M,
+        version,
+        handle: "tee",
+        title: "Tee",
+        status,
+        variants: variants.map((v) => ({ variantId: v.id, sku: v.sku, status: v.status, taxClass: v.taxClass ?? "standard", ...(v.weight === undefined ? {} : { weightGrams: v.weight }) })),
+      },
+    }),
+  );
+  return Buffer.from(
+    toBinary(
+      EnvelopeSchema,
+      create(EnvelopeSchema, { id: uuidv7(), type: "commerceos.catalog.product.updated.v1", source: "catalog", tenantId: tenant, merchantId: M, partitionKey: M, schemaVersion: 1, data }),
+    ),
+  );
+}
+
+const outbox = async (type: string) =>
+  (await admin.query<{ n: string }>(`SELECT count(*)::text AS n FROM outbox_events WHERE tenant_id = $1 AND event_type = $2`, [T, type])).rows[0]?.n;
+
+beforeAll(async () => {
+  admin = new pg.Pool({ connectionString: env("PRICING_TEST_ADMIN_URL"), max: 2 });
+  pool = newPool(env("PRICING_TEST_APP_URL"), 10, () => undefined);
+  cfg = loadConfig({
+    PRICING_DATABASE_URL: env("PRICING_TEST_APP_URL"),
+    PRICING_MAINT_DATABASE_URL: env("PRICING_TEST_MAINT_URL"),
+    PRICING_GATEWAY_TOKEN: GATEWAY,
+    PRICING_SERVICE_TOKEN: SERVICE,
+    // Fixed test keys with varied bytes (the config refuses patterned ones).
+    PRICING_GIFT_CARD_KEYS: `k2=${testKey(7)},k1=${testKey(13)}`,
+  });
+  api = await buildApi({ pool, cfg, log, ready: async () => undefined });
+  for (const t of [T, T2]) {
+    await admin.query(
+      `INSERT INTO replica_merchants (tenant_id, id, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, status, source_version, source_event_id)
+       VALUES ($1, $2, 'UTC', 'USD', 0, 0, 'active', 1, $3)`,
+      [t, M, uuidv7()],
+    );
+  }
+  const bind = (who: string, role: string) =>
+    admin.query(
+      `INSERT INTO replica_role_bindings (tenant_id, id, principal_type, principal_id, role, merchant_id, source_version, source_event_id)
+       VALUES ($1, $2, 'user', $3, $4, $5, 1, $6)`,
+      [T, uuidv7(), who, role, M, uuidv7()],
+    );
+  await bind(MERCH, "merchandiser");
+  await bind(ADMIN, "admin");
+  await bind(VIEWER, "analyst");
+});
+
+function testKey(step: number): string {
+  return Buffer.from(Array.from({ length: 32 }, (_, i) => (i * step + 1) % 256)).toString("hex");
+}
+
+afterAll(async () => {
+  await api?.close();
+  await pool?.end();
+  await admin?.end();
+});
+
+describe("catalog replica", () => {
+  it("keeps the highest product version and ignores older ones", async () => {
+    const v2 = decode(
+      catalogEvent(2n, ProductStatus.PUBLISHED, [
+        { id: VA, sku: "TEE-S", status: VariantStatus.ACTIVE, weight: 200 },
+        { id: VB, sku: "TEE-M", status: VariantStatus.ACTIVE, weight: 300 },
+      ]),
+    );
+    expect(v2).not.toBeNull();
+    expect(await apply(pool, v2!)).toBe("applied");
+    expect(await apply(pool, decode(catalogEvent(1n, ProductStatus.DRAFT, []))!)).toBe("stale");
+    const r = await admin.query(`SELECT status, version FROM catalog_products WHERE tenant_id = $1 AND id = $2`, [T, PRODUCT]);
+    expect(r.rows[0]).toEqual({ status: "published", version: 2n });
+  });
+
+  it("skips a record that can never apply instead of holding the partition", async () => {
+    const bad = catalogEvent(3n, ProductStatus.PUBLISHED, [{ id: VA, sku: "TEE-S", status: VariantStatus.ACTIVE, taxClass: "Not A Class" }]);
+    const ok = await handleCatalogRecord(pool, log, { value: bad, topic: "catalog.products.v1", partition: 0, offset: 1n }, new AbortController().signal);
+    expect(ok).toBe(true);
+    const r = await admin.query(`SELECT version FROM catalog_products WHERE tenant_id = $1 AND id = $2`, [T, PRODUCT]);
+    expect(r.rows[0].version).toBe(2n);
+  });
+});
+
+let list: string;
+let version: string;
+let promoAuto: string;
+let promoCode: string;
+let rate: string;
+
+describe("console rules", () => {
+  it("decides access from the replica: 404 without a role, 403 read-only", async () => {
+    const body = { name: "Retail", currency: "USD", prices_include_tax: false };
+    expect((await console_("POST", `/v1/merchants/${M}/price-lists`, body, OUTSIDER)).status).toBe(404);
+    expect((await console_("POST", `/v1/merchants/${M}/price-lists`, body, VIEWER)).status).toBe(403);
+    expect((await console_("GET", `/v1/merchants/${M}/price-lists`, undefined, VIEWER)).status).toBe(200);
+    expect((await call("GET", `/v1/merchants/${M}/price-lists`, { "x-tenant-id": T })).status).toBe(401);
+  });
+
+  it("publishes price-list versions without overlap, and supersedes", async () => {
+    const l = await console_("POST", `/v1/merchants/${M}/price-lists`, { name: "Retail", currency: "USD", prices_include_tax: false });
+    expect(l.status, JSON.stringify(l.body)).toBe(201);
+    list = l.body.id;
+    const v = await console_("POST", `/v1/price-lists/${list}/versions`, {
+      valid_from: "2026-01-01T00:00:00Z",
+      prices: [
+        { variant_id: VA, amount_minor: "2000" },
+        { variant_id: VB, amount_minor: "1500", compare_at_minor: "1800" },
+      ],
+    });
+    expect(v.status, JSON.stringify(v.body)).toBe(201);
+    version = v.body.id;
+    expect((await console_("POST", `/v1/price-list-versions/${version}/publish`, {})).status).toBe(200);
+    // Frozen once published.
+    expect((await console_("PUT", `/v1/price-list-versions/${version}/prices`, { prices: [] })).body.code).toBe("not_draft");
+    // An overlapping draft is refused, naming the clash; superseding it works.
+    const v2 = await console_("POST", `/v1/price-lists/${list}/versions`, {
+      valid_from: "2026-06-01T00:00:00Z",
+      prices: [
+        { variant_id: VA, amount_minor: "2000" },
+        { variant_id: VB, amount_minor: "1500" },
+      ],
+    });
+    const clash = await console_("POST", `/v1/price-list-versions/${v2.body.id}/publish`, {});
+    expect(clash.status).toBe(409);
+    expect(clash.body.clashing[0].version_id).toBe(version);
+    const sup = await console_("POST", `/v1/price-list-versions/${v2.body.id}/publish`, { supersedes_version_id: version });
+    expect(sup.status, JSON.stringify(sup.body)).toBe(200);
+    expect(sup.body.superseded_version_id).toBe(version);
+    version = v2.body.id;
+    expect(await outbox("commerceos.pricing.price_list_version.activated.v1")).toBe("2");
+  });
+
+  it("refuses a price for a variant the merchant's catalog does not have", async () => {
+    const r = await console_("POST", `/v1/price-lists/${list}/versions`, { valid_from: "2030-01-01T00:00:00Z", prices: [{ variant_id: uuidv7(), amount_minor: "1" }] });
+    expect(r.status).toBe(422);
+    expect(r.body.code).toBe("unknown_variant");
+  });
+
+  it("sets up tax, shipping and promotions", async () => {
+    const region = await console_("POST", `/v1/merchants/${M}/tax-regions`, { country: "US", rounding_level: "line" });
+    expect(region.status, JSON.stringify(region.body)).toBe(201);
+    const tv = await console_("POST", `/v1/tax-regions/${region.body.id}/versions`, {
+      valid_from: "2026-01-01T00:00:00Z",
+      source_note: "synthetic test rates",
+      rates: [{ tax_class: "standard", rate: "0.1", applies_to_shipping: true }],
+    });
+    expect(tv.status, JSON.stringify(tv.body)).toBe(201);
+    expect((await console_("POST", `/v1/tax-rule-versions/${tv.body.id}/publish`, {})).status).toBe(200);
+
+    const zone = await console_("POST", `/v1/merchants/${M}/shipping-zones`, { name: "Domestic", countries: ["US"] });
+    expect(zone.status, JSON.stringify(zone.body)).toBe(201);
+    const r = await console_("POST", `/v1/shipping-zones/${zone.body.id}/rates`, { name: "Ground", currency: "USD", amount_minor: "500", free_over_minor: "100000" });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    rate = r.body.id;
+
+    const auto = await console_("POST", `/v1/merchants/${M}/promotions`, { name: "Ten off", stacking_class: "stackable", priority: 10 });
+    expect(auto.status, JSON.stringify(auto.body)).toBe(201);
+    promoAuto = auto.body.id;
+    const av = await console_("POST", `/v1/promotions/${promoAuto}/versions`, { valid_from: "2026-01-01T00:00:00Z", kind: "percent_off", scope: "order", percent: "0.1" });
+    expect(av.status, JSON.stringify(av.body)).toBe(201);
+    expect((await console_("POST", `/v1/promotion-versions/${av.body.id}/publish`, {})).status).toBe(200);
+
+    const coded = await console_("POST", `/v1/merchants/${M}/promotions`, { name: "Five dollars", stacking_class: "stackable", priority: 5 });
+    promoCode = coded.body.id;
+    const cv = await console_("POST", `/v1/promotions/${promoCode}/versions`, { valid_from: "2026-01-01T00:00:00Z", kind: "amount_off", scope: "order", amount_minor: "500", currency: "USD" });
+    expect(cv.status, JSON.stringify(cv.body)).toBe(201);
+    expect((await console_("POST", `/v1/promotion-versions/${cv.body.id}/publish`, {})).status).toBe(200);
+    expect((await console_("POST", `/v1/promotions/${promoCode}/codes`, { code: "SAVE5", single_use: true })).status).toBe(201);
+    expect((await console_("POST", `/v1/promotions/${promoCode}/codes`, { code: "save5" })).body.code).toBe("code_taken");
+    // Codes are for merchandisers: the promotion itself shows any role whether it has codes.
+    expect((await console_("GET", `/v1/promotions/${promoCode}`, undefined, VIEWER)).body).toMatchObject({ automatic: false });
+    expect((await console_("GET", `/v1/promotions/${promoCode}`, undefined, VIEWER)).body.codes).toBeUndefined();
+    expect((await console_("GET", `/v1/promotions/${promoCode}/codes`, undefined, VIEWER)).status).toBe(403);
+    const codes = await console_("GET", `/v1/promotions/${promoCode}/codes`);
+    expect(codes.body).toMatchObject({ codes: [expect.objectContaining({ code: "SAVE5", single_use: true })], next_after: null });
+  });
+});
+
+const cart = (extra: object = {}) => ({
+  merchant_id: M,
+  currency: "USD",
+  customer_id: CUSTOMER,
+  lines: [
+    { line_id: "a", variant_id: VA, quantity: 2 },
+    { line_id: "b", variant_id: VB, quantity: 1 },
+  ],
+  ship_to: { country: "US" },
+  shipping_rate_id: rate,
+  ...extra,
+});
+
+describe("quotes", () => {
+  it("prices a display quote from the rules in force, without storing it", async () => {
+    const before = (await admin.query(`SELECT count(*)::int AS n FROM quotes`)).rows[0].n;
+    const q = await call("POST", "/v1/storefront/quotes", shop(), cart({ codes: ["save5"] }));
+    expect(q.status, JSON.stringify(q.body)).toBe(200);
+    expect(q.body.binding).toBe(false);
+    expect(q.body.subtotal_minor).toBe("5500");
+    expect(q.body.applied.map((a: { promotion_id: string }) => a.promotion_id).sort()).toEqual([promoAuto, promoCode].sort());
+    const sum = BigInt(q.body.subtotal_minor) + BigInt(q.body.discount_minor) + BigInt(q.body.shipping_minor) + BigInt(q.body.tax_minor);
+    expect(BigInt(q.body.total_minor)).toBe(sum);
+    expect(BigInt(q.body.tax_minor)).toBeGreaterThan(0n);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM quotes`)).rows[0].n).toBe(before);
+  });
+
+  it("reports codes it cannot use, without saying why, and refuses carts it cannot price", async () => {
+    const q = await call("POST", "/v1/storefront/quotes", shop(), cart({ codes: ["NOPE"] }));
+    expect(q.status, JSON.stringify(q.body)).toBe(200);
+    expect(q.body.not_applied).toContainEqual({ promotion_id: null, code: "nope", reason: "code_invalid" });
+    expect(JSON.stringify(q.body.explanation)).not.toContain("code_unknown");
+    expect(q.body.quote_hash).toBeUndefined();
+    const r = await call("POST", "/v1/storefront/quotes", shop(), cart({ lines: [{ line_id: "x", variant_id: uuidv7(), quantity: 1 }] }));
+    expect(r.status).toBe(422);
+    expect(r.body.code).toBe("variant_unavailable");
+  });
+
+  it("stores a binding quote that re-prices to the same hash, and detects tampering", async () => {
+    const q = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: uuidv7() }));
+    expect(q.status, JSON.stringify(q.body)).toBe(201);
+    const v = await internal("GET", `/internal/v1/quotes/${q.body.id}/verify`);
+    expect(v.body).toMatchObject({ verified: true, stored_hash: q.body.quote_hash });
+    expect((await internal("GET", `/internal/v1/quotes/${q.body.id}`)).body.total_minor).toBe(q.body.total_minor);
+    // Another tenant sees nothing.
+    expect((await internal("GET", `/internal/v1/quotes/${q.body.id}`, undefined, T2)).status).toBe(404);
+    await admin.query(`UPDATE quotes SET quote_hash = sha256('x') WHERE tenant_id = $1 AND id = $2`, [T, q.body.id]);
+    expect((await internal("GET", `/internal/v1/quotes/${q.body.id}/verify`)).body).toMatchObject({ verified: false, reason: "hash_mismatch" });
+  });
+});
+
+let giftCode: string;
+let giftID: string;
+
+describe("gift cards", () => {
+  it("needs an Idempotency-Key and an admin, shows the code once, replays without it", async () => {
+    const body = { currency: "USD", amount_minor: "3000" };
+    expect((await console_("POST", `/v1/merchants/${M}/gift-cards`, body, ADMIN)).status).toBe(428);
+    expect((await console_("POST", `/v1/merchants/${M}/gift-cards`, body, MERCH, { "idempotency-key": "gift-0001" })).status).toBe(403);
+    const r = await console_("POST", `/v1/merchants/${M}/gift-cards`, body, ADMIN, { "idempotency-key": "gift-0002" });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.code).toMatch(/^[2-9A-Z]{4}(-[2-9A-Z]{4}){3}$/);
+    giftCode = r.body.code;
+    giftID = r.body.id;
+    const again = await console_("POST", `/v1/merchants/${M}/gift-cards`, body, ADMIN, { "idempotency-key": "gift-0002" });
+    expect(again.headers["idempotent-replayed"]).toBe("true");
+    expect(again.body).toMatchObject({ id: giftID, code: null });
+    const other = await console_("POST", `/v1/merchants/${M}/gift-cards`, { ...body, amount_minor: "1" }, ADMIN, { "idempotency-key": "gift-0002" });
+    expect(other.body.code).toBe("idempotency_key_reused");
+    const stored = await admin.query(`SELECT code_key_ref, code_last4 FROM stored_value_accounts WHERE id = $1`, [giftID]);
+    expect(stored.rows[0].code_key_ref).toBe("k2");
+    expect(stored.rows[0].code_last4).toBe(giftCode.slice(-4));
+    expect((await console_("GET", `/v1/stored-value/${giftID}`, undefined, ADMIN)).body.balance_minor).toBe("3000");
+    expect((await console_("GET", `/v1/stored-value/${giftID}`, undefined, MERCH)).status).toBe(403);
+  });
+});
+
+describe("holds", () => {
+  it("reserves, redeems once, and refuses to release a redeemed checkout", async () => {
+    const checkout = uuidv7();
+    const q = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout, codes: ["SAVE5"] }));
+    expect(q.status, JSON.stringify(q.body)).toBe(201);
+    const code = giftCode.toLowerCase().replaceAll("-", " ");
+    const over = await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { quote_id: q.body.id, gift_cards: [{ code, amount_minor: "3001" }] });
+    expect(over.status, JSON.stringify(over.body)).toBe(409);
+    expect(over.body.code).toBe("insufficient_balance");
+    const r = await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { quote_id: q.body.id, gift_cards: [{ code, amount_minor: "1000" }] });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.redemptions).toHaveLength(2);
+    expect(r.body.amount_due_minor).toBe((BigInt(q.body.total_minor) - 1000n).toString());
+    // Reserving again changes nothing.
+    const again = await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { quote_id: q.body.id, gift_cards: [{ code, amount_minor: "1000" }] });
+    expect(again.body.redemptions).toEqual(r.body.redemptions);
+    // The single-use code is now held: another checkout's quote cannot use it, and checkout's
+    // own (internal) quote says why.
+    const other = await call("POST", "/v1/storefront/quotes", shop(), cart({ codes: ["SAVE5"] }));
+    expect(other.body.not_applied).toContainEqual(expect.objectContaining({ reason: "code_invalid" }));
+    const why = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: uuidv7(), codes: ["SAVE5"] }));
+    expect(why.body.not_applied).toContainEqual(expect.objectContaining({ reason: "code_used_up" }));
+
+    const order = uuidv7();
+    const d = await internal("POST", `/internal/v1/checkouts/${checkout}/redeem`, { order_id: order });
+    expect(d.status, JSON.stringify(d.body)).toBe(200);
+    expect(d.body.redemptions.every((x: { status: string }) => x.status === "redeemed")).toBe(true);
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/redeem`, { order_id: order })).status).toBe(200);
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/redeem`, { order_id: uuidv7() })).body.code).toBe("order_mismatch");
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/release`)).body.code).toBe("checkout_redeemed");
+    expect((await console_("GET", `/v1/stored-value/${giftID}`, undefined, ADMIN)).body).toMatchObject({ balance_minor: "2000", reserved_minor: "0" });
+    expect(await outbox("commerceos.pricing.discount_code.redeemed.v1")).toBe("2");
+    expect(await outbox("commerceos.pricing.stored_value.redeemed.v1")).toBe("1");
+    // A finished checkout reserves nothing more.
+    const later = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout }));
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { quote_id: later.body.id })).body.code).toBe("checkout_redeemed");
+
+    // Refunds go back onto the card, never more than the order took from it.
+    const refund = (amount: string, id: string, o = order) => internal("POST", `/internal/v1/stored-value/${giftID}/refund-credit`, { amount_minor: amount, refund_id: id, order_id: o });
+    expect((await refund("600", "re_g1")).body.balance_minor).toBe("2600");
+    expect((await refund("600", "re_g1")).body.replayed).toBe(true);
+    expect((await refund("401", "re_g2")).body.code).toBe("refund_exceeds_redeemed");
+    expect((await refund("1", "re_g3", uuidv7())).body.code).toBe("refund_exceeds_redeemed");
+    expect((await refund("400", "re_g2")).status).toBe(200);
+    expect(await outbox("commerceos.pricing.stored_value.refunded.v1")).toBe("2");
+  });
+
+  it("gives a promotion back when the cart earns it again, and moves a gift-card hold to the newer quote", async () => {
+    expect((await console_("POST", `/v1/promotions/${promoCode}/codes`, { code: "COMEBACK" })).status).toBe(201);
+    const checkout = uuidv7();
+    const code = giftCode;
+    const reserve = (quoteID: string, amount?: string) =>
+      internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { quote_id: quoteID, gift_cards: amount === undefined ? [] : [{ code, amount_minor: amount }] });
+    const live = (b: { redemptions: Array<{ promotion_id: string; status: string }> }) =>
+      b.redemptions.filter((x) => x.status === "reserved").map((x) => x.promotion_id).sort();
+
+    const q1 = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout, codes: ["COMEBACK"] }));
+    const r1 = await reserve(q1.body.id, "500");
+    expect(r1.status, JSON.stringify(r1.body)).toBe(200);
+    expect(live(r1.body)).toEqual([promoAuto, promoCode].sort());
+    const q2 = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout }));
+    const r2 = await reserve(q2.body.id, "700");
+    expect(live(r2.body)).toEqual([promoAuto]);
+    expect(r2.body.gift_cards).toEqual([
+      expect.objectContaining({ quote_id: q1.body.id, amount_minor: "500", status: "released" }),
+      expect.objectContaining({ quote_id: q2.body.id, amount_minor: "700", status: "reserved" }),
+    ]);
+    // Changing this quote's hold needs a new quote.
+    expect((await reserve(q2.body.id, "800")).body.code).toBe("requote_to_change_gift_cards");
+    const q3 = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout, codes: ["COMEBACK"] }));
+    const r3 = await reserve(q3.body.id);
+    expect(r3.status, JSON.stringify(r3.body)).toBe(200);
+    expect(live(r3.body)).toEqual([promoAuto, promoCode].sort());
+    expect((await console_("GET", `/v1/stored-value/${giftID}`, undefined, ADMIN)).body).toMatchObject({ reserved_minor: "0" });
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/release`)).status).toBe(200);
+  });
+
+  it("lets one of two racing checkouts take a single-use code", async () => {
+    expect((await console_("POST", `/v1/promotions/${promoCode}/codes`, { code: "ONCE-ONLY", single_use: true })).status).toBe(201);
+    const [a, b] = [uuidv7(), uuidv7()];
+    const qa = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: a, codes: ["ONCE-ONLY"] }));
+    const qb = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: b, codes: ["ONCE-ONLY"] }));
+    const out = await Promise.all([
+      internal("POST", `/internal/v1/checkouts/${a}/reserve`, { quote_id: qa.body.id }),
+      internal("POST", `/internal/v1/checkouts/${b}/reserve`, { quote_id: qb.body.id }),
+    ]);
+    expect(out.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(out.find((r) => r.status === 409)?.body.code).toBe("code_unavailable");
+    // Releasing the winner frees the code.
+    const winner = out[0]?.status === 200 ? a : b;
+    const rel = await internal("POST", `/internal/v1/checkouts/${winner}/release`);
+    expect(rel.body.redemptions.every((x: { status: string }) => x.status === "released")).toBe(true);
+    const freed = await call("POST", "/v1/storefront/quotes", shop(), cart({ codes: ["ONCE-ONLY"] }));
+    expect(freed.body.not_applied).not.toContainEqual(expect.objectContaining({ code: "once-only" }));
+  });
+
+  it("refuses an expired quote and another checkout's quote", async () => {
+    const checkout = uuidv7();
+    const q = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout }));
+    expect((await internal("POST", `/internal/v1/checkouts/${uuidv7()}/reserve`, { quote_id: q.body.id })).status).toBe(404);
+    await admin.query(`UPDATE quotes SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = $1`, [q.body.id]);
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { quote_id: q.body.id })).body.code).toBe("quote_expired");
+  });
+
+  it("replays a reserve after its quote expires, without changing anything", async () => {
+    const checkout = uuidv7();
+    const q = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout }));
+    const body = { quote_id: q.body.id, gift_cards: [{ code: giftCode, amount_minor: "100" }] };
+    const first = await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, body);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    await admin.query(`UPDATE quotes SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = $1`, [q.body.id]);
+    const replay = await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, body);
+    expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+    expect(replay.body.gift_cards).toEqual(first.body.gift_cards);
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { ...body, gift_cards: [] })).body.code).toBe("quote_expired");
+    expect((await internal("POST", `/internal/v1/checkouts/${checkout}/release`)).status).toBe(200);
+  });
+});
+
+describe("store credit", () => {
+  it("issues refund credit once in the tenant, whichever customer a retry names", async () => {
+    const body = { customer_id: CUSTOMER, currency: "USD", amount_minor: "700", source_kind: "refund", source_id: "re_sc_42" };
+    const a = await internal("POST", `/internal/v1/merchants/${M}/store-credit`, body);
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    const b = await internal("POST", `/internal/v1/merchants/${M}/store-credit`, body);
+    expect(b.body).toMatchObject({ id: a.body.id, replayed: true, balance_minor: "700" });
+    expect((await internal("POST", `/internal/v1/merchants/${M}/store-credit`, { ...body, amount_minor: "1" })).body.code).toBe("source_already_recorded");
+    expect((await internal("POST", `/internal/v1/merchants/${M}/store-credit`, { ...body, customer_id: uuidv7() })).body.code).toBe("source_already_recorded");
+    // A support case may credit several customers, once each.
+    const support = { ...body, source_kind: "support", source_id: "case-42" };
+    expect((await internal("POST", `/internal/v1/merchants/${M}/store-credit`, { ...support, customer_id: uuidv7() })).status).toBe(200);
+    expect((await internal("POST", `/internal/v1/merchants/${M}/store-credit`, { ...support, customer_id: uuidv7() })).status).toBe(200);
+    // Nothing was paid with store credit, so there is nothing to refund onto it.
+    const r = await internal("POST", `/internal/v1/stored-value/${a.body.id}/refund-credit`, { amount_minor: "300", refund_id: "re_1", order_id: uuidv7() });
+    expect(r.body.code).toBe("refund_exceeds_redeemed");
+  });
+});
+
+describe("internal routes", () => {
+  it("need the service token", async () => {
+    expect((await call("POST", "/internal/v1/quotes", { "x-tenant-id": T, "x-caller-service": "checkout" }, cart())).status).toBe(401);
+    expect((await call("POST", "/internal/v1/quotes", { ...svc(), authorization: `Bearer ${GATEWAY}` }, cart())).status).toBe(401);
+  });
+});
