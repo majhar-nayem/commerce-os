@@ -205,3 +205,79 @@ SELECT pg_temp.expect_eq('tenant B sees no stock, reservations or movements',
   (SELECT count(*) FROM stock_items) + (SELECT count(*) FROM reservations) + (SELECT count(*) FROM stock_movements), 0);
 RESET app.tenant_id;
 RESET ROLE;
+
+-- ---------------------------------------------------------------------------
+-- Runtime additions (0002).
+-- ---------------------------------------------------------------------------
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+INSERT INTO replica_merchants VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a2',
+  'Asia/Dhaka', 'BDT', 0, 0, 'active', 1, '00000000-0000-7000-8000-0000000000e2', now());
+INSERT INTO stock_locations (tenant_id, id, merchant_id, code, name, kind, country)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000102',
+        '00000000-0000-7000-8000-0000000000a2', 'CTG-1', 'Chattogram warehouse', 'warehouse', 'BD');
+INSERT INTO stock_items (tenant_id, id, merchant_id, variant_id, location_id) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000203', '00000000-0000-7000-8000-0000000000a2',
+   '00000000-0000-7000-8000-000000000f13', '00000000-0000-7000-8000-000000000102');
+INSERT INTO stock_movements (tenant_id, stock_item_id, kind, quantity, reference, actor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000203', 'receive', 4, 'PO-9', 'kamal');
+
+SELECT pg_temp.expect_fail('a stock item cannot sit at another merchant''s location',
+  $q$INSERT INTO stock_items (tenant_id, merchant_id, variant_id, location_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1',
+             '00000000-0000-7000-8000-000000000f14', '00000000-0000-7000-8000-000000000102')$q$);
+SELECT pg_temp.expect_fail('a location''s merchant never changes',
+  $q$UPDATE stock_locations SET merchant_id = '00000000-0000-7000-8000-0000000000a1'
+      WHERE id = '00000000-0000-7000-8000-000000000102'$q$);
+SELECT pg_temp.expect_fail('a reservation cannot hold another merchant''s stock',
+  $q$SELECT inventory_reserve('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1',
+       'checkout:00000000-0000-7000-8000-000000000c21',
+       '[{"stock_item_id": "00000000-0000-7000-8000-000000000203", "quantity": 1}]', now() + interval '15 minutes', 'checkout')$q$);
+SELECT pg_temp.expect_eq('the refused cross-merchant reservation left no hold and no trace',
+  (SELECT reserved FROM stock_items WHERE id = '00000000-0000-7000-8000-000000000203')
+  + (SELECT count(*) FROM reservations WHERE owner LIKE 'checkout:%c21'), 0);
+SELECT inventory_reserve('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a2',
+  'checkout:00000000-0000-7000-8000-000000000c22',
+  '[{"stock_item_id": "00000000-0000-7000-8000-000000000203", "quantity": 1}]', now() - interval '1 minute', 'checkout');
+SELECT pg_temp.expect_eq('the merchant''s own checkout can still reserve it',
+  (SELECT reserved FROM stock_items WHERE id = '00000000-0000-7000-8000-000000000203'), 1);
+
+RESET app.tenant_id;
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_eq('the sweeper sees held reservations past expiry across tenants',
+  (SELECT count(*) FROM reservations WHERE status = 'held' AND expires_at <= now()
+     AND tenant_id = '00000000-0000-7000-8000-00000000000a'), 1);
+SELECT pg_temp.expect_fail('the sweeper cannot read a reservation''s owner or lines',
+  $q$SELECT owner FROM reservations LIMIT 1$q$);
+SELECT pg_temp.expect_fail('the sweeper cannot expire a reservation itself',
+  $q$UPDATE reservations SET status = 'expired' WHERE true$q$);
+RESET ROLE;
+
+-- The migration already created them: drop the furthest (empty) one so the call has to create it.
+DO $$ BEGIN
+  EXECUTE format('DROP TABLE stock_movements_p%s', to_char(now() AT TIME ZONE 'UTC' + interval '2 months', 'YYYYMM'));
+END $$;
+SET ROLE app_rw;
+SELECT pg_temp.expect_eq('the app role creates the missing movement partition', ensure_stock_movement_partitions(), 1);
+SELECT pg_temp.expect_eq('and it is attached as next-but-one month''s partition',
+  (SELECT count(*) FROM pg_inherits WHERE inhparent = 'stock_movements'::regclass AND inhrelid::regclass::text
+       = 'stock_movements_p' || to_char(now() AT TIME ZONE 'UTC' + interval '2 months', 'YYYYMM')), 1);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+SELECT pg_temp.expect_eq('movements move the ledger version, never the settings version',
+  (SELECT (version > 1 AND settings_version = 1)::int FROM stock_items WHERE id = '00000000-0000-7000-8000-000000000203'), 1);
+UPDATE stock_items SET backorder_limit = 1, settings_version = settings_version + 1
+ WHERE id = '00000000-0000-7000-8000-000000000203';
+SELECT pg_temp.expect_eq('the app role can move the settings version with a settings change',
+  (SELECT settings_version FROM stock_items WHERE id = '00000000-0000-7000-8000-000000000203'), 2);
+SELECT pg_temp.expect_fail('the app role cannot write the catalog replica for another tenant',
+  $q$INSERT INTO catalog_products (tenant_id, id, merchant_id, status, version)
+     VALUES ('00000000-0000-7000-8000-00000000000b', uuidv7(), '00000000-0000-7000-8000-0000000000a1', 'published', 1)$q$);
+INSERT INTO catalog_products (tenant_id, id, merchant_id, status, version)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000e01', '00000000-0000-7000-8000-0000000000a1', 'published', 1);
+INSERT INTO catalog_variants (tenant_id, id, product_id, merchant_id, sku, status)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f11', '00000000-0000-7000-8000-000000000e01',
+        '00000000-0000-7000-8000-0000000000a1', 'TEE-S', 'active');
+SELECT pg_temp.expect_fail('a replicated variant never changes merchant',
+  $q$UPDATE catalog_variants SET merchant_id = '00000000-0000-7000-8000-0000000000a2'
+      WHERE id = '00000000-0000-7000-8000-000000000f11'$q$);
+RESET app.tenant_id;
+RESET ROLE;
