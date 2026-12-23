@@ -747,7 +747,7 @@ Invariants:
 - **INV-CK-2** A checkout places an order only if the payment intent is `authorised` or `captured` for exactly the quote total minus non-provider tenders, and the quote has not expired.
 - **INV-CK-3** A checkout that ends without an order has released every reservation it made (stock, codes, gift-card amounts) and voided any authorisation, or refunded it through S9 if it was already captured. A sweeper verifies this for expired checkouts.
 
-Events: `CheckoutStarted`, `CheckoutStepCompleted`, `CheckoutCompleted`, `CheckoutAbandoned`, `CheckoutFailed` (with a reason code; they drive the funnel analytics).
+Events (`checkout.v1`, [`events.proto`](../../contracts/proto/commerceos/checkout/v1/events.proto)): `CheckoutStarted`, `CheckoutStepCompleted`, `CheckoutCompleted`, `CheckoutAbandoned`, `CheckoutFailed` (with a reason code) and `CheckoutExpired` (with the last payment status seen). They drive the funnel analytics: `CheckoutStarted` → `checkout_started`; `CheckoutStepCompleted` for `create_payment_intent` (or `reserve_promotions` when stored value covers the whole total, so no intent exists) → `payment_submitted`; `CheckoutCompleted` → `order_placed`; the session is the cart reference every event carries.
 
 ### 5.14.6 Payments (`payments`)
 
@@ -914,7 +914,7 @@ Events (`support.tickets.v1`): `TicketCreated`, `TicketMessageAdded` (metadata o
 - **`ai`** adds: semantic search (embeddings of catalog and help-centre content), recommendations, product-description drafts, and support assistance (classification, thread summaries, suggested replies grounded in the evidence panel and help-centre articles).
   - Each output is a **suggestion** that a person accepts (INV-AI-3, INV-SUP-3).
   - Money figures in support drafts must carry verified citations (INV-AI-1). A draft with an unverifiable figure is withheld, not softened.
-- **`analytics`** adds commerce projections: funnel (from `checkout.v1`), sales by the merchant's business day, cohorts, stock movements and support metrics. All are rebuildable (INV-AN-1) within event retention **[OPEN: commerce snapshots for periods beyond it]**. AOV and stock turnover are not defined yet **[OPEN: AOV's numerator and rounding (M4); turnover needs on-hand snapshots and a unit cost]**, which funnel step each `checkout.v1` event marks is **[TO VERIFY: Part 05 §5.14.5]**, and no role reads commerce analytics yet **[OPEN: Part 13]** (WF-41).
+- **`analytics`** adds commerce projections: funnel (from `checkout.v1`), sales by the merchant's business day, cohorts, stock movements and support metrics. All are rebuildable (INV-AN-1) within event retention **[OPEN: commerce snapshots for periods beyond it]**. AOV and stock turnover are not defined yet **[OPEN: AOV's numerator and rounding (M4); turnover needs on-hand snapshots and a unit cost]**, each `checkout.v1` event's funnel step is fixed in §5.14.5, and no role reads commerce analytics yet **[OPEN: Part 13]** (WF-41).
 
 ### 5.14.12 How first-party commerce feeds reconciliation
 
