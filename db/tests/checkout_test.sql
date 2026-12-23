@@ -219,3 +219,74 @@ SELECT pg_temp.expect_eq('tenant B sees no checkouts or steps',
   (SELECT count(*) FROM checkouts) + (SELECT count(*) FROM checkout_steps), 0);
 RESET app.tenant_id;
 RESET ROLE;
+
+-- ---------------------------------------------------------------------------
+-- Runtime (0002): copied lines, sealed details cleared at the end, the driver lease.
+-- ---------------------------------------------------------------------------
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+INSERT INTO checkouts (tenant_id, id, merchant_id, cart_ref, cart_version, idempotency_key, currency, expires_at)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c20', '00000000-0000-7000-8000-0000000000a1',
+        'cart#20', 3, 'start:20', 'BDT', now() + interval '30 minutes');
+INSERT INTO checkout_lines VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c20',
+        '00000000-0000-7000-8000-000000000601', 2);
+INSERT INTO checkout_details (tenant_id, checkout_id, request_hash, codes, ship_country, key_ref, contact_sealed, gift_cards_sealed)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c20', sha256('req20'), '{SAVE10}', 'BD',
+        'pii/1', convert_to(repeat('x', 40), 'UTF8'), convert_to(repeat('g', 40), 'UTF8'));
+
+SELECT pg_temp.expect_fail('a line quantity is 1 to 999',
+  $q$INSERT INTO checkout_lines VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c20',
+       '00000000-0000-7000-8000-000000000602', 1000)$q$);
+SELECT pg_temp.expect_fail('the request hash of a checkout never changes',
+  $q$UPDATE checkout_details SET request_hash = sha256('other') WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'$q$);
+SELECT pg_temp.expect_fail('sealed details are cleared, never rewritten',
+  $q$UPDATE checkout_details SET contact_sealed = convert_to(repeat('y', 40), 'UTF8')
+     WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'$q$);
+SELECT pg_temp.expect_fail('sealed data needs the key that sealed it',
+  $q$INSERT INTO checkout_details (tenant_id, checkout_id, request_hash, contact_sealed)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c01', sha256('r'),
+       convert_to(repeat('x', 40), 'UTF8'))$q$);
+SELECT pg_temp.expect_fail('a lease has an owner and an end, or neither',
+  $q$UPDATE checkouts SET lease_owner = '00000000-0000-7000-8000-000000000901' WHERE id = '00000000-0000-7000-8000-000000000c20'$q$);
+
+UPDATE checkout_details SET gift_cards_sealed = NULL WHERE checkout_id = '00000000-0000-7000-8000-000000000c20';
+SELECT pg_temp.expect_eq('the gift-card codes can be cleared on their own once pricing holds them',
+  (SELECT count(*) FROM checkout_details WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'
+      AND gift_cards_sealed IS NULL AND contact_sealed IS NOT NULL AND cleared_at IS NULL), 1);
+
+-- Priced: no more lines.
+UPDATE checkouts SET quote_id = '00000000-0000-7000-8000-000000000220', quote_hash = sha256('q220'),
+       quote_total_minor = 500, quote_expires_at = now() + interval '15 minutes'
+ WHERE id = '00000000-0000-7000-8000-000000000c20';
+SELECT pg_temp.expect_fail('lines are fixed once the checkout is priced',
+  $q$INSERT INTO checkout_lines VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c20',
+       '00000000-0000-7000-8000-000000000603', 1)$q$);
+
+-- Ending the checkout clears its personal data in the same transaction.
+UPDATE checkouts SET status = 'compensating' WHERE id = '00000000-0000-7000-8000-000000000c20';
+UPDATE checkouts SET status = 'abandoned' WHERE id = '00000000-0000-7000-8000-000000000c20';
+SELECT pg_temp.expect_eq('an ended checkout keeps no personal data',
+  (SELECT count(*) FROM checkout_details WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'
+      AND contact_sealed IS NULL AND gift_cards_sealed IS NULL AND cleared_at IS NOT NULL), 1);
+SELECT pg_temp.expect_eq('its lines stay: they are what was priced, not personal data',
+  (SELECT count(*) FROM checkout_lines WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'), 1);
+
+-- The application role: lines and details only append, sealed fields only clear.
+SET ROLE app_rw;
+SELECT pg_temp.expect_fail('app_rw cannot change a line',
+  $q$UPDATE checkout_lines SET quantity = 5 WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'$q$);
+SELECT pg_temp.expect_fail('app_rw cannot change the destination after start',
+  $q$UPDATE checkout_details SET ship_country = 'US' WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'$q$);
+SELECT pg_temp.expect_fail('app_rw cannot remove details',
+  $q$DELETE FROM checkout_details WHERE true$q$);
+RESET ROLE;
+
+-- The sweeper reads only the columns it lists work by.
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_eq('the sweeper lists checkouts across tenants',
+  (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c20' AND status = 'abandoned'), 1);
+SELECT pg_temp.expect_fail('the sweeper cannot read a checkout''s money or order',
+  $q$SELECT quote_total_minor FROM checkouts$q$);
+SELECT pg_temp.expect_fail('the sweeper cannot read sealed details',
+  $q$SELECT contact_sealed FROM checkout_details$q$);
+RESET ROLE;
+RESET app.tenant_id;
