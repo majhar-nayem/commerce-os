@@ -129,8 +129,7 @@ export class Fakes {
         if (s !== undefined) {
           return "hang" in s ? undefined : "body" in s ? send(res, 200, s.body) : send(res, s.status, { code: s.code ?? "scripted" });
         }
-        const id = uuidv7();
-        return send(res, 200, { id, task: "draft", status: "completed", drafted_by: `ai:${id}`, result: { body: "Your parcel is on its way.", check_before_sending: ["the date"] }, missing_evidence: [{ tool: "payment", reason: "forbidden" }] });
+        return send(res, 200, assistance(this.asked.at(-1)?.task));
       });
       return;
     }
@@ -183,4 +182,25 @@ export class Mailer implements MessageProvider {
   }
 
   to = (messageID: string) => this.sent.filter((s) => s.key === messageID);
+}
+
+/** What ai answers, as services/ai builds it (service.py assist, answers.py render). */
+export function assistance(task: unknown): Record<string, unknown> {
+  const id = uuidv7();
+  const text = (shown: string, template = shown) => ({ text: shown, template });
+  const citations = [{ claim_id: "c1", tool_call: 1, kind: "order", record_id: uuidv7(), field: "total", shown: "BDT 1,250.50" }];
+  const results: Record<string, unknown> = {
+    classify: { category: "delivery", priority: "normal", reason: text("The customer asks where the parcel is."), citations: [] },
+    summarise: { summary: text("An order of BDT 1,250.50 is late.", "An order of {{c1}} is late."), open_questions: [text("Which address?")], citations },
+    draft: { body: text("Your order of BDT 1,250.50 is on its way.", "Your order of {{c1}} is on its way."), check_before_sending: [text("The address.")], citations },
+  };
+  return {
+    id,
+    task,
+    drafted_by: `ai:${id}`,
+    status: "completed",
+    missing_evidence: [{ tool_call: 2, tool: "get_payment", error: "forbidden", meaning: "not read" }],
+    older_messages_left_out: false,
+    result: results[String(task)],
+  };
 }

@@ -24,7 +24,7 @@ import { SandboxInbound, signSandboxMail } from "../../src/mail/inbound.js";
 import { open, ticketToken } from "../../src/pii.js";
 import { CARD_MARK, holdsCardNumber } from "../../src/redactor.js";
 import { Worker } from "../../src/worker.js";
-import { DOWNSTREAM_TOKEN, Fakes, Mailer } from "./fakes.js";
+import { assistance, DOWNSTREAM_TOKEN, Fakes, Mailer } from "./fakes.js";
 
 // A busy machine is slow, not wrong.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -1152,11 +1152,27 @@ describe("help from ai", () => {
   it("is a draft for the person who asked, and nothing is sent", async () => {
     const t = await ticket();
     const r = ok(await assist(t.id));
-    expect(r).toMatchObject({ status: "completed", drafted_by: `ai:${r.id}`, result: { body: "Your parcel is on its way." }, missing_evidence: [{ reason: "forbidden" }] });
+    expect(r).toMatchObject({ status: "completed", drafted_by: `ai:${r.id}`, missing_evidence: [{ tool: "get_payment", error: "forbidden" }], older_messages_left_out: false });
+    expect(r.result.body).toEqual({ text: "Your order of BDT 1,250.50 is on its way.", template: "Your order of {{c1}} is on its way." });
+    expect(r.result.citations).toMatchObject([{ claim_id: "c1", kind: "order", field: "total", shown: "BDT 1,250.50" }]);
     expect(fakes.asked.at(-1)).toEqual({ ticket: t.id, task: "draft", user: AGENT });
     expect((await detail(t.id)).messages).toHaveLength(1);
-    const sent = await reply(t.id, r.result.body, { drafted_by: r.drafted_by });
+    const sent = await reply(t.id, r.result.body.text, { drafted_by: r.drafted_by });
     expect((await detail(t.id)).messages.at(-1)).toMatchObject({ id: sent.message.id, sent_by_user_id: AGENT, drafted_by: r.drafted_by });
+  });
+
+  it("sorts and sums up, and says why there is no answer", async () => {
+    const t = await ticket();
+    expect(ok(await assist(t.id, AGENT, "classify")).result).toMatchObject({ category: "delivery", priority: "normal", reason: { text: expect.any(String) }, citations: [] });
+    expect(ok(await assist(t.id, AGENT, "summarise")).result).toMatchObject({ summary: { text: "An order of BDT 1,250.50 is late." }, open_questions: [{ text: "Which address?" }], citations: [{ claim_id: "c1" }] });
+    const { result: _, ...rest } = assistance("draft");
+    const row = { tool_call: 1, kind: "order", record_id: uuidv7(), field: "total", shown: "BDT 1,250.50" };
+    fakes.script("assist", { body: { ...rest, status: "refused", failure_code: "claim_not_verified", evidence_summary: [row] } });
+    expect(ok(await assist(t.id))).toMatchObject({ status: "refused", failure_code: "claim_not_verified", evidence_summary: [row], missing_evidence: [{ tool: "get_payment" }] });
+    // An answer that does not say what ai could not read is no answer.
+    const { missing_evidence: __, ...silent } = assistance("draft");
+    fakes.script("assist", { body: silent });
+    refused(await assist(t.id), 503, "assist_unavailable");
   });
 
   it("is for people who see the ticket, and its absence stops nothing", async () => {

@@ -40,7 +40,8 @@ ai, dispatcher ──/internal/v1──► the masked thread, articles; a ticket
   record, not that nothing happened. A refund whose outcome orders does not know yet says `outcome_unknown`,
   never failed. Exceptions are read as the person who looks, so exceptions applies their own roles.
 - **Help from ai** (`src/clients/services.ts`). An agent may ask for a category, a summary or a draft. Support
-  passes the answer on, with what ai could not read (`missing_evidence`), and stores and sends nothing. With ai
+  passes the answer on with the source of each figure (`citations`), what ai could not read (`missing_evidence`)
+  and whether it saw the whole thread (`older_messages_left_out`), and stores and sends nothing. With ai
   off, slow or out of budget the agent gets a clear code and all else works.
 - **Actions** (`src/actions.ts`). A refund, return or cancellation is a command to orders with the
   signed-in person's ID. Orders decides, and applies its own approval rules. The ticket shows what
@@ -106,7 +107,7 @@ Opening a ticket, writing a message, asking for an action and adding a mailbox n
 | `SUPPORT_GATEWAY_TOKEN` / `SUPPORT_SERVICE_TOKEN` | at least 32 characters, different |
 | `SUPPORT_{ORDERS,PAYMENTS}_URL` / `_TOKEN` | what the evidence panel reads |
 | `SUPPORT_{FULFILMENT,EXCEPTIONS}_URL` / `_TOKEN` | optional: without one its step says `not_connected`. Exceptions' token is its gateway token |
-| `SUPPORT_AI_URL` / `_TOKEN`, `SUPPORT_AI_TIMEOUT` | optional; `35s` |
+| `SUPPORT_AI_URL` / `_TOKEN`, `SUPPORT_AI_TIMEOUT` | optional; `50s`, more than ai gives itself, so no paid answer is lost |
 | `SUPPORT_PII_KEYS` | `ref=key,…`: 32 random bytes each, the current key first |
 | `SUPPORT_LOOKUP_KEY` | 32 random bytes. It cannot be rotated: email lookup, reply addresses and CSAT links hang on it |
 | `SUPPORT_MAIL_DOMAIN` | domain of the mailboxes and reply addresses |

@@ -49,7 +49,10 @@ export interface Config {
   sandboxMailSecret: string | undefined;
   /** Deadline of one call to another service. */
   callTimeoutMs: number;
-  /** Deadline of one request for help from ai, which thinks for longer than others take to answer. */
+  /**
+   * Deadline of one request for help from ai, which stops by itself after 30 s of thinking and its last
+   * read. Giving up earlier would leave the tenant paying for an answer nobody sees.
+   */
   aiTimeoutMs: number;
   /** How often the worker looks for due timers and deliveries. */
   workIntervalMs: number;
@@ -192,7 +195,7 @@ export function loadConfig(env: Env = process.env): Config {
     mailDomain,
     sandboxMailSecret: sandboxMailSecret === "" ? undefined : sandboxMailSecret,
     callTimeoutMs: duration("SUPPORT_CALL_TIMEOUT", "1500ms", 100, 30_000),
-    aiTimeoutMs: duration("SUPPORT_AI_TIMEOUT", "35s", 100, 120_000),
+    aiTimeoutMs: duration("SUPPORT_AI_TIMEOUT", "50s", 100, 120_000),
     workIntervalMs: duration("SUPPORT_WORK_INTERVAL", "1s", 100, 60_000),
     retryBaseMs: duration("SUPPORT_RETRY_BASE", "2s", 1, 60_000),
   };

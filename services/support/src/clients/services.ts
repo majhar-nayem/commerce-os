@@ -145,12 +145,19 @@ const Exception = z.object({
 });
 export type Exception = z.infer<typeof Exception>;
 
-const LINE = z.string().max(20_000);
+/** A text of ai's: `text` is what a person reads, `template` the same with {{c1}} where a recorded value goes. */
+const TEXT = z.object({ text: z.string().max(20_000), template: z.string().max(20_000) });
+/** Where a figure in a text comes from. The agent needs it to check the figure, so it is passed on. */
+const CITATIONS = z
+  .array(z.object({ claim_id: z.string().max(20), tool_call: z.int(), kind: z.string().max(100), record_id: z.string().max(100), field: z.string().max(100), shown: z.string().max(1_000) }))
+  .max(100);
 const RUN = {
   id: UUID,
   drafted_by: z.string().regex(/^ai:[0-9a-f-]{36}$/),
   /** What ai could not read. It means "not read", never "there is none", and the agent must see it. */
-  missing_evidence: z.array(z.unknown()).max(100).optional(),
+  missing_evidence: z.array(z.unknown()).max(100),
+  /** The thread was too long: ai did not read its oldest messages. */
+  older_messages_left_out: z.boolean(),
   evidence_summary: z.array(z.unknown()).max(200).optional(),
 };
 const assistance = <T extends z.ZodType>(result: T) =>
@@ -159,9 +166,9 @@ const assistance = <T extends z.ZodType>(result: T) =>
     z.object({ ...RUN, status: z.enum(["refused", "failed"]), failure_code: CODE.nullable().optional() }),
   ]);
 const ASSISTANCE = {
-  classify: assistance(z.object({ category: CODE, priority: z.enum(["low", "normal", "high", "urgent"]), reason: LINE })),
-  summarise: assistance(z.object({ summary: LINE, open_questions: z.array(LINE).max(20) })),
-  draft: assistance(z.object({ body: LINE, check_before_sending: z.array(LINE).max(20) })),
+  classify: assistance(z.object({ category: CODE, priority: z.enum(["low", "normal", "high", "urgent"]), reason: TEXT, citations: CITATIONS })),
+  summarise: assistance(z.object({ summary: TEXT, open_questions: z.array(TEXT).max(20), citations: CITATIONS })),
+  draft: assistance(z.object({ body: TEXT, check_before_sending: z.array(TEXT).max(20), citations: CITATIONS })),
 };
 export type AssistTask = keyof typeof ASSISTANCE;
 export type Assistance = z.infer<(typeof ASSISTANCE)[AssistTask]>;
