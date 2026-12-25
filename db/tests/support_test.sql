@@ -312,7 +312,8 @@ SELECT pg_temp.expect_fail('an agent cannot add SLA targets to a shared policy',
   $q$INSERT INTO sla_targets (tenant_id, policy_id, priority, channel, first_response_minutes, next_response_minutes,
        resolution_minutes)
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a61', 'urgent', 'chat', 5, 10, 60)$q$);
-SELECT pg_temp.expect_eq('an agent reads the shared SLA targets', (SELECT count(*) FROM sla_targets), 1);
+DELETE FROM sla_targets WHERE true;                                        -- not a lead: matches nothing
+SELECT pg_temp.expect_eq('an agent reads the shared SLA targets and removes none', (SELECT count(*) FROM sla_targets), 1);
 SELECT pg_temp.expect_fail('messages are never edited',
   $q$UPDATE ticket_messages SET redactions = 0 WHERE true$q$);
 SELECT pg_temp.expect_fail('messages are never deleted',
@@ -327,6 +328,15 @@ SELECT pg_temp.expect_eq('INV-SUP-5 the agent''s update of another merchant''s t
 INSERT INTO macros (tenant_id, merchant_id, name, body_template)
 VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'A1 greeting', 'Hello from A1.');
 SELECT pg_temp.expect_eq('a lead writes configuration', (SELECT count(*) FROM macros), 3);
+INSERT INTO sla_targets (tenant_id, policy_id, priority, channel, first_response_minutes, next_response_minutes, resolution_minutes)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000a61', 'urgent', 'chat', 5, 10, 60);
+DELETE FROM sla_targets WHERE priority = 'urgent' AND channel = 'chat';
+SELECT pg_temp.expect_eq('a lead removes an SLA target', (SELECT count(*) FROM sla_targets), 1);
+INSERT INTO order_refs (tenant_id, order_id, merchant_id, order_number, order_status, placed_at, version)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-00000000fe01', '00000000-0000-7000-8000-0000000000a1',
+        'V-1', 'shipped', now(), 5);
+SELECT pg_temp.expect_fail('an older version of an order never replaces a newer one',
+  $q$UPDATE order_refs SET order_status = 'placed', version = 4 WHERE order_id = '00000000-0000-7000-8000-00000000fe01'$q$);
 
 SET app.principal_id = '00000000-0000-7000-8000-0000000000c3';           -- revoked agent
 SELECT pg_temp.expect_eq('a revoked binding sees nothing', (SELECT count(*) FROM tickets) + (SELECT count(*) FROM macros), 0);
@@ -351,3 +361,133 @@ RESET app.principal_type;
 RESET app.principal_id;
 RESET app.tenant_id;
 RESET ROLE;
+
+-- ---------------------------------------------------------------------------
+-- 0002: the running service. Tickets f05 (a1) and f06 (a2) are new; f03 (a1) is still new from above.
+-- ---------------------------------------------------------------------------
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+INSERT INTO replica_role_bindings (tenant_id, id, principal_type, principal_id, role, merchant_id, revoked, source_version, source_event_id)
+SELECT '00000000-0000-7000-8000-00000000000a', uuidv7(), 'user', u::uuid, 'support_agent', '00000000-0000-7000-8000-0000000000a1', r, 1, uuidv7()
+  FROM (VALUES ('00000000-0000-7000-8000-0000000000c5', false), ('00000000-0000-7000-8000-0000000000c6', false),
+               ('00000000-0000-7000-8000-0000000000c7', true)) AS x (u, r);
+SET ROLE app_rw;
+SET app.principal_type = 'service';
+SELECT pg_temp.expect_eq('the service principal without a scope sees nothing (fail closed)', (SELECT count(*) FROM tickets), 0);
+SET app.service_merchant = '00000000-0000-7000-8000-0000000000a2';
+SELECT pg_temp.expect_eq('the service principal sees the merchant it names, and no other',
+  (SELECT count(*) FROM tickets) * 10 + (SELECT count(*) FROM tickets WHERE merchant_id = '00000000-0000-7000-8000-0000000000a1'), 10);
+SELECT pg_temp.expect_fail('the service principal writes no configuration',
+  $q$INSERT INTO macros (tenant_id, merchant_id, name, body_template)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a2', 'Svc', 'hi')$q$);
+SET app.service_merchant = 'all';
+SELECT pg_temp.expect_eq('the service principal covers its whole tenant when it says so', (SELECT count(*) FROM tickets), 4);
+INSERT INTO tickets (tenant_id, id, merchant_id, channel, requester_customer_id, pii_key_ref, subject_ciphertext, follow_up_of_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f05', '00000000-0000-7000-8000-0000000000a1', 'email',
+        '00000000-0000-7000-8000-000000000501', 'k', '\x01'::bytea, '00000000-0000-7000-8000-000000000f01'),
+       ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f06', '00000000-0000-7000-8000-0000000000a2', 'email',
+        '00000000-0000-7000-8000-000000000501', 'k', '\x01'::bytea, NULL);
+SELECT pg_temp.expect_fail('INV-SUP-3 the service principal cannot send a reply',
+  $q$INSERT INTO ticket_messages (tenant_id, ticket_id, merchant_id, direction, author_type, sent_by_user_id, body_ciphertext, body_key_ref,
+       body_sha256, redactor_version)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f05', '00000000-0000-7000-8000-0000000000a1',
+       'outbound', 'agent', '00000000-0000-7000-8000-0000000000c1', '\x1d'::bytea, 'k', sha256('x'), 'redactor-1.0')$q$);
+SELECT pg_temp.expect_fail('a follow-up continues a ticket of the same merchant',
+  $q$INSERT INTO tickets (tenant_id, merchant_id, channel, requester_customer_id, pii_key_ref, subject_ciphertext, follow_up_of_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a2', 'email', '00000000-0000-7000-8000-000000000501',
+       'k', '\x01'::bytea, '00000000-0000-7000-8000-000000000f01')$q$);
+SELECT pg_temp.expect_fail('only a waiting ticket has a timer',
+  $q$UPDATE tickets SET timer_at = now() WHERE id = '00000000-0000-7000-8000-000000000f05'$q$);
+
+-- SLA: a pause in business time
+INSERT INTO sla_clocks (tenant_id, id, ticket_id, merchant_id, metric, policy_id, target_minutes, started_at, due_at)
+SELECT '00000000-0000-7000-8000-00000000000a', i::uuid, '00000000-0000-7000-8000-000000000f05', '00000000-0000-7000-8000-0000000000a1', m,
+       '00000000-0000-7000-8000-000000000a61', 240, now() - interval '5 hours', d
+  FROM (VALUES ('00000000-0000-7000-8000-000000000d11', 'first_response', now() + interval '60 hours'),
+               ('00000000-0000-7000-8000-000000000d12', 'resolution', now() - interval '1 hour')) AS x (i, m, d);
+SELECT pg_temp.expect_fail('SUP-4 a clock past its due time cannot be paused out of its breach',
+  $q$UPDATE sla_clocks SET status = 'paused' WHERE id = '00000000-0000-7000-8000-000000000d12'$q$);
+SELECT pg_temp.expect_fail('SUP-4 a clock past its due time cannot be cancelled out of its breach',
+  $q$UPDATE sla_clocks SET status = 'cancelled' WHERE id = '00000000-0000-7000-8000-000000000d12'$q$);
+SELECT pg_temp.expect_fail('SUP-4 a pause cannot claim more time than was left',
+  $q$UPDATE sla_clocks SET status = 'paused', remaining_ms = 61 * 3600000 WHERE id = '00000000-0000-7000-8000-000000000d11'$q$);
+UPDATE sla_clocks SET status = 'paused', remaining_ms = 3 * 3600000 WHERE id = '00000000-0000-7000-8000-000000000d11';
+SELECT pg_temp.expect_fail('a paused clock keeps the time it had left',
+  $q$UPDATE sla_clocks SET remaining_ms = 1 WHERE id = '00000000-0000-7000-8000-000000000d11'$q$);
+SELECT pg_temp.expect_fail('SUP-4 a resumed clock is never due sooner than what was left',
+  $q$UPDATE sla_clocks SET status = 'running', due_at = now() + interval '2 hours' WHERE id = '00000000-0000-7000-8000-000000000d11'$q$);
+UPDATE sla_clocks SET status = 'running', due_at = now() + interval '20 hours', warned_at = now() WHERE id = '00000000-0000-7000-8000-000000000d11';
+SELECT pg_temp.expect_eq('SUP-4 a resumed clock takes the due time computed in business hours',
+  (SELECT count(*) FROM sla_clocks WHERE id = '00000000-0000-7000-8000-000000000d11' AND status = 'running' AND remaining_ms IS NULL
+      AND due_at BETWEEN now() + interval '19 hours' AND now() + interval '21 hours'), 1);
+SELECT pg_temp.expect_fail('SUP-4 a clock warns once',
+  $q$UPDATE sla_clocks SET warned_at = now() + interval '1 second' WHERE id = '00000000-0000-7000-8000-000000000d11'$q$);
+UPDATE sla_clocks SET status = 'paused', remaining_ms = 1000 WHERE id = '00000000-0000-7000-8000-000000000d11';
+UPDATE sla_clocks SET status = 'cancelled' WHERE id = '00000000-0000-7000-8000-000000000d11';
+SELECT pg_temp.expect_eq('a paused clock can be cancelled',
+  (SELECT count(*) FROM sla_clocks WHERE id = '00000000-0000-7000-8000-000000000d11' AND status = 'cancelled' AND paused_at IS NULL), 1);
+
+-- Teams and mailboxes, configured by the lead c2
+SET app.principal_type = 'user';
+SET app.principal_id = '00000000-0000-7000-8000-0000000000c2';
+INSERT INTO team_members (tenant_id, merchant_id, team, user_id)
+SELECT '00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'care', u::uuid
+  FROM unnest(ARRAY['00000000-0000-7000-8000-0000000000c5', '00000000-0000-7000-8000-0000000000c6', '00000000-0000-7000-8000-0000000000c7']) u;
+INSERT INTO support_mailboxes (tenant_id, id, merchant_id, local_part, name)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000b81', '00000000-0000-7000-8000-0000000000a1', 'help-1a2b3c4d', 'Help');
+SELECT pg_temp.expect_fail('a mail address belongs to one mailbox in the whole installation',
+  $q$INSERT INTO support_mailboxes (tenant_id, merchant_id, local_part, name)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a2', 'help-1a2b3c4d', 'Other')$q$);
+SELECT pg_temp.expect_eq('round robin takes turns and passes over a revoked member',
+  (SELECT (support_next_in_team('00000000-0000-7000-8000-0000000000a1', 'care', 'round_robin') = '00000000-0000-7000-8000-0000000000c5')::int), 1);
+SELECT pg_temp.expect_eq('round robin: the second',
+  (SELECT (support_next_in_team('00000000-0000-7000-8000-0000000000a1', 'care', 'round_robin') = '00000000-0000-7000-8000-0000000000c6')::int), 1);
+SELECT pg_temp.expect_eq('round robin: round again, not to the revoked member',
+  (SELECT (support_next_in_team('00000000-0000-7000-8000-0000000000a1', 'care', 'round_robin') = '00000000-0000-7000-8000-0000000000c5')::int), 1);
+UPDATE tickets SET assignee_user_id = '00000000-0000-7000-8000-0000000000c5' WHERE id = '00000000-0000-7000-8000-000000000f05';
+SELECT pg_temp.expect_eq('least loaded takes the member with the fewest live tickets',
+  (SELECT (support_next_in_team('00000000-0000-7000-8000-0000000000a1', 'care', 'least_loaded') = '00000000-0000-7000-8000-0000000000c6')::int), 1);
+SELECT pg_temp.expect_eq('a team without members takes nothing',
+  (SELECT (support_next_in_team('00000000-0000-7000-8000-0000000000a2', 'care', 'round_robin') IS NULL)::int), 1);
+
+-- Actions (SUP-2) and deliveries (SUP-5)
+SET app.principal_id = '00000000-0000-7000-8000-0000000000c1';           -- agent for merchant a1
+SELECT pg_temp.expect_fail('an agent cannot add a team member',
+  $q$INSERT INTO team_members (tenant_id, merchant_id, team, user_id) VALUES ('00000000-0000-7000-8000-00000000000a',
+       '00000000-0000-7000-8000-0000000000a1', 'care', '00000000-0000-7000-8000-0000000000c1')$q$);
+SELECT pg_temp.expect_fail('SUP-2 an action needs its order linked to the ticket',
+  $q$INSERT INTO ticket_actions (tenant_id, ticket_id, merchant_id, kind, order_id, command_id, requested_by)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f05', '00000000-0000-7000-8000-0000000000a1', 'refund',
+       '00000000-0000-7000-8000-000000000502', uuidv7(), '00000000-0000-7000-8000-0000000000c1')$q$);
+INSERT INTO ticket_links (tenant_id, ticket_id, merchant_id, kind, ref_id, linked_by)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f05', '00000000-0000-7000-8000-0000000000a1', 'order',
+        '00000000-0000-7000-8000-000000000502', '00000000-0000-7000-8000-0000000000c1');
+SELECT pg_temp.expect_fail('SUP-2 nobody asks for a refund in another person''s name',
+  $q$INSERT INTO ticket_actions (tenant_id, ticket_id, merchant_id, kind, order_id, command_id, requested_by)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f05', '00000000-0000-7000-8000-0000000000a1', 'refund',
+       '00000000-0000-7000-8000-000000000502', uuidv7(), '00000000-0000-7000-8000-0000000000c2')$q$);
+INSERT INTO ticket_actions (tenant_id, id, ticket_id, merchant_id, kind, order_id, command_id, requested_by, status)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000b91', '00000000-0000-7000-8000-000000000f05',
+        '00000000-0000-7000-8000-0000000000a1', 'refund', '00000000-0000-7000-8000-000000000502', uuidv7(),
+        '00000000-0000-7000-8000-0000000000c1', 'done');                 -- ignored: an action starts requested
+SELECT pg_temp.expect_eq('an action starts requested', (SELECT count(*) FROM ticket_actions WHERE status = 'requested'), 1);
+UPDATE ticket_actions SET status = 'processing' WHERE id = '00000000-0000-7000-8000-000000000b91';
+UPDATE ticket_actions SET status = 'refused', reason_code = 'already_shipped' WHERE id = '00000000-0000-7000-8000-000000000b91';
+SELECT pg_temp.expect_fail('a refused action stays refused',
+  $q$UPDATE ticket_actions SET status = 'done' WHERE id = '00000000-0000-7000-8000-000000000b91'$q$);
+SELECT pg_temp.expect_fail('INV-SUP-3 only a reply a person wrote is delivered',
+  $q$INSERT INTO message_deliveries (tenant_id, message_id, ticket_id, merchant_id) VALUES ('00000000-0000-7000-8000-00000000000a',
+       '00000000-0000-7000-8000-000000000e03', '00000000-0000-7000-8000-000000000f01', '00000000-0000-7000-8000-0000000000a1')$q$);
+INSERT INTO message_deliveries (tenant_id, message_id, ticket_id, merchant_id) VALUES ('00000000-0000-7000-8000-00000000000a',
+  '00000000-0000-7000-8000-000000000e02', '00000000-0000-7000-8000-000000000f01', '00000000-0000-7000-8000-0000000000a1');
+UPDATE message_deliveries SET status = 'simulated', provider = 'sandbox', finished_at = now() WHERE message_id = '00000000-0000-7000-8000-000000000e02';
+SELECT pg_temp.expect_fail('a finished delivery is not sent again',
+  $q$UPDATE message_deliveries SET status = 'queued', finished_at = NULL WHERE message_id = '00000000-0000-7000-8000-000000000e02'$q$);
+SELECT pg_temp.expect_fail('the timeline is never edited', $q$UPDATE ticket_events SET actor = 'x' WHERE true$q$);
+RESET ROLE;
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_fail('the worker''s listing role cannot read a subject', $q$SELECT subject_ciphertext FROM tickets$q$);
+RESET ROLE;
+RESET app.service_merchant;
+RESET app.principal_type;
+RESET app.principal_id;
+RESET app.tenant_id;
