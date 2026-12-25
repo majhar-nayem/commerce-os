@@ -532,20 +532,25 @@ Each commerce service follows §8.2 (DB-1 to DB-8) and the shared tables in §8.
 
 ### 8.24.1 `payments` database
 
-Source: [`db/payments/0001_init.sql`](../../db/payments/0001_init.sql). Tests: [`db/tests/payments_test.sql`](../../db/tests/payments_test.sql).
+Source: [`db/payments/0001_init.sql`](../../db/payments/0001_init.sql), [`db/payments/0002_runtime.sql`](../../db/payments/0002_runtime.sql). Tests: [`db/tests/payments_test.sql`](../../db/tests/payments_test.sql).
 
 | Table | Purpose | Notable constraints / invariants | Indexes |
 |---|---|---|---|
 | `payment_status_transitions` | The allowed status graph, as data | read by the transition trigger; the docs and the trigger share one source | PK |
 | `payment_intents` | One attempt to collect money for a checkout or order | INV-PAY-1 as CHECKs (`authorised ≤ amount`, `captured ≤ authorised` for manual capture, `refunded ≤ captured`); `captured` ⇒ full amount; non-initial states ⇒ provider ID; identity and amount columns immutable; `order_id` set once; every update bumps `version` | unique provider ID per account; by checkout; by order; open intents |
 | `payment_attempts` | Log of every provider API call | write calls must carry an idempotency key (INV-PAY-2); **append-only** (app role has no `UPDATE`) | by intent and time |
-| `refunds` | Refund requests and outcomes (moved from `ingestion.provider_actions`) | one per *(requester, source)* business decision; idempotency key unique; succeeded ⇒ provider refund ID; **Σ non-failed refunds ≤ captured** (deferred trigger, locks the intent `FOR NO KEY UPDATE`) | due partial index; by intent |
+| `refunds` | Refund requests and outcomes (moved from `ingestion.provider_actions`) | one live refund per *(requester, source)* business decision (0002 adds attempts); idempotency key unique; succeeded ⇒ provider refund ID; **Σ non-failed refunds ≤ captured** (deferred trigger, locks the intent `FOR NO KEY UPDATE`) | due partial index; by intent |
 | `provider_webhook_inbox` | Provider webhooks, verified and de-duplicated | PK `(tenant, account, provider event ID)`; `processed` ⇒ signature verified (PAY-1); raw payload kept in the object store, only its SHA-256 here | pending partial index |
 
 Design notes:
 
 - **Why a transition table, not an enum check.** Status values alone cannot stop `captured → authorised`. A trigger checks each change against `payment_status_transitions`, so an illegal transition fails even when written by a buggy worker or a manual fix (DB-5). Automatic capture is modelled as `created`/`requires_action` → `captured` directly, because providers report it that way.
 - **Why refunds are checked at commit.** Orders and exceptions can request refunds concurrently against the same intent. The deferred trigger takes a `FOR NO KEY UPDATE` lock on the intent row, then sums every refund that has not definitively failed, so two concurrent requests that together exceed the captured amount cannot both commit. (The first version took `FOR SHARE`, which does not block other sharers; the concurrency harness booked 35,000 of refunds against 6,000 captured before the fix. See §8.15.) A `failed` refund releases its amount; `outcome_unknown` does **not** (the money may have moved, saga S3).
+- **Runtime additions** ([`0002_runtime.sql`](../../db/payments/0002_runtime.sql)):
+  - `captures`: one row per shipment and attempt, so one capture per parcel is a constraint (S7). At most one capture of an intent is at the provider at a time, so a retrieve can tell whether an unknown one happened. A trigger locks the intent and keeps open captures within the authorisation; `db/concurrency.sh` races 40 captures of 1,000 against 6,000 authorised and accepts exactly 6.
+  - `refunds.attempt`: one live refund per business decision. A definite failure allows the next attempt; an unknown outcome does not (S3).
+  - A capture or refund that succeeded or failed is finished, and a requested cancellation of an intent cannot be withdrawn (S9).
+  - `next_check_at` / `next_attempt_at` schedule the workers, which find due rows across tenants through column grants that exclude amounts.
 - **No card data, by construction.** No column can hold PAN or sensitive authentication data, and `validate.sh` scans every database's column names to keep it that way (INV-PAY-3). Card entry happens in the provider's hosted fields.
 
 ### 8.24.2 `platform` database — customers (migration 0002)
