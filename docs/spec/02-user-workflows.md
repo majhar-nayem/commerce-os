@@ -1096,7 +1096,7 @@ sequenceDiagram
   alt email
     C->>M: email to the merchant's support address
     M->>W: inbound message
-    W->>SU: CreateTicket or AddMessage as its own API key, Idempotency-Key = the email's Message-ID
+    W->>SU: CreateTicket or AddMessage as the service principal of the mailbox's merchant, once per Message-ID
   else help form (signed in, or from an order page)
     C->>SF: subject, message, optional order
     SF->>SU: CreateTicket(channel web_form, customer token or email, order_id) [Idempotency-Key]
@@ -1112,11 +1112,11 @@ sequenceDiagram
     D->>PL: GetCustomerContact(customer_id) — refused for erased customers (CU-1)
     D->>M: acknowledgement email, once per event and template (INV-N-4)
   else email-only requester
-    Note over D,M: no customer_id, so dispatcher cannot address the acknowledgement [OPEN: who delivers replies, Part 05 SUP-5]
+    Note over D,M: no customer_id, so dispatcher cannot address the acknowledgement [OPEN: a notice to an email-only requester]
   end
 ```
 
-- **Alternative flows:** A1 **chat** (R3): the storefront chat widget opens a ticket with channel `chat` in the same way; A2 an agent opens a ticket for a phone call (channel `phone`), only for a merchant their role binding covers; A3 a merchant integration opens a ticket through the API (channel `api`) with an API key; A4 the customer replies to a solved ticket inside the policy's reopen window → the ticket reopens (`solved → open`); after the window, or on a closed ticket, the reply starts a new ticket **[OPEN: no ticket-to-ticket link kind exists yet]**; A5 the customer writes to a ticket that was merged → the message is added to the merge target; A6 the message names an order the requester cannot be shown to own (an email-only requester, or another customer's order) → no automatic link, and the agent decides after checking identity **[OPEN: identity check for email-only requesters before order details are disclosed; Part 05 §5.14.9 says "a verified email" without saying how it is verified]**.
+- **Alternative flows:** A1 **chat** (R3): the storefront chat widget opens a ticket with channel `chat` in the same way; A2 an agent opens a ticket for a phone call (channel `phone`), only for a merchant their role binding covers; A3 a merchant integration opens a ticket through the API (channel `api`) with an API key; A4 the customer replies to a solved ticket inside the policy's reopen window → the ticket reopens (`solved → open`); after the window, or on a closed ticket, the reply starts a new ticket that names the old one (`follow_up_of_id`); A5 the customer writes to a ticket that was merged → the message is added to the merge target; A6 the message names an order the requester cannot be shown to own (an email-only requester, or another customer's order) → no automatic link, and the agent decides after checking identity **[OPEN: identity check for email-only requesters before order details are disclosed; Part 05 §5.14.9 says "a verified email" without saying how it is verified]**.
 - **Failure scenarios:** the same email delivered twice by the mail provider → one message, because the worker reuses the Message-ID as the idempotency key; a message containing a card number → redacted before storage, and the redaction count is kept; the redactor is unavailable → the message is not stored and the worker retries, it is never stored unredacted; an attachment → kept in the object store by reference, never inline; no routing rule matches → unassigned in the merchant's queue; support is down → the mail provider and the storefront retry, and the idempotency key prevents a duplicate ticket; the requester was erased (WF-27, S8) → the ticket's subject and bodies become unreadable when the data key is destroyed, and its shape (counts, SLA history) stays for reporting.
 - **Expected outcome:** exactly one ticket per new conversation, in the right merchant, with its requester, its order linked where ownership is proven, clocks running and no card data or unnecessary personal data stored.
 - **Acceptance criteria:**
@@ -1154,7 +1154,7 @@ sequenceDiagram
   A->>SU: Reply(body) as the signed-in agent [Idempotency-Key]
   SU->>SU: redact, encrypt, append outbound message (sent_by = the agent), first response stamped once, first_response clock met
   SU-)D: TicketMessageAdded (support.tickets.v1, metadata only, no body)
-  Note over SU,D: delivery of the reply to the requester [OPEN: who delivers replies, Part 05 SUP-5]
+  Note over SU,D: support delivers the reply through its own MessageProvider [PROVISIONAL, Part 05 SUP-5]
   A->>SU: status pending (waiting on the customer) → clocks pause as the policy says
   A->>SU: internal note, or an edit that supersedes the agent's own note
   L->>SU: Merge(source, target) [Idempotency-Key]
@@ -1163,7 +1163,7 @@ sequenceDiagram
   SU-)D: TicketSolved (support.tickets.v1) → CSAT request
 ```
 
-- **Alternative flows:** A1 the ticket is assigned by a routing rule (round-robin or least-loaded to a team, or direct to a person) instead of by hand **[OPEN: tickets have no team column yet, so a team target has nowhere to land]**; A2 waiting on an internal team or the provider → `on_hold` (WF-38); A3 the customer does not answer a `pending` ticket → auto-solved after the policy's number of days; A4 the customer replies to a solved ticket inside the reopen window → reopened, and the solved time is cleared; A5 a merged ticket's messages and links stay on it (append-only) and the target's thread shows them through the merge lineage; A6 the agent starts a return (`CreateReturn`, WF-26), a cancellation (`CancelOrder`, WF-25) or a refund (WF-37) from the ticket: each is a command to `orders` under that context's rules (SUP-2).
+- **Alternative flows:** A1 the ticket is assigned by a routing rule (round-robin or least-loaded to a team, or direct to a person) instead of by hand (`tickets.team`); A2 waiting on an internal team or the provider → `on_hold` (WF-38); A3 the customer does not answer a `pending` ticket → auto-solved after the policy's number of days; A4 the customer replies to a solved ticket inside the reopen window → reopened, and the solved time is cleared; A5 a merged ticket's messages and links stay on it (append-only) and the target's thread shows them through the merge lineage; A6 the agent starts a return (`CreateReturn`, WF-26), a cancellation (`CancelOrder`, WF-25) or a refund (WF-37) from the ticket: each is a command to `orders` under that context's rules (SUP-2).
 - **Failure scenarios:** two agents assign the same ticket at once → the second sees a version conflict and reloads; an agent tries to edit a sent reply → refused, a correction is a new reply; a merge into a ticket that was itself just merged, or two tickets merged into each other at the same moment → refused under the target's lock, so no cycle forms; a merge across merchants → refused; an agent of another merchant reads or updates the ticket → sees nothing and changes nothing (RLS, not only the API); a macro that tries to move money → cannot be saved; a worker key tries to send a reply → refused (INV-SUP-3).
 - **Expected outcome:** every ticket in a merchant's queue has an owner, a status that says who is waiting, a reply history written by named people, and merges that can be followed and are never undone silently.
 - **Acceptance criteria:**
@@ -1314,8 +1314,8 @@ sequenceDiagram
   participant SU as support
   participant D as dispatcher
   participant X as exceptions
-  T->>SU: running clocks near or past due_at, as its own API key
-  SU->>SU: warning point reached → SlaWarning [OPEN: when it fires]
+  T->>SU: running clocks near or past due_at, as the service principal
+  SU->>SU: warning point reached (sla_policies.warn_percent of the target, default 80) → SlaWarning, once per clock
   SU->>SU: due_at passed → clock breached, once
   SU-)D: SlaBreached (support.tickets.v1)
   D-->>L: alert through the merchant's subscriptions [TO VERIFY: staff alert channel]
@@ -1327,7 +1327,7 @@ sequenceDiagram
   A->>SU: exception resolved → status open, reply to the customer (WF-35, WF-36)
 ```
 
-- **Alternative flows:** A1 the agent escalates before any breach (an angry customer, a large amount, a legal threat) with the same steps; A2 a ticket waits on the customer (`pending`) or on an internal team or the provider (`on_hold`) → clocks pause as the policy says and the due time moves back by the length of the pause; A3 the customer replies → the next-response clock starts; A4 a payment problem with no exception yet (for example the provider data is not imported yet) → the agent adds an internal note, tags the ticket and sets `on_hold` **[OPEN: support cannot raise an exception, since exceptions come only from reconciliation runs (E1).]**; A5 a lead changes the SLA policy → open tickets keep their clocks until their priority changes or they are re-evaluated **[TO VERIFY with Part 05 SUP-4]**.
+- **Alternative flows:** A1 the agent escalates before any breach (an angry customer, a large amount, a legal threat) with the same steps; A2 a ticket waits on the customer (`pending`) or on an internal team or the provider (`on_hold`) → clocks pause as the policy says and the due time moves back by the length of the pause; A3 the customer replies → the next-response clock starts; A4 a payment problem with no exception yet (for example the provider data is not imported yet) → the agent adds an internal note, tags the ticket and sets `on_hold` **[OPEN: support cannot raise an exception, since exceptions come only from reconciliation runs (E1).]**; A5 a lead changes the SLA policy → open tickets keep their clocks until their priority changes or they are re-evaluated (a change of priority starts a new clock that counts the time already used).
 - **Failure scenarios:** the SLA timer is down → clocks are durable rows, so a breach is recorded late when it restarts (never lost, never early), with `breached_at` the time the breach was recorded **[OPEN: whether reports should use `due_at` as the breach time]**; two timer replicas pick the same clock → the breach is recorded once; a holiday or a closed day → no business time passes, so no breach; a ticket solved after a breach → the breach stays in its history; a raised priority whose new target has already passed → **[OPEN: whether the new clock measures from the ticket's creation or from the change]**; breach alerts flood a lead → **[OPEN: grouping of alerts]**.
 - **Expected outcome:** breaches are detected on time, recorded once, never hidden, and reach a lead, and an escalated ticket has a clear owner and a link to the money record it waits on.
 - **Acceptance criteria:**
