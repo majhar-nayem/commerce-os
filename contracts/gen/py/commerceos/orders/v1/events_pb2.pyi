@@ -283,6 +283,14 @@ class StoreCreditIssued(_message.Message):
     currency: str
     def __init__(self, order_id: _Optional[str] = ..., refund_id: _Optional[str] = ..., customer_id: _Optional[str] = ..., amount_minor: _Optional[int] = ..., currency: _Optional[str] = ...) -> None: ...
 
+class CancellationRefused(_message.Message):
+    __slots__ = ("order_id", "reason_code")
+    ORDER_ID_FIELD_NUMBER: _ClassVar[int]
+    REASON_CODE_FIELD_NUMBER: _ClassVar[int]
+    order_id: str
+    reason_code: str
+    def __init__(self, order_id: _Optional[str] = ..., reason_code: _Optional[str] = ...) -> None: ...
+
 class CommandRefused(_message.Message):
     __slots__ = ("command_id", "command_type", "order_id", "reason_code", "source_id")
     COMMAND_ID_FIELD_NUMBER: _ClassVar[int]

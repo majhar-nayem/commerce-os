@@ -801,6 +801,30 @@ export declare type StoreCreditIssued = Message<"commerceos.orders.v1.StoreCredi
 export declare const StoreCreditIssuedSchema: GenMessage<StoreCreditIssued>;
 
 /**
+ * commerceos.orders.cancellation.refused.v1: a cancellation that was accepted will not happen, because
+ * inventory answered that something had left. An order has at most one cancellation, so order_id names it.
+ *
+ * @generated from message commerceos.orders.v1.CancellationRefused
+ */
+export declare type CancellationRefused = Message<"commerceos.orders.v1.CancellationRefused"> & {
+  /**
+   * @generated from field: string order_id = 1;
+   */
+  orderId: string;
+
+  /**
+   * @generated from field: string reason_code = 2;
+   */
+  reasonCode: string;
+};
+
+/**
+ * Describes the message commerceos.orders.v1.CancellationRefused.
+ * Use `create(CancellationRefusedSchema)` to create a new message.
+ */
+export declare const CancellationRefusedSchema: GenMessage<CancellationRefused>;
+
+/**
  * commerceos.orders.command.refused.v1: a command from orders.commands.v1 changed nothing and never will.
  *
  * @generated from message commerceos.orders.v1.CommandRefused
