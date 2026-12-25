@@ -118,15 +118,17 @@ run together with those services.
   turnover (needs daily stock and a unit cost), totals across currencies, cohorts.
 - **To confirm:** the funnel's window (one hour), first response in calendar time, and merged tickets, which
   count in the volume and are also shown apart.
-- **The funnel starts at the checkout.** No event says that a cart was opened. Checkouts paid in full by gift
-  card that failed are missing from the payment step until the event says so; the answer states it.
-- **Sales by channel** are not possible: `orders.v1` does not name the channel, so it is stored as `unknown`.
+- **Events from before `covers_total` and the reopened amount** keep the old gaps: a failed checkout that gift
+  cards paid in full is missing from the payment step, and a reopened exception keeps the amount last
+  announced. Deploy analytics before checkout and exceptions; what it read too early needs a rebuild.
+- **The funnel starts at the checkout.** No event says that a cart was opened.
+- **Sales by channel** are not possible: every order comes from the storefront today, and `orders.v1` does not
+  name a channel, so it is stored as `unknown`.
 - **Reports of WF-14 that wait for facts in events:** payout waterfall, fees, unsettled captures, match rate by
   record. `recon.runs.v1` carries counts, not the results file or its business dates, so
   `record_reconciliation_state`, `payout_components_fact` and `run_stats` stay empty, and the
   reconciliation report says that payouts and fees are not available.
-- **Exceptions** are open, resolved or dismissed here. The steps in between are not announced. When
-  one comes back with another amount, the event does not say so: the report shows the last amount announced.
+- **Exceptions** are open, resolved or dismissed here. The steps in between are not announced.
 - **Refunds given as store credit** for a return are not in `refunded_minor`, which adds up the tenders.
 - **No customer IDs** are stored until erasure (S8) can reach these tables. Cohorts need both.
 - **Beyond the topics' retention** a rebuild cannot go back; snapshots are not decided.
