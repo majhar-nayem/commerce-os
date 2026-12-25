@@ -585,9 +585,9 @@ func TestDeclinedCaptureCanBeTriedAgain(t *testing.T) {
 	f := setup(t, "manual")
 	id, _, _ := f.paid(true)
 	src := uuid.NewString()
-	f.want(f.capture(id, src, 2, "10000", true), 409, "code", "attempt_out_of_order")
-	f.capture(id, src, 1, "10000", true)
-	f.want(f.capture(id, src, 2, "10000", true), 409, "code", "capture_in_progress")
+	f.want(f.capture(id, src, 1, "10001", true), 422, "code", "exceeds_authorised") // refused: no row, yet attempt 1 is spent
+	f.want(f.capture(id, src, 2, "10000", true), 202, "status", "requested")
+	f.want(f.capture(id, src, 3, "10000", true), 409, "code", "capture_in_progress")
 	f.stripe.fault("capture", limited, declined) // a rate limit is not a decline
 	f.tick()
 	if s := f.one("captures", src, "status"); s != "executing" {
@@ -597,7 +597,8 @@ func TestDeclinedCaptureCanBeTriedAgain(t *testing.T) {
 	if s := f.one("captures", src, "status"); s != "failed" {
 		t.Fatalf("after a decline: %s", s)
 	}
-	f.want(f.capture(id, src, 2, "10000", true), 202, "status", "requested")
+	f.want(f.capture(id, src, 1, "10000", true), 409, "code", "attempt_out_of_order")
+	f.want(f.capture(id, src, 3, "10000", true), 202, "status", "requested")
 	f.tick()
 	if s := f.status(id); s != "captured" {
 		t.Fatalf("status %s", s)
