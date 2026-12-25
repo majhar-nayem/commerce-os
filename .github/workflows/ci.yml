@@ -199,6 +199,18 @@ jobs:
       - name: image builds
         run: docker build -f services/orders/Dockerfile -t commerceos/orders:ci .
 
+  support-integration:
+    name: support integration (PostgreSQL 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/support/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/support/Dockerfile -t commerceos/support:ci .
+
   analytics:
     name: analytics (lint, types, unit, integration on ClickHouse and Kafka)
     runs-on: ubuntu-24.04
@@ -219,15 +231,3 @@ jobs:
       - run: ./services/analytics/scripts/integration.sh
       - name: image builds
         run: docker build -f services/analytics/Dockerfile -t commerceos/analytics:ci .
-
-  support-integration:
-    name: support integration (PostgreSQL 18)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: ./services/support/scripts/integration.sh
-      - name: image builds
-        run: docker build -f services/support/Dockerfile -t commerceos/support:ci .
