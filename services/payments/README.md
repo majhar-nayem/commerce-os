@@ -46,12 +46,12 @@ that merchant's payments. Amounts are minor units as decimal strings. Errors are
 | Endpoint | Callers | |
 |---|---|---|
 | `POST /internal/v1/payment-intents` | checkout | `Idempotency-Key` required. `422` means there is no payment and will be none; `503` means ask again with the same key |
-| `GET …/{id}` | checkout, orders, exceptions, support | Checkout's read asks the provider; the others read what is recorded |
+| `GET …/{id}` | checkout, orders, exceptions, support, ai | Checkout's read asks the provider; the others read what is recorded |
 | `POST …/{id}/cancel` | checkout | `canceled` once nothing of the payment stands; `409 order_exists` when an order does |
 | `POST …/{id}/captures` | orders | `source_id` (the shipment), `attempt`, `amount_minor`, `currency`, `final` |
 | `POST …/{id}/refunds` | orders, exceptions | `source_id`, `attempt`, `amount_minor`, `currency`, `reason_code` |
 | `POST …/{id}/void` | orders | Release what is authorised and not captured; answered by `intent.voided` |
-| `GET …/{id}/activity` | orders, exceptions, support | Every capture and refund of the payment |
+| `GET …/{id}/activity` | orders, exceptions, support, ai | Every capture and refund of the payment |
 | `POST /webhooks/{account_id}` | Stripe | On the webhook port; signed with the account's webhook secret |
 
 Captures, refunds and voids answer `202`: the result arrives as an event. The same three can be sent as

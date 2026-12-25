@@ -66,8 +66,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /readyz", a.readyz)
 
 	mux.Handle("POST /internal/v1/payment-intents", a.internal(a.create, "checkout"))
-	mux.Handle("GET /internal/v1/payment-intents/{id}", a.internal(a.get, "checkout", "orders", "exceptions", "support"))
-	mux.Handle("GET /internal/v1/payment-intents/{id}/activity", a.internal(a.activity, "orders", "exceptions", "support"))
+	mux.Handle("GET /internal/v1/payment-intents/{id}", a.internal(a.get, "checkout", "orders", "exceptions", "support", "ai"))
+	mux.Handle("GET /internal/v1/payment-intents/{id}/activity", a.internal(a.activity, "orders", "exceptions", "support", "ai"))
 	mux.Handle("POST /internal/v1/payment-intents/{id}/cancel", a.internal(a.cancel, "checkout"))
 	mux.Handle("POST /internal/v1/payment-intents/{id}/void", a.internal(a.void, "orders"))
 	mux.Handle("POST /internal/v1/payment-intents/{id}/captures", a.internal(a.capture, "orders"))

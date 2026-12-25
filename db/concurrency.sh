@@ -508,6 +508,22 @@ check "$WORKERS webhook workers claim one delivery: exactly 1 claim" "$ok" 1
 check "webhook attempts counted after the race" \
   "$(sql dispatcher "SELECT attempt_count FROM webhook_deliveries WHERE tenant_id = '$T' AND event_id = '$HEV'")" 1
 
+# ---------------------------------------------------------------------------
+# ai: an exception has one investigation under way, and one worker does it
+# ---------------------------------------------------------------------------
+AI_EXC=$(uid 00000000d401)
+read -r ok bad dl oos < <(race ai "
+  INSERT INTO investigations (tenant_id, merchant_id, exception_id, requested_by, model, prompt_version, cost_limit_micro_usd)
+  VALUES ('$T', '$M', '$AI_EXC', '$(uid 00000000d402)', 'fake', 'v', 1000)")
+check "$WORKERS requests to investigate one exception at once: exactly 1 is queued" "$ok" 1
+read -r ok bad dl oos < <(race ai "
+  DO \$\$ BEGIN
+    UPDATE investigations SET status = 'running', started_at = now(), lease_until = now() + interval '1 minute'
+     WHERE tenant_id = '$T' AND exception_id = '$AI_EXC' AND status = 'queued';
+    IF NOT FOUND THEN RAISE EXCEPTION 'another worker has it'; END IF;
+  END \$\$")
+check "$WORKERS workers claim one investigation: exactly 1 claim" "$ok" 1
+
 if (( fails > 0 )); then
   echo "concurrency: $fails race check(s) failed"; exit 1
 fi

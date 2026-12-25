@@ -918,6 +918,10 @@ As built (`services/dispatcher`): customer messages are about orders only (`orde
 - **`ai`** adds: semantic search (embeddings of catalog and help-centre content), recommendations, product-description drafts, and support assistance (classification, thread summaries, suggested replies grounded in the evidence panel and help-centre articles).
   - Each output is a **suggestion** that a person accepts (INV-AI-3, INV-SUP-3).
   - Money figures in support drafts must carry verified citations (INV-AI-1). A draft with an unverifiable figure is withheld, not softened.
+  - AI is off until a tenant-wide admin turns it on, with a daily cost limit. A request reserves its own limit from it, and spending that is unknown counts in full.
+  - A payment is read only for an order that `orders` showed the same person, because `payments` does not check the person. A read that gave nothing is listed with the answer as not read, never as "does not exist".
+  - A suggestion is marked accepted only by `ResolutionProposed` from `exceptions`, when it names the investigation (`suggested_by`), the same exception and the same kind of resolution.
+  - Built so far: investigations and support assistance ([`services/ai`](../../services/ai/README.md)). Embeddings, search, recommendations and product descriptions are not.
 - **`analytics`** adds commerce projections: funnel (from `checkout.v1`), sales by the merchant's business day, cohorts, stock movements and support metrics. All are rebuildable (INV-AN-1) within event retention **[OPEN: commerce snapshots for periods beyond it]**. AOV and stock turnover are not defined yet **[OPEN: AOV's numerator and rounding (M4); turnover needs on-hand snapshots and a unit cost]**, each `checkout.v1` event's funnel step is fixed in WF-41, and which roles read commerce analytics is a default of the service until it is decided **[OPEN: Part 13]** (WF-41). An order's business day needs the merchant's time zone, so `analytics` also consumes `platform.tenancy.v1`; an order that arrives before its merchant waits instead of getting a guessed day.
 
 ### 5.14.12 How first-party commerce feeds reconciliation

@@ -1,0 +1,63 @@
+[project]
+name = "commerceos-ai"
+version = "0.1.0"
+description = "CommerceOS AI service: evidence-backed investigation and support assistance. It reads and suggests; it never acts."
+requires-python = ">=3.12"
+dependencies = [
+  "aiokafka>=0.13,<1",
+  "anthropic>=2.25,<3",
+  "commerceos-contracts",
+  "httpx>=0.28,<1",
+  "psycopg[binary]>=3.3,<4",
+  "psycopg-pool>=3.3,<4",
+  "pydantic>=2.12,<3",
+  "starlette>=1.0,<2",
+  "uvicorn>=0.40,<1",
+]
+
+[dependency-groups]
+dev = ["mypy>=2,<3", "pytest>=9,<10", "pytest-asyncio>=1.3,<2", "ruff>=0.15,<1", "types-protobuf>=6.30,<7"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_service"]
+
+[tool.uv.sources]
+commerceos-contracts = { path = "../../contracts/gen/py" }
+
+[tool.ruff]
+line-length = 140
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "RUF", "SIM", "PT", "RET"]
+
+[tool.ruff.lint.per-file-ignores]
+"evals/**" = ["S101"]
+"tests/**" = ["ASYNC110", "S101", "S105", "S106"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src", "tests", "evals"]
+mypy_path = "src:.:../../contracts/gen/py"
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["aiokafka.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["commerceos.*"]  # generated
+disallow_any_generics = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests/unit"]
+addopts = "-q --strict-markers"
+filterwarnings = ["error"]
