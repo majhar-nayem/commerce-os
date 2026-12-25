@@ -55,12 +55,15 @@ export const StartCheckout = z
     contact: Contact,
     ship_to: z.strictObject({ country: COUNTRY, subdivision: SUBDIVISION.or(z.literal("")).default("") }).optional(),
     shipping_rate_id: UUID.optional(),
+    /** Delivery or collection. Without it, ship_to means delivery, and no ship_to leaves it unsaid. */
+    fulfilment_method: z.enum(["ship", "pickup"]).optional(),
     codes: z.array(z.string().trim().min(1).max(64)).max(10).default([]),
     gift_cards: z
       .array(z.strictObject({ code: z.string().min(4).max(64), amount_minor: POSITIVE }))
       .max(5)
       .default([]),
   })
+  .refine((b) => b.fulfilment_method === undefined || (b.fulfilment_method === "ship") === (b.ship_to !== undefined), "ship needs ship_to, and pickup must not have it")
   .refine((b) => b.shipping_rate_id === undefined || b.ship_to !== undefined, "shipping_rate_id needs ship_to")
   .refine((b) => b.ship_to === undefined || b.contact.address !== undefined, "shipping needs contact.address")
   .refine((b) => new Set(b.gift_cards.map((g) => g.code)).size === b.gift_cards.length, "each gift card at most once");

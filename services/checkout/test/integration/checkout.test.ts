@@ -5,6 +5,9 @@
 // mismatch, no order), the unknown outcomes (lost replies, timeouts) and their recovery, the lease,
 // concurrency, access and tenant isolation, and carts. All data is synthetic.
 import { randomBytes } from "node:crypto";
+import { fromBinary } from "@bufbuild/protobuf";
+import { CheckoutStepCompletedSchema } from "@commerceos/contracts/checkout/v1/events";
+import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
 import { newPool, type Pool } from "@commerceos/runtime";
 import pg from "pg";
 import { pino } from "pino";
@@ -110,6 +113,17 @@ async function steps(id: string): Promise<Record<string, { state: string; attemp
 async function status(id: string): Promise<{ status: string; failure_reason: string | null; order_id: string | null }> {
   const r = await admin.query(`SELECT status, failure_reason, order_id::text FROM checkouts WHERE id = $1`, [id]);
   return r.rows[0];
+}
+
+/** Per finished step, whether its event says that gift cards cover the total. */
+async function covers(id: string): Promise<Record<string, boolean>> {
+  const r = await admin.query<{ payload: Buffer }>(`SELECT payload FROM outbox_events WHERE partition_key = $1 AND event_type = 'commerceos.checkout.step_completed.v1'`, [id]);
+  return Object.fromEntries(
+    r.rows.map((x) => {
+      const s = fromBinary(CheckoutStepCompletedSchema, fromBinary(EnvelopeSchema, x.payload).data);
+      return [s.step, s.coversTotal];
+    }),
+  );
 }
 
 async function eventTypes(id: string): Promise<string[]> {
@@ -275,6 +289,23 @@ describe("the happy paths", () => {
     expect(sv.rows).toEqual([{ account_id: account, amount_minor: "10000" }]);
     const d = await admin.query(`SELECT gift_cards_sealed FROM checkout_details WHERE checkout_id = $1`, [res.body.id]);
     expect(d.rows[0].gift_cards_sealed).toBeNull();
+    expect(await covers(res.body.id)).toEqual({ quote: false, reserve_stock: false, reserve_promotions: true, place_order: false, confirm_stock: false, redeem_promotions: false });
+  });
+
+  it("hands on what the shopper chose, and leaves it out when nobody said", async () => {
+    const ordered = async (extra: object) => {
+      const { res, headers } = await start({ customer: ALICE }, extra);
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      await pay(headers, res.body);
+      authorise(res.body.id);
+      const done = await returned(headers, res.body.id);
+      expect((await covers(res.body.id)).reserve_promotions).toBe(false); // a card pays the rest
+      return fakes.orders.get(done.body.order_id)?.body as Record<string, unknown>;
+    };
+    const shipped = { contact: { ...CONTACT, address: { line1: "1 Test Road", city: "Dhaka", country: "BD" } }, ship_to: { country: "BD" } };
+    expect(await ordered({ fulfilment_method: "pickup" })).toMatchObject({ fulfilment_method: "pickup" });
+    expect(await ordered(shipped)).toMatchObject({ fulfilment_method: "ship" });
+    expect(await ordered({})).not.toHaveProperty("fulfilment_method");
   });
 
   it("splits a total between a gift card and the card", async () => {
@@ -284,6 +315,7 @@ describe("the happy paths", () => {
     const p = await pay(headers, res.body);
     expect(p.body.checkout).toMatchObject({ status: "awaiting_payment", stored_value_minor: "2500", provider_amount_minor: "7500" });
     expect(fakes.intentFor(res.body.id)?.amount_minor).toBe(7_500n);
+    expect((await covers(res.body.id)).reserve_promotions).toBe(false); // the card pays the rest
     authorise(res.body.id, "captured");
     const done = await returned(headers, res.body.id);
     expect(done.body.status).toBe("completed");

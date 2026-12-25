@@ -217,6 +217,11 @@ describe("the StartCheckout body", () => {
     expect(StartCheckout.safeParse({ ...ok, extra: 1 }).success).toBe(false);
     expect(StartCheckout.safeParse({ ...ok, shipping_rate_id: C }).success).toBe(false);
     expect(StartCheckout.safeParse({ ...ok, ship_to: { country: "AU" } }).success).toBe(false);
+    const to = { ship_to: { country: "AU" }, contact: { ...ok.contact, address: { line1: "1 Test St", city: "Adelaide", country: "AU" } } };
+    expect(StartCheckout.safeParse({ ...ok, ...to, fulfilment_method: "ship" }).success).toBe(true);
+    expect(StartCheckout.safeParse({ ...ok, ...to, fulfilment_method: "pickup" }).success).toBe(false);
+    expect(StartCheckout.safeParse({ ...ok, fulfilment_method: "pickup" }).success).toBe(true);
+    expect(StartCheckout.safeParse({ ...ok, fulfilment_method: "ship" }).success).toBe(false);
     const g = { code: "GC-12", amount_minor: "1" };
     expect(StartCheckout.safeParse({ ...ok, gift_cards: [g, g] }).success).toBe(false);
     expect(StartCheckout.safeParse({ ...ok, gift_cards: [{ code: "GC-12", amount_minor: "0" }] }).success).toBe(false);

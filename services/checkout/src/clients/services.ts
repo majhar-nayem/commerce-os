@@ -169,6 +169,7 @@ export interface PlaceOrder {
   quote_total_minor: string;
   tenders: Tender[];
   reservation_id: string;
+  fulfilment_method?: "ship" | "pickup";
   contact: unknown;
 }
 
