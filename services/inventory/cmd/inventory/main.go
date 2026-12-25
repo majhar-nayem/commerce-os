@@ -98,7 +98,7 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		defer cons.Close()
+		defer cons.CloseAllowingRebalance() // Close would wait forever for the last poll's rebalance block
 		c := &replica.Consumer{Client: allowRebalance{cons}, Store: st, Log: log}
 		wg.Go(func() { c.Run(ctx) })
 		log.Info("outbox relay and catalog replica started")

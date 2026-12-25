@@ -94,7 +94,7 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		defer cons.Close()
+		defer cons.CloseAllowingRebalance() // Close would wait forever for the last poll's rebalance block
 		c := &consumer.Consumer{Client: allowRebalance{cons}, Recorder: svc, Log: log}
 		wg.Go(func() { c.Run(ctx) })
 		log.Info("consumer and outbox relay started", "topic", events.TopicImports)
