@@ -3,10 +3,12 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 )
@@ -25,14 +27,32 @@ type Upserted struct {
 	Outcome          Outcome
 	RecordID         string
 	Revision         int
-	PreviousRecordID string // set when Revised
+	PreviousRecordID string   // set when Revised
+	TenderIDs        []string // the identities of a first-party order's tenders, in their order
 }
+
+// ErrRevisionGoesBack is a revision number at or below the one already recorded.
+var ErrRevisionGoesBack = errorString("store: the record already has this revision or a later one")
+
+// ErrTendersDropped is a revision without tenders of an order that had some.
+var ErrTendersDropped = errorString("store: the order had tenders before")
 
 // UpsertRecord routes a record through record_keys. The key row is the lock: a new key inserts
 // revision 1; an existing key with the same content hash is unchanged (a re-import is a no-op);
 // a different hash appends revision n+1 and moves the key to it. Earlier revisions are never
 // changed (canonical records are append-only).
 func (tx Tx) UpsertRecord(ctx context.Context, importID, merchantID, accountID string, r *parse.Record) (Upserted, error) {
+	return tx.upsert(ctx, importID, merchantID, accountID, r, 0)
+}
+
+// UpsertRevision is UpsertRecord for a source that numbers its own revisions (the commerceos connector,
+// Part 05 §5.14.12): new content is stored under the given number, which must be above the current one.
+func (tx Tx) UpsertRevision(ctx context.Context, importID, merchantID, accountID string, r *parse.Record, revision int) (Upserted, error) {
+	return tx.upsert(ctx, importID, merchantID, accountID, r, revision)
+}
+
+// upsert takes revision 0 to mean "one after the current".
+func (tx Tx) upsert(ctx context.Context, importID, merchantID, accountID string, r *parse.Record, number int) (Upserted, error) {
 	newID, err := uuid.NewV7()
 	if err != nil {
 		return Upserted{}, err
@@ -42,17 +62,18 @@ func (tx Tx) UpsertRecord(ctx context.Context, importID, merchantID, accountID s
 		INSERT INTO record_keys (tenant_id, account_id, record_kind, external_id, identity, current_revision,
 		                         current_record_id, current_content_hash, current_partition_key,
 		                         first_import_id, last_import_id)
-		VALUES (app_current_tenant(), $1, $2, $3, $4, 1, $5, $6, $7, $8, $8)
+		VALUES (app_current_tenant(), $1, $2, $3, $4, $9, $5, $6, $7, $8, $8)
 		ON CONFLICT DO NOTHING`,
-		accountID, string(r.Kind), r.ExternalID, r.Identity, newID, r.ContentHash[:], part, importID)
+		accountID, string(r.Kind), r.ExternalID, r.Identity, newID, r.ContentHash[:], part, importID, max(number, 1))
 	if err != nil {
 		return Upserted{}, fmt.Errorf("store: register %s %q: %w", r.Kind, r.ExternalID, err)
 	}
 	if tag.RowsAffected() == 1 {
-		if err := tx.insertRecord(ctx, newID.String(), 1, importID, merchantID, accountID, r); err != nil {
+		tenders, err := tx.insertRecord(ctx, newID.String(), max(number, 1), importID, merchantID, accountID, r)
+		if err != nil {
 			return Upserted{}, err
 		}
-		return Upserted{Outcome: Created, RecordID: newID.String(), Revision: 1}, nil
+		return Upserted{Outcome: Created, RecordID: newID.String(), Revision: max(number, 1), TenderIDs: tenders}, nil
 	}
 
 	var revision int
@@ -71,10 +92,27 @@ func (tx Tx) UpsertRecord(ctx context.Context, importID, merchantID, accountID s
 			accountID, string(r.Kind), r.ExternalID, importID); err != nil {
 			return Upserted{}, err
 		}
-		return Upserted{Outcome: Unchanged, RecordID: currentID, Revision: revision}, nil
+		tenders, err := tx.tenderIDs(ctx, currentID, r)
+		return Upserted{Outcome: Unchanged, RecordID: currentID, Revision: revision, TenderIDs: tenders}, err
 	}
 	next := revision + 1
-	if err := tx.insertRecord(ctx, newID.String(), next, importID, merchantID, accountID, r); err != nil {
+	if number > 0 {
+		if number <= revision {
+			return Upserted{}, fmt.Errorf("%w: %s %q has %d, got %d", ErrRevisionGoesBack, r.Kind, r.ExternalID, revision, number)
+		}
+		next = number
+		if r.Order != nil && len(r.Order.Tenders) == 0 { // the database compares tenders only where there are some
+			var had bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM order_tenders WHERE order_id = $1)`, currentID).Scan(&had); err != nil {
+				return Upserted{}, err
+			}
+			if had {
+				return Upserted{}, ErrTendersDropped
+			}
+		}
+	}
+	tenders, err := tx.insertRecord(ctx, newID.String(), next, importID, merchantID, accountID, r)
+	if err != nil {
 		return Upserted{}, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -84,7 +122,8 @@ func (tx Tx) UpsertRecord(ctx context.Context, importID, merchantID, accountID s
 		accountID, string(r.Kind), r.ExternalID, next, newID, r.ContentHash[:], part, importID); err != nil {
 		return Upserted{}, err
 	}
-	return Upserted{Outcome: Revised, RecordID: newID.String(), Revision: next, PreviousRecordID: currentID}, nil
+	return Upserted{Outcome: Revised, RecordID: newID.String(), Revision: next, PreviousRecordID: currentID,
+		TenderIDs: tenders}, nil
 }
 
 func dateOrNil(d *parse.Date) any {
@@ -94,8 +133,9 @@ func dateOrNil(d *parse.Date) any {
 	return d.Format(time.DateOnly)
 }
 
-func (tx Tx) insertRecord(ctx context.Context, id string, revision int, importID, merchantID, accountID string, r *parse.Record) error {
+func (tx Tx) insertRecord(ctx context.Context, id string, revision int, importID, merchantID, accountID string, r *parse.Record) ([]string, error) {
 	var err error
+	var tenders []string
 	switch {
 	case r.Order != nil:
 		o := r.Order
@@ -106,6 +146,9 @@ func (tx Tx) insertRecord(ctx context.Context, id string, revision int, importID
 			VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 			id, o.OrderedAt, merchantID, accountID, r.ExternalID, revision, o.Amount, r.Currency, o.MerchantStatus,
 			o.PaymentReference, o.CustomerRefHash, r.ContentHash[:], importID)
+		if err == nil && len(o.Tenders) > 0 {
+			tenders, err = tx.insertTenders(ctx, id, r)
+		}
 	case r.Transaction != nil:
 		t := r.Transaction
 		var fxBase, fxQuote *string
@@ -142,10 +185,45 @@ func (tx Tx) insertRecord(ctx context.Context, id string, revision int, importID
 			b.Amount, r.Currency, dateOrNil(b.ValueDate), b.Description, b.CounterpartyName, b.BankReference,
 			r.ContentHash[:], importID)
 	default:
-		return fmt.Errorf("store: record %q has no body", r.ExternalID)
+		return nil, fmt.Errorf("store: record %q has no body", r.ExternalID)
 	}
 	if err != nil {
-		return fmt.Errorf("store: insert %s %q revision %d: %w", r.Kind, r.ExternalID, revision, err)
+		return nil, fmt.Errorf("store: insert %s %q revision %d: %w", r.Kind, r.ExternalID, revision, err)
 	}
-	return nil
+	return tenders, nil
+}
+
+// insertTenders writes an order revision's tenders in one statement, so that the balance check (deferred,
+// or immediate where the connector asks for it) sees them together, and returns the identities the
+// database derived.
+func (tx Tx) insertTenders(ctx context.Context, orderID string, r *parse.Record) ([]string, error) {
+	b, err := json.Marshal(r.Order.Tenders)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO order_tenders (tenant_id, order_id, ordered_at, tender_index, tender_kind, provider_account_id,
+		                           payment_intent_ref, stored_value_ref, amount_minor, captured_minor, refunded_minor, currency)
+		SELECT app_current_tenant(), $1, $2, t.tender_index, t.kind, t.provider_account_id, t.payment_intent_id,
+		       t.stored_value_id, t.amount_minor, t.captured_minor, t.refunded_minor, $4
+		  FROM jsonb_to_recordset($3::jsonb) AS t(tender_index smallint, kind text, provider_account_id uuid,
+		       payment_intent_id text, stored_value_id uuid, amount_minor bigint, captured_minor bigint, refunded_minor bigint)`,
+		orderID, r.Order.OrderedAt, string(b), r.Currency); err != nil {
+		return nil, err
+	}
+	return tx.tenderIDs(ctx, orderID, r)
+}
+
+// tenderIDs reads the identities of a stored order's tenders, in the order the record lists them (by index).
+func (tx Tx) tenderIDs(ctx context.Context, orderID string, r *parse.Record) ([]string, error) {
+	if r.Order == nil || len(r.Order.Tenders) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id::text FROM order_tenders WHERE order_id = $1 AND ordered_at = $2 ORDER BY tender_index`,
+		orderID, r.Order.OrderedAt)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

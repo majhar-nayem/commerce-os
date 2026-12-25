@@ -1434,8 +1434,8 @@ sequenceDiagram
 
 | Point | Failure | What happens |
 |---|---|---|
-| Ingestion | The tenders of an order event do not sum to its amount | No committed Order can hold it: the import records the row as an error (INV-I-3), which surfaces as `data_quality` **[TO VERIFY: Part 08, the connector writes an import error and does not fail the whole batch]** |
-| Ingestion | A payment event arrives before its `OrderPlaced` (different topics and partition keys) | The connector holds the tender until its order exists **[TO VERIFY: Part 10, the connector's buffering]** |
+| Ingestion | The tenders of an order event do not sum to its amount | No committed Order can hold it: the import records the row as an error (INV-I-3), which surfaces as `data_quality`. The other orders of the batch are imported: each is written in its own savepoint — integration (`services/ingestion`) |
+| Ingestion | A payment event arrives before its `OrderPlaced` (different topics and partition keys) | The connector keeps what the payment event says, and holds an order version until every payment intent and stored-value account its tenders name is known — integration (`services/ingestion`) |
 | Ingestion | The same event or sync page is delivered twice | Natural key and content hash make it a no-op (INV-I-2) — e2e (Part 15) |
 | Ingestion | A provider connector is set up with a write-capable key | Its health check fails (INV-I-7) — e2e (Part 15) |
 | Matching | The capture and its tender differ by one minor unit | No match at zero tolerance. Both stay open with a trace that names the failing predicate (`unmatched_order` / `unmatched_capture`). A variance is never accepted silently |

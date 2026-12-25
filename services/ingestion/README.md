@@ -23,6 +23,37 @@ Spec: Part 05 §5.5 (import lifecycle), WF-06..08 (workflows), money rules M1–
 | One file cannot exhaust the service | Records over 1 MiB (quoted newlines included), more than 5 M rows or decimals over 64 characters are refused; echoed bad values are clipped; uploads have a size cap, an idle timeout and a rate floor (32 KiB/s after the first minute); at most `INGESTION_MAX_CONCURRENT_IMPORTS` imports are processed at once (503 beyond), and a slot is taken only once the file is fully received. |
 | Tenant isolation | Every query runs as `app_rw` under forced RLS with `app.tenant_id` set per transaction; an unset tenant sees nothing. Callers also need a role on the account's merchant; a caller with no role there gets 404, so other merchants' accounts do not reveal that they exist. |
 
+## The store's own orders
+
+The built-in `commerceos` connector makes the store one more source for reconciliation (Part 05
+§5.14.12, WF-40). It reads three topics and has no credentials, no profile and no row in `connectors`:
+
+| Topic | What it takes |
+|---|---|
+| `orders.v1` | every version of every order: total, status, and what was captured and refunded per tender |
+| `payments.v1` | which provider account a payment intent belongs to |
+| `pricing.v1` | whether a stored-value account is a gift card or store credit |
+
+An order event names neither of the last two, and the topics have no order between them, so a version
+waits in `commerceos_order_versions` until everything its tenders name is known; one that waits
+longer than ten minutes is logged. Every `INGESTION_STORE_INTERVAL` the ready versions of a
+merchant become one import (source `event_stream`, at most 500 versions) on the merchant's active
+account with provider `commerceos` and kind `order_source`. A merchant without one has its orders
+kept until it is created. The first order recorded fixes the account: an order's identity includes it, so if it is
+disabled, orders wait for it even when the merchant has another. Both cases are logged every hour.
+Nothing else can be imported into that account.
+
+- **The revision is the order's own version**, so gaps are normal. A version that changes nothing
+  reconciliation sees (a shipment) is `unchanged`. One that arrives after a later one is refused
+  (`revision_goes_back`) and the later one stands.
+- **A bad order is an import error, not a failed import**: `tenders_do_not_sum`,
+  `tender_amounts_invalid`, `tender_of_another_merchant`, `date_out_of_range`, and
+  `conflicts_with_another_revision` when the database refuses a tender that went back, changed what it
+  refers to or disappeared. Each order is written in its own savepoint.
+- **The snapshot line** carries the tenders and `tender_ids`, the identity each tender keeps in every
+  revision of its order.
+- **No `RecordRevised`** is published: an order that moved on is not a provider's correction (WF-19).
+
 ## API
 
 Gateway-asserted identity: `X-Tenant-Id`, `X-Principal-Type` (`user` | `api_key`), `X-Principal-Id`,
@@ -83,8 +114,9 @@ docker build -f services/ingestion/Dockerfile -t commerceos/ingestion .
 | `INGESTION_DATABASE_URL` | login role in `app_rw` (required) |
 | `INGESTION_OBJECT_DIR` | object store root (required) |
 | `INGESTION_HASH_KEY` | ≥ 32 bytes, hex; master key of the per-tenant hashing keys (required) |
-| `INGESTION_RELAY_DATABASE_URL` | login role in `svc_maintenance`; enables the outbox relay |
-| `INGESTION_KAFKA_BROKERS` | comma-separated; required with the relay |
+| `INGESTION_RELAY_DATABASE_URL` | login role in `svc_maintenance`; enables the outbox relay and the `commerceos` connector |
+| `INGESTION_KAFKA_BROKERS` | comma-separated; required with them |
+| `INGESTION_STORE_INTERVAL` | how often waiting store orders are imported, default `30s` |
 | `INGESTION_GATEWAY_TOKEN` | shared secret the gateway sends in `X-Gateway-Token` (required; `INGESTION_INSECURE_NO_GATEWAY_TOKEN=true` waives it for local development only) |
 | `INGESTION_MAX_CONCURRENT_IMPORTS` | default 4 |
 | `INGESTION_MAX_UPLOAD_BYTES` | default 256 MiB |
@@ -107,7 +139,11 @@ docker build -f services/ingestion/Dockerfile -t commerceos/ingestion .
   of a longer run are examined. The schema never has a card column either way.
 - **[OPEN] Async processing.** Imports process within the request; very large files want a
   resumable upload and a worker.
-- **[OPEN] Connectors.** API sync and the `commerceos` connector (order tenders from the orders
-  and payments services) arrive with those services.
+- **[OPEN] Connectors.** API sync with providers.
+- **[OPEN] Store orders.** The connector starts at the beginning of what the topics still hold; there is
+  no backfill for orders older than their retention. Settled rows of `commerceos_order_versions` have no
+  retention job yet: they are what makes a redelivered event a no-op. Redemptions
+  (`StoredValueRedeemed`) are not records yet, so a gift-card tender is not checked against pricing's
+  ledger. `recon` reads these orders but does not match their tenders yet.
 - **[TARGET] Throughput.** The design target is 100k rows/s per worker for parsing; it has not
   been measured. The commit currently writes one record per round trip.

@@ -16,7 +16,7 @@ type Import struct {
 	TenantID         string
 	MerchantID       string
 	AccountID        string
-	Source           string // file_upload | api_sync | webhook_batch
+	Source           string // file_upload | api_sync | webhook_batch | event_stream
 	SourceKind       string
 	Status           string
 	FileSHA256       []byte
@@ -54,13 +54,15 @@ func scanImport(row pgx.Row) (Import, error) {
 	return i, notFound(err)
 }
 
-// InsertImport records a received upload.
+// InsertImport records a received import: an upload, or a batch of the commerceos connector (no file,
+// no profile).
 func (tx Tx) InsertImport(ctx context.Context, i Import) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO imports (tenant_id, id, merchant_id, provider_account_id, source, source_kind, status,
 		                     file_sha256, file_name, file_size_bytes, raw_object_uri, csv_profile_id,
 		                     csv_profile_version, requested_by)
-		VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, 0), $10, nullif($11, '')::uuid,
+		        nullif($12, 0), $13)`,
 		i.ID, i.MerchantID, i.AccountID, i.Source, i.SourceKind, i.Status, i.FileSHA256, i.FileName, i.FileSize,
 		i.RawObjectURI, i.ProfileID, i.ProfileVersion, i.RequestedBy)
 	return err

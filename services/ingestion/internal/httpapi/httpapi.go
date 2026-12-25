@@ -164,6 +164,7 @@ type importView struct {
 	ID               string     `json:"id"`
 	MerchantID       string     `json:"merchant_id"`
 	AccountID        string     `json:"account_id"`
+	Source           string     `json:"source"`
 	SourceKind       string     `json:"source_kind"`
 	Status           string     `json:"status"`
 	FileName         string     `json:"file_name,omitempty"`
@@ -185,8 +186,8 @@ type importView struct {
 }
 
 func view(i store.Import) importView {
-	v := importView{ID: i.ID, MerchantID: i.MerchantID, AccountID: i.AccountID, SourceKind: i.SourceKind,
-		Status: i.Status, FileName: i.FileName, FileSHA256: hex.EncodeToString(i.FileSHA256),
+	v := importView{ID: i.ID, MerchantID: i.MerchantID, AccountID: i.AccountID, Source: i.Source,
+		SourceKind: i.SourceKind, Status: i.Status, FileName: i.FileName, FileSHA256: hex.EncodeToString(i.FileSHA256),
 		FileSizeBytes: i.FileSize, ProfileID: i.ProfileID, ProfileVersion: i.ProfileVersion,
 		RowsTotal: i.RowsTotal, RecordsCreated: i.RecordsCreated, RecordsUnchanged: i.RecordsUnchanged,
 		RecordsRevised: i.RecordsRevised, ErrorCount: i.ErrorCount, SnapshotHash: hex.EncodeToString(i.SnapshotHash),

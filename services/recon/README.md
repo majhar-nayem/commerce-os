@@ -104,6 +104,8 @@ docker build -f services/recon/Dockerfile -t commerceos/recon .
 
 ## Open
 
+- The built-in rule `capture ↔ order.tender` (Part 05 §5.14.12): store orders arrive with their tenders,
+  but until it exists a scope that includes the `commerceos` account shows them as unmatched orders.
 - One-to-many, many-to-one and aggregate rules; partitioned execution of very large scopes
   (`run_partitions` exists in the schema, the worker runs a scope in one piece).
 - What-if runs and diffs (WF-18); tenant-required approval before rule activation (WF-02).

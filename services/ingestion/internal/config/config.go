@@ -8,14 +8,16 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config is the ingestion service's configuration.
 type Config struct {
 	HTTPAddr         string
 	DatabaseURL      string   // login role in app_rw
-	RelayDatabaseURL string   // login role in svc_maintenance; empty disables the outbox relay
-	KafkaBrokers     []string // required when the relay runs
+	RelayDatabaseURL string   // login role in svc_maintenance; empty disables the outbox relay and the commerceos connector
+	KafkaBrokers     []string // required when they run
+	StoreInterval    time.Duration
 	ObjectDir        string
 	HashKey          []byte
 	MaxUploadBytes   int64
@@ -65,6 +67,9 @@ func FromEnv() (Config, error) {
 		errs = append(errs, errors.New("INGESTION_MAX_UPLOAD_BYTES must be a positive integer"))
 	}
 	c.MaxUploadBytes = max
+	if c.StoreInterval, err = time.ParseDuration(get("INGESTION_STORE_INTERVAL", "30s")); err != nil || c.StoreInterval < time.Second {
+		errs = append(errs, errors.New("INGESTION_STORE_INTERVAL must be a duration of at least 1s"))
+	}
 	return c, errors.Join(errs...)
 }
 
