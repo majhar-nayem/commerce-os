@@ -66,6 +66,7 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("POST /internal/v1/reservations", a.internal(a.reserve, "checkout", "orders"))
 	mux.Handle("GET /internal/v1/reservations", a.internal(a.reservationByOwner, "checkout", "orders", "fulfilment", "support"))
 	mux.Handle("GET /internal/v1/reservations/{id}", a.internal(a.getReservation, "checkout", "orders", "fulfilment", "support"))
+	mux.Handle("GET /internal/v1/locations/{id}", a.internal(a.getLocation, "fulfilment"))
 	mux.Handle("POST /internal/v1/reservations/{id}/confirm", a.internal(a.confirm, "checkout", "orders"))
 	mux.Handle("POST /internal/v1/reservations/{id}/release", a.internal(a.release, "checkout", "orders"))
 	mux.Handle("POST /internal/v1/reservations/{id}/cancel", a.internal(a.cancel, "orders"))
@@ -530,6 +531,12 @@ func (a *API) reservationByOwner(w http.ResponseWriter, r *http.Request, c calle
 func (a *API) getReservation(w http.ResponseWriter, r *http.Request, c caller) {
 	a.read(w, r, c, func(ctx context.Context, tx store.Tx) (any, error) {
 		return a.Service.GetReservation(ctx, tx, r.PathValue("id"))
+	})
+}
+
+func (a *API) getLocation(w http.ResponseWriter, r *http.Request, c caller) {
+	a.read(w, r, c, func(ctx context.Context, tx store.Tx) (any, error) {
+		return a.Service.GetLocation(ctx, tx, r.PathValue("id"))
 	})
 }
 

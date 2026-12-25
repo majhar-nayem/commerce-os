@@ -51,6 +51,7 @@ Console: gateway-asserted identity (`X-Gateway-Token`, `X-Tenant-Id`, `X-Princip
 | `GET /v1/reservations/{id}` | A reservation, for the console |
 | `GET /v1/storefront/availability?merchant_id=…&variant_id=…` | In stock and pickup stores for up to 50 of the shop's variants |
 | `POST /internal/v1/reservations` | Reserve (checkout, orders) |
+| `GET /internal/v1/locations/{id}` | A location, and whether it offers pickup (fulfilment) |
 | `GET /internal/v1/reservations?owner=` · `GET …/{id}` | Look up (checkout, orders, fulfilment, support) |
 | `POST …/{id}/confirm` · `…/release` | Confirm for an order; release a held reservation (checkout, orders) |
 | `POST …/{id}/cancel` | Give back a confirmed reservation of a cancelled order (orders) |
