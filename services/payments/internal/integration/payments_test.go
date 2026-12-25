@@ -1054,6 +1054,15 @@ func TestAccess(t *testing.T) {
 	f.want(f.do("support", "GET", path, nil, map[string]string{"X-Merchant-Id": uuid.NewString()}), 404, "code", "not_found")
 	f.want(f.do("support", "GET", path+"/activity", nil, map[string]string{"X-Merchant-Id": uuid.NewString()}), 404, "code", "not_found")
 	f.want(f.do("support", "GET", path, nil, map[string]string{"X-Merchant-Id": ""}), 400, "code", "invalid_request")
+	// ai reads for a person whose right it has checked, and can do nothing else.
+	for _, p := range []string{path, path + "/activity"} {
+		f.want(f.do("ai", "GET", p, nil, nil), 200, "code", "")
+		f.want(f.do("ai", "GET", p, nil, map[string]string{"X-Merchant-Id": uuid.NewString()}), 404, "code", "not_found")
+		f.want(f.do("ai", "GET", p, nil, map[string]string{"X-Merchant-Id": ""}), 400, "code", "invalid_request")
+	}
+	for _, p := range []string{"/captures", "/refunds", "/void", "/cancel"} {
+		f.want(f.do("ai", "POST", path+p, map[string]any{}, nil), 403, "code", "forbidden")
+	}
 	if r, err := http.Get(f.hooks.URL + path); err != nil || r.StatusCode != 404 {
 		t.Errorf("the webhook port serves an internal route: %v %v", r, err)
 	}
