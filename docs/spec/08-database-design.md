@@ -738,6 +738,15 @@ Design notes:
 - **Out-of-order tracking is normal.** Carriers redeliver and reorder events. Every event is recorded (de-duplicated by its ID), and the shipment status only moves along `shipment_transitions`; a late `in_transit` after `delivered` is history, not a state change (tested).
 - **Two quantity checks, two services.** `fulfilment` stops parcels exceeding what a location was assigned; `orders` stops fulfilled quantities exceeding what was ordered (INV-F-1 on `order_lines`). Each service enforces the rule on the data it owns; neither reads the other's database.
 - **No secrets in rows.** A CHECK rejects anything that is not a secret-store URI in the credential columns, so a pasted API key fails at insert (tested), and the collection code is stored hashed.
+- **Runtime additions** ([`0002_runtime.sql`](../../db/fulfilment/0002_runtime.sql), with the service `services/fulfilment`):
+  - `orders_seen`: each order at the highest version seen, its reservation and lines, and whether it has been planned. A version never goes back and an order is planned once, so replayed, late and reordered events are harmless. `method` (ship or pickup) is decided once, before planning, and a pickup names the member of staff who confirmed it. It holds no personal data.
+  - Steps on `shipments` and `pickups` (`label_status`, `void_requested_at`, `handover_requested_at`, `orders_recorded_at`, `next_attempt_at`): which outside call is still owed, so a worker resumes after a crash. A label is `refused` only on a carrier's definite no; an unknown outcome stays `pending`. Error columns take codes only, so a text that quotes an address cannot be stored.
+  - `fulfilment_work_allowed`: a new parcel, a new pickup and the start of a handover lock the fulfilment order and need it open and not being stopped, so a cancellation and a handover never both win (raced in `db/concurrency.sh`). `stop_requested_at` holds a cancellation that must wait for inventory's answer to a handover in flight, and is never withdrawn.
+  - Once inventory has shipped the units, the handover cannot be withdrawn, the label cannot be voided, and a pickup cannot expire.
+  - Replaced rule: `fulfilment_orders_transition` counted parcels only, so a click-and-collect order could never become `fulfilled`; it now needs the collected pickup.
+  - `pickups.code_failures`: at most five wrong codes, then only an ID check.
+  - The carrier inbox keeps what a verified webhook said (tracking number, status, time, reason code), so one that arrives before its parcel is known can wait. An unverified row can never wait or become verified. No carrier free text is kept.
+  - `svc_maintenance` reads only the columns that locate due work, and the tenant of a carrier account.
 
 ### 8.24.9 `support` database
 
