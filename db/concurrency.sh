@@ -378,6 +378,24 @@ check "INV-O-4 cancellation racing $((WORKERS / 2)) shipments: never both cancel
   "$(sql orders "SELECT o.order_status || '/' || l.fulfilled_qty FROM orders o JOIN order_lines l ON l.order_id = o.id
                  WHERE o.id = '$OR2'" | sed -E 's#^cancellation_pending/0$#ok#; s#^placed/'"$((WORKERS / 2))"'$#ok#')" ok
 
+# Odd workers place the order, even workers ask whether there is one and are told no. Exactly one side wins.
+CK3=$(uid 00000000c813)
+race orders "
+  BEGIN;
+  INSERT INTO closed_checkouts (tenant_id, checkout_id) SELECT '$T', '$CK3' WHERE {i} % 2 = 0 ON CONFLICT DO NOTHING;
+  INSERT INTO orders (tenant_id, merchant_id, checkout_id, order_number, currency, quote_id, quote_hash, tax_inclusive,
+                      subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor)
+    SELECT '$T', '$M', '$CK3', 'CO-RACE-3', 'BDT', '$(uid 00000000c8fe)', sha256('race-o3'), true, 0, 0, 0, 0, 0, 0
+     WHERE {i} % 2 = 1;
+  INSERT INTO order_lines (tenant_id, order_id, line_no, tax_inclusive, variant_id, sku, title, quantity, unit_price_minor,
+                           subtotal_minor, discount_minor, tax_minor, total_minor)
+    SELECT '$T', id, 1, true, '$(uid 00000000c8fd)', 'RACE', 'Race item', 1, 0, 0, 0, 0, 0
+      FROM orders WHERE checkout_id = '$CK3' AND {i} % 2 = 1;
+  COMMIT;" >/dev/null
+check "INV-CK-1 PlaceOrder racing \"is there an order?\": an order or a recorded no, never both" \
+  "$(sql orders "SELECT (SELECT count(*) FROM orders WHERE checkout_id = '$CK3')
+                      + (SELECT count(*) FROM closed_checkouts WHERE checkout_id = '$CK3')")" 1
+
 # ---------------------------------------------------------------------------
 # fulfilment: parallel packers cannot over-ship a line (INV-F-1)
 # ---------------------------------------------------------------------------

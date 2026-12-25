@@ -352,6 +352,18 @@ SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 2500 FROM r;
 SELECT pg_temp.expect_eq('INV-O-5 a support refund above the merchant''s threshold waits for a second person',
   (SELECT count(*) FROM order_refunds WHERE idempotency_key = 'support:big' AND requires_approval AND status = 'pending_approval'), 1);
 ROLLBACK;
+-- Two refunds of 1,200 are each under the threshold, but together they are not: splitting changes nothing.
+BEGIN;
+WITH r AS (
+  INSERT INTO order_refunds (tenant_id, order_id, idempotency_key, source, amount_minor, reason, requested_by)
+  SELECT '00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000501', 'support:split:' || n, 'support', 1200, 'damaged', '00000000-0000-7000-8000-0000000000b1'
+    FROM generate_series(1, 2) n
+  RETURNING id, order_id)
+INSERT INTO order_refund_allocations (tenant_id, refund_id, order_id, tender_index, amount_minor)
+SELECT '00000000-0000-7000-8000-00000000000a', id, order_id, 1, 1200 FROM r;
+SELECT pg_temp.expect_eq('INV-O-5 the threshold covers all refunds nobody approved, so a split one waits too',
+  (SELECT count(*) FROM order_refunds WHERE idempotency_key = 'support:split:2' AND requires_approval AND status = 'pending_approval'), 1);
+ROLLBACK;
 -- Order 591 is in USD while the merchant's threshold is in BDT: a 100 refund is not "below 2,000".
 BEGIN;
 INSERT INTO orders (tenant_id, id, merchant_id, checkout_id, order_number, currency, quote_id, quote_hash, tax_inclusive,
@@ -376,12 +388,86 @@ SELECT pg_temp.expect_eq('INV-O-5 a refund in another currency than the threshol
   (SELECT count(*) FROM order_refunds WHERE idempotency_key = 'support:usd' AND requires_approval), 1);
 ROLLBACK;
 
+-- Runtime additions (0002).
+-- Payment totals that arrive before the order are kept, and the tender takes them over (S7, INV-O-6).
+SELECT pg_temp.expect_eq('a payment nobody has an order for yet changes no order',
+  (SELECT count(orders_sync_payment('00000000-0000-7000-8000-000000000304', 1000, 1000, 0, false))), 0);
+BEGIN;
+INSERT INTO orders (tenant_id, id, merchant_id, checkout_id, order_number, currency, quote_id, quote_hash, tax_inclusive,
+                    subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000504', '00000000-0000-7000-8000-0000000000a1',
+        '00000000-0000-7000-8000-000000000c04', 'CO-1004', 'BDT', '00000000-0000-7000-8000-000000000204', sha256('q204'), true,
+        1000, 0, 0, 0, 0, 1000);
+INSERT INTO order_lines (tenant_id, order_id, line_no, tax_inclusive, variant_id, sku, title, quantity, unit_price_minor,
+                         subtotal_minor, discount_minor, tax_minor, total_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000504', 1, true,
+        '00000000-0000-7000-8000-000000000602', 'CAP', 'Cap', 1, 1000, 1000, 0, 0, 1000);
+INSERT INTO order_tenders (tenant_id, order_id, tender_index, kind, payment_intent_id, amount_minor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000504', 1, 'provider',
+        '00000000-0000-7000-8000-000000000304', 1000);
+COMMIT;
+SELECT pg_temp.expect_eq('a capture that beat its order is not lost',
+  (SELECT count(*) FROM orders WHERE id = '00000000-0000-7000-8000-000000000504' AND payment_status = 'captured'), 1);
+SELECT pg_temp.expect_eq('totals already applied change nothing',
+  (SELECT count(orders_sync_payment('00000000-0000-7000-8000-000000000304', 1000, 1000, 0, false))), 0);
+SELECT pg_temp.expect_eq('higher totals reach the tender',
+  (SELECT count(orders_sync_payment('00000000-0000-7000-8000-000000000304', 1000, 1000, 300, false))), 1);
+SELECT pg_temp.expect_eq('a late copy with lower totals undoes nothing',
+  (SELECT count(orders_sync_payment('00000000-0000-7000-8000-000000000304', 1000, 0, 0, false))
+        + (SELECT refunded_minor FROM order_tenders WHERE payment_intent_id = '00000000-0000-7000-8000-000000000304')), 300);
+
+-- A checkout ends with an order or with none (INV-CK-1).
+INSERT INTO closed_checkouts (tenant_id, checkout_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c0f');
+SELECT pg_temp.expect_fail('INV-CK-1 a checkout told it has no order can no longer place one',
+  $q$INSERT INTO orders (tenant_id, merchant_id, checkout_id, order_number, currency, quote_id, quote_hash, tax_inclusive,
+       subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1',
+       '00000000-0000-7000-8000-000000000c0f', 'CO-1015', 'BDT', '00000000-0000-7000-8000-000000000215', sha256('q'), true,
+       0, 0, 0, 0, 0, 0)$q$);
+SELECT pg_temp.expect_fail('INV-CK-1 a checkout with an order is never told it has none',
+  $q$INSERT INTO closed_checkouts (tenant_id, checkout_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c04')$q$);
+
+-- The sealed contact can be erased, never rewritten (S8).
+INSERT INTO order_details (tenant_id, order_id, placement_hash, reservation_id, contact_sealed, key_ref)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000504', sha256('p'),
+        '00000000-0000-7000-8000-000000000904', decode(repeat('ab', 40), 'hex'), 'test/1');
+SELECT pg_temp.expect_fail('a sealed contact is never replaced',
+  $q$UPDATE order_details SET contact_sealed = decode(repeat('cd', 40), 'hex')
+      WHERE order_id = '00000000-0000-7000-8000-000000000504'$q$);
+UPDATE order_details SET contact_sealed = NULL, erased_at = now() WHERE order_id = '00000000-0000-7000-8000-000000000504';
+SELECT pg_temp.expect_fail('an erased contact does not come back',
+  $q$UPDATE order_details SET contact_sealed = decode(repeat('ab', 40), 'hex'), erased_at = NULL
+      WHERE order_id = '00000000-0000-7000-8000-000000000504'$q$);
+
+-- One capture per parcel; another attempt only after a definite decline (S3, S7).
+INSERT INTO order_shipments (tenant_id, shipment_id, order_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01', '00000000-0000-7000-8000-000000000504');
+INSERT INTO order_captures (tenant_id, shipment_id, order_id, payment_intent_id, amount_minor, final)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01', '00000000-0000-7000-8000-000000000504',
+        '00000000-0000-7000-8000-000000000304', 1000, true);
+UPDATE order_captures SET attempt = 2 WHERE shipment_id = '00000000-0000-7000-8000-000000000f01';
+SELECT pg_temp.expect_eq('S3 a capture in flight gets no second attempt',
+  (SELECT attempt FROM order_captures WHERE shipment_id = '00000000-0000-7000-8000-000000000f01'), 1);
+UPDATE order_captures SET status = 'failed', failure_code = 'declined' WHERE shipment_id = '00000000-0000-7000-8000-000000000f01';
+UPDATE order_captures SET status = 'requested' WHERE shipment_id = '00000000-0000-7000-8000-000000000f01';
+SELECT pg_temp.expect_eq('S3 a capture retried after a decline is a new attempt',
+  (SELECT attempt FROM order_captures WHERE shipment_id = '00000000-0000-7000-8000-000000000f01'), 2);
+INSERT INTO order_cancellations (tenant_id, order_id, reason_code, requested_by, actor)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000504', 'customer_request',
+        '00000000-0000-7000-8000-0000000000b1', 'staff:00000000-0000-7000-8000-0000000000b1');
+SELECT pg_temp.expect_fail('S5 a cancellation cannot finish before it has settled',
+  $q$UPDATE order_cancellations SET status = 'done', finished_at = now() WHERE order_id = '00000000-0000-7000-8000-000000000504'$q$);
+
 -- Application role
 SET ROLE app_rw;
 SELECT pg_temp.expect_fail('INV-O-6 the app role cannot write the derived payment status',
   $q$UPDATE orders SET payment_status = 'refunded' WHERE id = '00000000-0000-7000-8000-000000000501'$q$);
 SELECT pg_temp.expect_fail('INV-O-6 the app role cannot write tender money facts directly',
   $q$UPDATE order_tenders SET refunded_minor = 5800 WHERE order_id = '00000000-0000-7000-8000-000000000501'$q$);
+SELECT pg_temp.expect_fail('the app role cannot write payment totals directly',
+  $q$UPDATE payment_snapshots SET captured_minor = 0$q$);
 SELECT pg_temp.expect_eq('the app role applies payment events through the function',
   (SELECT orders_apply_payment('evt-ref-1', '00000000-0000-7000-8000-000000000501', 1, 'refunded', 1500))::int, 1);
 SELECT pg_temp.expect_eq('the app role records a gift-card refund through the function',
