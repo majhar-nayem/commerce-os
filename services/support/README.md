@@ -129,6 +129,9 @@ consumer directly. It has not run against a Kafka broker, the real neighbours or
 
 ## Open
 
+- **Merchants and roles come from `tenancy-replica`** (a service of its own, not merged yet). It fills
+  `replica_merchants` and `replica_role_bindings` from platform's events; support only reads them. Until it runs
+  next to support, these tables are empty and staff get a 404 for every merchant and ticket.
 - **No email leaves or arrives yet.** Both adapters are sandboxes: a reply ends as `simulated`. That
   support sends replies itself (SUP-5) is provisional, to be confirmed.
 - **Verified addresses.** Nothing tells support that an account owns its email address. Until the edge or
