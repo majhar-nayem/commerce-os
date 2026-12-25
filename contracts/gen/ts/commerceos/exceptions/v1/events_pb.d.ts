@@ -161,6 +161,24 @@ export declare type ExceptionReopened = Message<"commerceos.exceptions.v1.Except
    * @generated from field: string run_id = 4;
    */
   runId: string;
+
+  /**
+   * As of the reopening: a problem can come back at another amount. An empty currency means an event from
+   * before these fields, which says nothing about the amount.
+   *
+   * @generated from field: int64 amount_minor = 5;
+   */
+  amountMinor: bigint;
+
+  /**
+   * @generated from field: string currency = 6;
+   */
+  currency: string;
+
+  /**
+   * @generated from field: string severity = 7;
+   */
+  severity: string;
 };
 
 /**

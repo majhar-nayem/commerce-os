@@ -46,6 +46,11 @@ message ExceptionReopened {
   string cause = 3;
   // The run that showed it again; empty when a person reopened it.
   string run_id = 4;
+  // As of the reopening: a problem can come back at another amount. An empty currency means an event from
+  // before these fields, which says nothing about the amount.
+  int64 amount_minor = 5;
+  string currency = 6;
+  string severity = 7;
 }
 
 // type commerceos.exceptions.exception.assigned.v1.

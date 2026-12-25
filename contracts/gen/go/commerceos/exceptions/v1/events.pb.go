@@ -248,7 +248,12 @@ type ExceptionReopened struct {
 	// "fingerprint_reappeared" or "reopened_by_user".
 	Cause string `protobuf:"bytes,3,opt,name=cause,proto3" json:"cause,omitempty"`
 	// The run that showed it again; empty when a person reopened it.
-	RunId         string `protobuf:"bytes,4,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	RunId string `protobuf:"bytes,4,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// As of the reopening: a problem can come back at another amount. An empty currency means an event from
+	// before these fields, which says nothing about the amount.
+	AmountMinor   int64  `protobuf:"varint,5,opt,name=amount_minor,json=amountMinor,proto3" json:"amount_minor,omitempty"`
+	Currency      string `protobuf:"bytes,6,opt,name=currency,proto3" json:"currency,omitempty"`
+	Severity      string `protobuf:"bytes,7,opt,name=severity,proto3" json:"severity,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -307,6 +312,27 @@ func (x *ExceptionReopened) GetCause() string {
 func (x *ExceptionReopened) GetRunId() string {
 	if x != nil {
 		return x.RunId
+	}
+	return ""
+}
+
+func (x *ExceptionReopened) GetAmountMinor() int64 {
+	if x != nil {
+		return x.AmountMinor
+	}
+	return 0
+}
+
+func (x *ExceptionReopened) GetCurrency() string {
+	if x != nil {
+		return x.Currency
+	}
+	return ""
+}
+
+func (x *ExceptionReopened) GetSeverity() string {
+	if x != nil {
+		return x.Severity
 	}
 	return ""
 }
@@ -1063,13 +1089,16 @@ const file_commerceos_exceptions_v1_events_proto_rawDesc = "" +
 	"\bseverity\x18\x04 \x01(\tR\bseverity\x12!\n" +
 	"\famount_minor\x18\x05 \x01(\x03R\vamountMinor\x12\x1a\n" +
 	"\bcurrency\x18\x06 \x01(\tR\bcurrency\x12\x19\n" +
-	"\bage_days\x18\a \x01(\x05R\aageDays\"\x84\x01\n" +
+	"\bage_days\x18\a \x01(\x05R\aageDays\"\xdf\x01\n" +
 	"\x11ExceptionReopened\x12!\n" +
 	"\fexception_id\x18\x01 \x01(\tR\vexceptionId\x12\x1f\n" +
 	"\vmerchant_id\x18\x02 \x01(\tR\n" +
 	"merchantId\x12\x14\n" +
 	"\x05cause\x18\x03 \x01(\tR\x05cause\x12\x15\n" +
-	"\x06run_id\x18\x04 \x01(\tR\x05runId\"\x81\x01\n" +
+	"\x06run_id\x18\x04 \x01(\tR\x05runId\x12!\n" +
+	"\famount_minor\x18\x05 \x01(\x03R\vamountMinor\x12\x1a\n" +
+	"\bcurrency\x18\x06 \x01(\tR\bcurrency\x12\x1a\n" +
+	"\bseverity\x18\a \x01(\tR\bseverity\"\x81\x01\n" +
 	"\x11ExceptionAssigned\x12!\n" +
 	"\fexception_id\x18\x01 \x01(\tR\vexceptionId\x12\x1f\n" +
 	"\vmerchant_id\x18\x02 \x01(\tR\n" +
