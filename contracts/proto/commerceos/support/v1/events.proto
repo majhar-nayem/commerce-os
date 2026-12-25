@@ -1,0 +1,102 @@
+// Facts published by the support service (Part 05 §5.14.9) on topic support.tickets.v1, inside
+// commerceos.events.v1.Envelope, keyed by ticket_id. Identifiers, times and scores only: never a subject,
+// a body, a comment or an email address (CU-1). Those are read over support's API by who may see them.
+syntax = "proto3";
+
+package commerceos.support.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/support/v1;supportv1";
+
+// The whole ticket's metadata at one version. `version` rises with every change, so a consumer keeps the
+// highest it has seen and may apply events in any order.
+message Ticket {
+  string ticket_id = 1;
+  int64 number = 2;
+  // email, chat, web_form, phone or api.
+  string channel = 3;
+  // new, open, pending, on_hold, solved, closed or merged.
+  string status = 4;
+  // low, normal, high or urgent.
+  string priority = 5;
+  // Empty when the requester is known only by an email address.
+  string customer_id = 6;
+  string assignee_user_id = 7;
+  string merged_into_id = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp first_responded_at = 10;
+  google.protobuf.Timestamp solved_at = 11;
+  google.protobuf.Timestamp closed_at = 12;
+  int64 version = 13;
+}
+
+message SlaClock {
+  string clock_id = 1;
+  // first_response, next_response or resolution.
+  string metric = 2;
+  int32 target_minutes = 3;
+  google.protobuf.Timestamp started_at = 4;
+  google.protobuf.Timestamp due_at = 5;
+  google.protobuf.Timestamp breached_at = 6;
+}
+
+// commerceos.support.ticket.created.v1
+message TicketCreated {
+  Ticket ticket = 1;
+}
+
+// commerceos.support.ticket.message_added.v1
+message TicketMessageAdded {
+  Ticket ticket = 1;
+  string message_id = 2;
+  // inbound, outbound or internal_note.
+  string direction = 3;
+  // True when an AI drafted the reply a person sent (INV-SUP-3).
+  bool ai_drafted = 4;
+}
+
+// commerceos.support.ticket.status_changed.v1: every change but the one to solved.
+message TicketStatusChanged {
+  Ticket ticket = 1;
+  string from_status = 2;
+}
+
+// commerceos.support.ticket.assigned.v1
+message TicketAssigned {
+  Ticket ticket = 1;
+}
+
+// commerceos.support.ticket.linked.v1
+message TicketLinked {
+  Ticket ticket = 1;
+  // order, payment_intent, order_refund, return, shipment or exception.
+  string kind = 2;
+  string ref_id = 3;
+  // False when the link was removed.
+  bool linked = 4;
+}
+
+// commerceos.support.ticket.solved.v1: the satisfaction request follows from here.
+message TicketSolved {
+  Ticket ticket = 1;
+}
+
+// commerceos.support.sla.warning.v1: the clock is close to its due time.
+message SlaWarning {
+  Ticket ticket = 1;
+  SlaClock clock = 2;
+}
+
+// commerceos.support.sla.breached.v1
+message SlaBreached {
+  Ticket ticket = 1;
+  SlaClock clock = 2;
+}
+
+// commerceos.support.csat.received.v1
+message CsatReceived {
+  Ticket ticket = 1;
+  // From 1 to 5.
+  int32 score = 2;
+}
