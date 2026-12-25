@@ -1,5 +1,8 @@
 // Integration tests against PostgreSQL 18 with the real migrations (scripts/integration.sh): finding
 // sync, the workflow through the HTTP API, and saga S2 against a fake recon directive API.
+import { fromBinary } from "@bufbuild/protobuf";
+import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
+import { ExceptionReopenedSchema } from "@commerceos/contracts/exceptions/v1/events";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -222,6 +225,17 @@ async function propose(scope: string, fp: string, by: string, body: Json, key: s
 /** A manual match of the exception's record with another exception's record in the same scope. */
 const match = (fp: string, partner: string) => ({ kind: "manual_match", parameters: { record_ids: [recordOf(fp), recordOf(partner)] } });
 
+/** What the exception's last reopened event says. */
+async function lastReopened(id: string): Promise<object> {
+  const r = await admin.query<{ payload: Buffer }>(
+    `SELECT payload FROM outbox_events WHERE tenant_id = $1 AND event_type = 'commerceos.exceptions.exception.reopened.v1' ORDER BY id DESC`,
+    [T],
+  );
+  const all = r.rows.map((x) => fromBinary(ExceptionReopenedSchema, fromBinary(EnvelopeSchema, x.payload).data));
+  const m = all.find((x) => x.exceptionId === id);
+  return { cause: m?.cause, amount: m?.amountMinor, currency: m?.currency, severity: m?.severity };
+}
+
 async function outboxCount(eventType: string): Promise<number> {
   const r = await admin.query(`SELECT count(*)::int AS n FROM outbox_events WHERE tenant_id = $1 AND event_type = $2`, [T, eventType]);
   return r.rows[0].n;
@@ -312,6 +326,8 @@ describe("finding sync", () => {
     const { out } = await run(S, [{ fp: A, amount: 2_000_000n }, { fp: B, kind: "payout_residual", amount: 50n }]);
     expect(out).toMatchObject({ counts: { reopened: 1, opened: 0, occurred: 1 } });
     expect(await exceptionOf(S, B)).toMatchObject({ id, status: "reopened", closed_reason: null });
+    const now = await admin.query(`SELECT severity FROM exceptions WHERE id = $1`, [id]);
+    expect(await lastReopened(id)).toEqual({ cause: "fingerprint_reappeared", amount: 50n, currency: "USD", severity: now.rows[0].severity });
   });
 
   it("refuses a run stamped ahead of this clock", async () => {
@@ -582,6 +598,7 @@ describe("resolutions", () => {
     expect(res.body).toMatchObject({ exception: { status: "resolved", closed_reason: "resolved_by_resolution" }, resolution: { status: "applied" } });
     const reopened = await call("POST", `/v1/exceptions/${res.body?.exception.id}/reopen`, user(RECONCILER), { version: res.body?.exception.version });
     expect(reopened.body).toMatchObject({ status: "reopened" });
+    expect(await lastReopened(res.body?.exception.id)).toMatchObject({ cause: "reopened_by_user", amount: 100n, currency: "USD" });
     const refund = await propose(S, A, RECONCILER, { kind: "refund_customer", note: "customer charged twice" });
     expect(refund).toMatchObject({ status: 422, body: { code: "not_available" } });
     // Parameters are flat: a nested value is refused by the schema, before anything recurses into it.
