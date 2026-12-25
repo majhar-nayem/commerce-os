@@ -103,6 +103,7 @@ export class Fakes {
 
   // orders
   readonly orders = new Map<string, { id: string; checkout_id: string; key: string; body: unknown }>();
+  readonly closedCheckouts = new Set<string>();
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => {
@@ -353,9 +354,12 @@ export class Fakes {
         if (key === undefined) {
           return [400, "idempotency_key_required"];
         }
-        const prior = [...this.orders.values()].find((o) => o.key === key);
+        const prior = [...this.orders.values()].find((o) => o.checkout_id === body.checkout_id);
         if (prior !== undefined) {
           return [200, { id: prior.id, checkout_id: prior.checkout_id }];
+        }
+        if (this.closedCheckouts.has(body.checkout_id as string)) {
+          return [409, "checkout_closed"];
         }
         const o = { id: uuidv7(), checkout_id: body.checkout_id as string, key, body: b };
         this.orders.set(o.id, o);
@@ -363,7 +367,11 @@ export class Fakes {
       }
       if (method === "GET" && rest[1] === "by-checkout") {
         const o = [...this.orders.values()].find((x) => x.checkout_id === rest[2]);
-        return o === undefined ? [404, "not_found"] : [200, { id: o.id, checkout_id: o.checkout_id }];
+        if (o === undefined) {
+          this.closedCheckouts.add(rest[2] ?? ""); // a no is final, as in the real service
+          return [404, "not_found"];
+        }
+        return [200, { id: o.id, checkout_id: o.checkout_id }];
       }
     }
     return [404, "no_such_route"];
