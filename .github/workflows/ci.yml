@@ -25,9 +25,9 @@ jobs:
         run: |
           docker run --rm -v "$PWD":/src -w /src golang:1.27-alpine sh -euc '
             test -z "$(gofmt -l libs services contracts/gen)" || { gofmt -l libs services contracts/gen; exit 1; }
-            go vet ./libs/go/money/... ./libs/go/objectstore/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/catalog/... ./services/ingestion/... ./services/inventory/... ./services/payments/... ./services/recon/...
-            go vet -tags integration ./services/catalog/... ./services/ingestion/... ./services/inventory/... ./services/payments/... ./services/recon/...
-            go test -count=1 ./libs/go/money/... ./libs/go/objectstore/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/catalog/... ./services/ingestion/... ./services/inventory/... ./services/payments/... ./services/recon/...
+            go vet ./libs/go/money/... ./libs/go/objectstore/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/catalog/... ./services/ingestion/... ./services/inventory/... ./services/payments/... ./services/recon/... ./services/tenancy-replica/...
+            go vet -tags integration ./services/catalog/... ./services/ingestion/... ./services/inventory/... ./services/payments/... ./services/recon/... ./services/tenancy-replica/...
+            go test -count=1 ./libs/go/money/... ./libs/go/objectstore/... ./libs/go/outbox/... ./libs/go/recon/... ./libs/go/records/... ./services/catalog/... ./services/ingestion/... ./services/inventory/... ./services/payments/... ./services/recon/... ./services/tenancy-replica/...
             cd examples/recon && go run ../../services/recon/cmd/cos reconcile reconcile.json --out /tmp/report \
               && go run ../../services/recon/cmd/cos replay /tmp/report/manifest.json'
       - name: generated contracts are current
@@ -114,6 +114,18 @@ jobs:
       - run: ./services/inventory/scripts/integration.sh
       - name: image builds
         run: docker build -f services/inventory/Dockerfile -t commerceos/inventory:ci .
+
+  tenancy-replica-integration:
+    name: tenancy replica integration (PostgreSQL 18, in-process Kafka)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/tenancy-replica/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/tenancy-replica/Dockerfile -t commerceos/tenancy-replica:ci .
 
   payments-integration:
     name: payments integration (PostgreSQL 18, fake provider)
