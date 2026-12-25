@@ -186,3 +186,24 @@ jobs:
       - run: ./services/orders/scripts/integration.sh
       - name: image builds
         run: docker build -f services/orders/Dockerfile -t commerceos/orders:ci .
+
+  analytics:
+    name: analytics (lint, types, unit, integration on ClickHouse and Kafka)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: lint, types, unit tests
+        working-directory: services/analytics
+        run: |
+          uv sync --locked
+          uv run --no-sync ruff format --check src tests
+          uv run --no-sync ruff check src tests
+          uv run --no-sync mypy
+          uv run --no-sync pytest
+      - run: ./services/analytics/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/analytics/Dockerfile -t commerceos/analytics:ci .

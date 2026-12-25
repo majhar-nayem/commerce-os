@@ -1,0 +1,52 @@
+[project]
+name = "commerceos-analytics"
+version = "0.1.0"
+description = "CommerceOS analytics: projects published events into ClickHouse and serves reports from it"
+requires-python = ">=3.13"
+dependencies = [
+  "clickhouse-connect>=1.14",
+  "commerceos-contracts",
+  "confluent-kafka>=2.16",
+  "fastapi>=0.168",
+  "tzdata>=2026.1",
+  "uvicorn>=0.58",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.29", "mypy>=2.5", "pytest>=9.2", "ruff>=0.17", "types-protobuf>=6.30,<7"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/commerceos_analytics"]
+
+[tool.uv.sources]
+commerceos-contracts = { path = "../../contracts/gen/py" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "C4", "SIM", "RUF", "DTZ", "PTH", "T20"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+mypy_path = ["src", "tests", "../../contracts/gen/py"]
+explicit_package_bases = true
+namespace_packages = true
+
+[[tool.mypy.overrides]]
+module = "commerceos.*" # generated: its types are used, its own style is not ours to check
+ignore_errors = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+pythonpath = ["tests"]
+addopts = "-ra -p no:cacheprovider"
