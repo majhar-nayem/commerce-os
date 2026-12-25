@@ -285,6 +285,13 @@ export declare type Order = Message<"commerceos.orders.v1.Order"> & {
    * @generated from field: int64 version = 22;
    */
   version: bigint;
+
+  /**
+   * What the shopper chose: ship or pickup. Empty when checkout did not say.
+   *
+   * @generated from field: string fulfilment_method = 23;
+   */
+  fulfilmentMethod: string;
 };
 
 /**

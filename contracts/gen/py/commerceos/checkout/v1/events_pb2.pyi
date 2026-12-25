@@ -29,16 +29,18 @@ class CheckoutStarted(_message.Message):
     def __init__(self, checkout_id: _Optional[str] = ..., cart_ref: _Optional[str] = ..., cart_version: _Optional[int] = ..., customer_id: _Optional[str] = ..., currency: _Optional[str] = ..., quote_id: _Optional[str] = ..., quote_total_minor: _Optional[int] = ..., expires_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class CheckoutStepCompleted(_message.Message):
-    __slots__ = ("checkout_id", "cart_ref", "step", "attempts")
+    __slots__ = ("checkout_id", "cart_ref", "step", "attempts", "covers_total")
     CHECKOUT_ID_FIELD_NUMBER: _ClassVar[int]
     CART_REF_FIELD_NUMBER: _ClassVar[int]
     STEP_FIELD_NUMBER: _ClassVar[int]
     ATTEMPTS_FIELD_NUMBER: _ClassVar[int]
+    COVERS_TOTAL_FIELD_NUMBER: _ClassVar[int]
     checkout_id: str
     cart_ref: str
     step: str
     attempts: int
-    def __init__(self, checkout_id: _Optional[str] = ..., cart_ref: _Optional[str] = ..., step: _Optional[str] = ..., attempts: _Optional[int] = ...) -> None: ...
+    covers_total: bool
+    def __init__(self, checkout_id: _Optional[str] = ..., cart_ref: _Optional[str] = ..., step: _Optional[str] = ..., attempts: _Optional[int] = ..., covers_total: bool = ...) -> None: ...
 
 class CheckoutCompleted(_message.Message):
     __slots__ = ("checkout_id", "cart_ref", "order_id", "currency", "quote_total_minor", "stored_value_minor", "provider_amount_minor", "payment_intent_id", "placed_at")

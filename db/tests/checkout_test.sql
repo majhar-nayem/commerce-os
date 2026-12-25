@@ -238,6 +238,14 @@ SELECT pg_temp.expect_fail('a line quantity is 1 to 999',
        '00000000-0000-7000-8000-000000000602', 1000)$q$);
 SELECT pg_temp.expect_fail('the request hash of a checkout never changes',
   $q$UPDATE checkout_details SET request_hash = sha256('other') WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'$q$);
+SELECT pg_temp.expect_fail('goods that are collected have no destination',
+  $q$INSERT INTO checkout_details (tenant_id, checkout_id, request_hash, ship_country, fulfilment_method)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c01', sha256('r'), 'BD', 'pickup')$q$);
+SELECT pg_temp.expect_fail('goods without a destination cannot be shipped',
+  $q$INSERT INTO checkout_details (tenant_id, checkout_id, request_hash, fulfilment_method)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c01', sha256('r'), 'ship')$q$);
+SELECT pg_temp.expect_fail('the shopper''s choice never changes',
+  $q$UPDATE checkout_details SET fulfilment_method = 'ship' WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'$q$);
 SELECT pg_temp.expect_fail('sealed details are cleared, never rewritten',
   $q$UPDATE checkout_details SET contact_sealed = convert_to(repeat('y', 40), 'UTF8')
      WHERE checkout_id = '00000000-0000-7000-8000-000000000c20'$q$);

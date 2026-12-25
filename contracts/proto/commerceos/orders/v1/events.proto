@@ -74,6 +74,8 @@ message Order {
   string reservation_id = 20;
   google.protobuf.Timestamp placed_at = 21;
   int64 version = 22;
+  // What the shopper chose: ship or pickup. Empty when checkout did not say.
+  string fulfilment_method = 23;
 }
 
 // commerceos.orders.order.placed.v1: checkout's PlaceOrder created the order. Fulfilment starts here.

@@ -108,6 +108,14 @@ export declare type CheckoutStepCompleted = Message<"commerceos.checkout.v1.Chec
    * @generated from field: int32 attempts = 4;
    */
   attempts: number;
+
+  /**
+   * Set on reserve_promotions only: gift cards and store credit cover the whole total, so there is no
+   * create_payment_intent and this step is the shopper's payment.
+   *
+   * @generated from field: bool covers_total = 5;
+   */
+  coversTotal: boolean;
 };
 
 /**

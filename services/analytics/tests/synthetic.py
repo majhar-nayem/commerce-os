@@ -143,7 +143,9 @@ class Shop:
             now = at + timedelta(seconds=10 * i)
             if step == "started":
                 self.publish(CHECKOUT, "commerceos.checkout.started.v1", checkout.CheckoutStarted(cart_ref=cart), now)
-                m = checkout.CheckoutStepCompleted(cart_ref=cart, step="reserve_promotions", attempts=1)
+                m = checkout.CheckoutStepCompleted(
+                    cart_ref=cart, step="reserve_promotions", attempts=1, covers_total=gift_card
+                )
                 self.publish(CHECKOUT, "commerceos.checkout.step_completed.v1", m, now)
             elif step == "submitted":
                 m = checkout.CheckoutStepCompleted(cart_ref=cart, step="create_payment_intent", attempts=1)
@@ -240,7 +242,9 @@ class Shop:
         elif change == "occurred":
             m = exceptions.ExceptionOccurred(**ids, amount_minor=amount, currency="BDT")
         elif change == "reopened":
-            m = exceptions.ExceptionReopened(**ids, cause="fingerprint_reappeared")
+            m = exceptions.ExceptionReopened(
+                **ids, cause="fingerprint_reappeared", amount_minor=amount, currency="BDT" if amount else ""
+            )
         elif change == "resolved":
             m = exceptions.ExceptionResolved(**ids, closed_reason="resolved_by_reconciliation")
         else:
@@ -368,8 +372,8 @@ def make_world(seed: int, orders_per_shop: int = 60) -> World:
                     status = change
                     shop.exception(change, exception=exception, at=at)
                 else:
-                    status = "open"
-                    shop.exception("reopened", exception=exception, at=at)
+                    status, amount = "open", rnd.randrange(1, 10**9)
+                    shop.exception("reopened", exception=exception, amount=amount, at=at)
             total_of = world.exceptions.setdefault((shop.merchant, status), [0, 0])
             total_of[0] += 1
             total_of[1] += amount

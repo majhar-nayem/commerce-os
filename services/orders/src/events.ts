@@ -71,6 +71,7 @@ export function orderMessage(o: Order): MessageInitShape<typeof E.OrderSchema> {
     reservationId: o.reservation_id,
     placedAt: timestampFromDate(o.placed_at),
     version: o.version,
+    fulfilmentMethod: o.fulfilment_method ?? "",
   };
 }
 

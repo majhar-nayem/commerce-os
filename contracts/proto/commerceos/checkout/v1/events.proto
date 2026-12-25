@@ -39,6 +39,9 @@ message CheckoutStepCompleted {
   string step = 3;
   // How many times the step was started before it succeeded (0 for payment_confirmed).
   int32 attempts = 4;
+  // Set on reserve_promotions only: gift cards and store credit cover the whole total, so there is no
+  // create_payment_intent and this step is the shopper's payment.
+  bool covers_total = 5;
 }
 
 // commerceos.checkout.completed.v1: the pivot succeeded, an order exists (CK-3).

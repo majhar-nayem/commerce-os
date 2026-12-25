@@ -292,6 +292,19 @@ func TestStockItemsAndMovements(t *testing.T) {
 		map[string]any{"code": "W-3", "name": "x", "kind": "warehouse", "country": "BD"}, key()), 403, "forbidden")
 	want(t, f.console(f.stranger, "GET", "/v1/merchants/"+f.merchant+"/locations", nil, ""), 404, "not_found")
 
+	// Fulfilment asks whether goods can be collected at a location.
+	shop := f.location(f.mgr, f.merchant, "SHOP-1", "store", true)
+	for id, pickup := range map[string]bool{shop: true, loc: false} {
+		r := f.internal("fulfilment", "GET", "/internal/v1/locations/"+id, nil)
+		want(t, r, 200, "")
+		if r.body["id"] != id || r.body["merchant_id"] != f.merchant || r.body["pickup_enabled"] != pickup || r.body["status"] != "active" {
+			t.Fatalf("location: %v", r.body)
+		}
+	}
+	want(t, f.internal("fulfilment", "GET", "/internal/v1/locations/"+uuid.NewString(), nil), 404, "not_found")
+	want(t, f.internal("fulfilment", "GET", "/internal/v1/locations/nonsense", nil), 404, "not_found")
+	want(t, f.internal("checkout", "GET", "/internal/v1/locations/"+shop, nil), 403, "forbidden")
+
 	// Stock items only for variants the replica knows, active, of this merchant.
 	want(t, f.console(f.mgr, "POST", "/v1/merchants/"+f.merchant+"/stock-items",
 		map[string]any{"variant_id": uuid.NewString(), "location_id": loc}, ""), 409, "variant_unknown")

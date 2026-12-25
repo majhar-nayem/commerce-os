@@ -109,7 +109,7 @@ def test_the_funnel_counts_sessions_in_order_and_within_the_window(stack: Stack,
         return [r["sessions"] for r in get(client, shop, admin, "funnel", **params).json()["rows"]]
 
     assert steps() == [6, 4, 3]
-    assert "gift card" in get(client, shop, admin, "funnel").json()["not_included"]
+    assert "not_included" not in get(client, shop, admin, "funnel").json()
     assert steps(window_seconds="10800") == [6, 5, 3]
     empty = Shop(tenant=shop.tenant)
     empty.zone()

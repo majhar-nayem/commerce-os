@@ -312,8 +312,10 @@ type Order struct {
 	ReservationId string                 `protobuf:"bytes,20,opt,name=reservation_id,json=reservationId,proto3" json:"reservation_id,omitempty"`
 	PlacedAt      *timestamppb.Timestamp `protobuf:"bytes,21,opt,name=placed_at,json=placedAt,proto3" json:"placed_at,omitempty"`
 	Version       int64                  `protobuf:"varint,22,opt,name=version,proto3" json:"version,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// What the shopper chose: ship or pickup. Empty when checkout did not say.
+	FulfilmentMethod string `protobuf:"bytes,23,opt,name=fulfilment_method,json=fulfilmentMethod,proto3" json:"fulfilment_method,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Order) Reset() {
@@ -498,6 +500,13 @@ func (x *Order) GetVersion() int64 {
 		return x.Version
 	}
 	return 0
+}
+
+func (x *Order) GetFulfilmentMethod() string {
+	if x != nil {
+		return x.FulfilmentMethod
+	}
+	return ""
 }
 
 // commerceos.orders.order.placed.v1: checkout's PlaceOrder created the order. Fulfilment starts here.
@@ -1768,7 +1777,7 @@ const file_commerceos_orders_v1_events_proto_rawDesc = "" +
 	"\x10authorised_minor\x18\x06 \x01(\x03R\x0fauthorisedMinor\x12%\n" +
 	"\x0ecaptured_minor\x18\a \x01(\x03R\rcapturedMinor\x12%\n" +
 	"\x0erefunded_minor\x18\b \x01(\x03R\rrefundedMinor\x12\x16\n" +
-	"\x06voided\x18\t \x01(\bR\x06voided\"\xc5\x06\n" +
+	"\x06voided\x18\t \x01(\bR\x06voided\"\xf2\x06\n" +
 	"\x05Order\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12!\n" +
 	"\forder_number\x18\x02 \x01(\tR\vorderNumber\x12\x1f\n" +
@@ -1796,7 +1805,8 @@ const file_commerceos_orders_v1_events_proto_rawDesc = "" +
 	"\atenders\x18\x13 \x03(\v2\x1c.commerceos.orders.v1.TenderR\atenders\x12%\n" +
 	"\x0ereservation_id\x18\x14 \x01(\tR\rreservationId\x127\n" +
 	"\tplaced_at\x18\x15 \x01(\v2\x1a.google.protobuf.TimestampR\bplacedAt\x12\x18\n" +
-	"\aversion\x18\x16 \x01(\x03R\aversion\"@\n" +
+	"\aversion\x18\x16 \x01(\x03R\aversion\x12+\n" +
+	"\x11fulfilment_method\x18\x17 \x01(\tR\x10fulfilmentMethod\"@\n" +
 	"\vOrderPlaced\x121\n" +
 	"\x05order\x18\x01 \x01(\v2\x1b.commerceos.orders.v1.OrderR\x05order\"A\n" +
 	"\fOrderUpdated\x121\n" +

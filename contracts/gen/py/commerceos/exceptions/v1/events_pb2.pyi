@@ -51,16 +51,22 @@ class ExceptionOccurred(_message.Message):
     def __init__(self, exception_id: _Optional[str] = ..., merchant_id: _Optional[str] = ..., run_id: _Optional[str] = ..., severity: _Optional[str] = ..., amount_minor: _Optional[int] = ..., currency: _Optional[str] = ..., age_days: _Optional[int] = ...) -> None: ...
 
 class ExceptionReopened(_message.Message):
-    __slots__ = ("exception_id", "merchant_id", "cause", "run_id")
+    __slots__ = ("exception_id", "merchant_id", "cause", "run_id", "amount_minor", "currency", "severity")
     EXCEPTION_ID_FIELD_NUMBER: _ClassVar[int]
     MERCHANT_ID_FIELD_NUMBER: _ClassVar[int]
     CAUSE_FIELD_NUMBER: _ClassVar[int]
     RUN_ID_FIELD_NUMBER: _ClassVar[int]
+    AMOUNT_MINOR_FIELD_NUMBER: _ClassVar[int]
+    CURRENCY_FIELD_NUMBER: _ClassVar[int]
+    SEVERITY_FIELD_NUMBER: _ClassVar[int]
     exception_id: str
     merchant_id: str
     cause: str
     run_id: str
-    def __init__(self, exception_id: _Optional[str] = ..., merchant_id: _Optional[str] = ..., cause: _Optional[str] = ..., run_id: _Optional[str] = ...) -> None: ...
+    amount_minor: int
+    currency: str
+    severity: str
+    def __init__(self, exception_id: _Optional[str] = ..., merchant_id: _Optional[str] = ..., cause: _Optional[str] = ..., run_id: _Optional[str] = ..., amount_minor: _Optional[int] = ..., currency: _Optional[str] = ..., severity: _Optional[str] = ...) -> None: ...
 
 class ExceptionAssigned(_message.Message):
     __slots__ = ("exception_id", "merchant_id", "assignee_user_id")

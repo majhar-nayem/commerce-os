@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -122,6 +123,7 @@ type fakeInventory struct {
 	t            *testing.T
 	srv          *httptest.Server
 	reservations map[string]*reservation
+	stores       map[string]string // where shoppers can collect: the location's status
 }
 
 type reservation struct {
@@ -148,7 +150,7 @@ type shipLine struct {
 }
 
 func newInventory(t *testing.T) *fakeInventory {
-	f := &fakeInventory{script: newScript(), t: t, reservations: map[string]*reservation{}}
+	f := &fakeInventory{script: newScript(), t: t, reservations: map[string]*reservation{}, stores: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /internal/v1/reservations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		fromUs(t, r, inventoryToken)
@@ -157,6 +159,14 @@ func newInventory(t *testing.T) *fakeInventory {
 				return answer{200, res.copy()}
 			}
 			return no(404, "not_found")
+		})
+	})
+	mux.HandleFunc("GET /internal/v1/locations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		fromUs(t, r, inventoryToken)
+		f.serve(w, "location", func() answer {
+			status, store := f.stores[r.PathValue("id")]
+			return answer{200, map[string]any{"id": r.PathValue("id"), "merchant_id": r.Header.Get("X-Merchant-Id"), "kind": "store",
+				"pickup_enabled": store, "status": cmp.Or(status, "active")}}
 		})
 	})
 	mux.HandleFunc("POST /internal/v1/reservations/{id}/ship", func(w http.ResponseWriter, r *http.Request) {

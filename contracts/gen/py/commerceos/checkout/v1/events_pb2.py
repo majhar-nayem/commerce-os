@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n#commerceos/checkout/v1/events.proto\x12\x16\x63ommerceos.checkout.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd2\x01\n\x0f\x43heckoutStarted\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x14\n\x0c\x63\x61rt_version\x18\x03 \x01(\x03\x12\x13\n\x0b\x63ustomer_id\x18\x04 \x01(\t\x12\x10\n\x08\x63urrency\x18\x05 \x01(\t\x12\x10\n\x08quote_id\x18\x06 \x01(\t\x12\x19\n\x11quote_total_minor\x18\x07 \x01(\x03\x12.\n\nexpires_at\x18\x08 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"^\n\x15\x43heckoutStepCompleted\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x0c\n\x04step\x18\x03 \x01(\t\x12\x10\n\x08\x61ttempts\x18\x04 \x01(\x05\"\xfe\x01\n\x11\x43heckoutCompleted\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x10\n\x08order_id\x18\x03 \x01(\t\x12\x10\n\x08\x63urrency\x18\x04 \x01(\t\x12\x19\n\x11quote_total_minor\x18\x05 \x01(\x03\x12\x1a\n\x12stored_value_minor\x18\x06 \x01(\x03\x12\x1d\n\x15provider_amount_minor\x18\x07 \x01(\x03\x12\x19\n\x11payment_intent_id\x18\x08 \x01(\t\x12-\n\tplaced_at\x18\t \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"O\n\x11\x43heckoutAbandoned\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x13\n\x0b\x66rom_status\x18\x03 \x01(\t\"Z\n\x0e\x43heckoutFailed\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x13\n\x0breason_code\x18\x03 \x01(\t\x12\x0c\n\x04step\x18\x04 \x01(\t\"j\n\x0f\x43heckoutExpired\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x13\n\x0b\x66rom_status\x18\x03 \x01(\t\x12\x1b\n\x13payment_status_seen\x18\x04 \x01(\tBXZVgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/checkout/v1;checkoutv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n#commerceos/checkout/v1/events.proto\x12\x16\x63ommerceos.checkout.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd2\x01\n\x0f\x43heckoutStarted\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x14\n\x0c\x63\x61rt_version\x18\x03 \x01(\x03\x12\x13\n\x0b\x63ustomer_id\x18\x04 \x01(\t\x12\x10\n\x08\x63urrency\x18\x05 \x01(\t\x12\x10\n\x08quote_id\x18\x06 \x01(\t\x12\x19\n\x11quote_total_minor\x18\x07 \x01(\x03\x12.\n\nexpires_at\x18\x08 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"t\n\x15\x43heckoutStepCompleted\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x0c\n\x04step\x18\x03 \x01(\t\x12\x10\n\x08\x61ttempts\x18\x04 \x01(\x05\x12\x14\n\x0c\x63overs_total\x18\x05 \x01(\x08\"\xfe\x01\n\x11\x43heckoutCompleted\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x10\n\x08order_id\x18\x03 \x01(\t\x12\x10\n\x08\x63urrency\x18\x04 \x01(\t\x12\x19\n\x11quote_total_minor\x18\x05 \x01(\x03\x12\x1a\n\x12stored_value_minor\x18\x06 \x01(\x03\x12\x1d\n\x15provider_amount_minor\x18\x07 \x01(\x03\x12\x19\n\x11payment_intent_id\x18\x08 \x01(\t\x12-\n\tplaced_at\x18\t \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"O\n\x11\x43heckoutAbandoned\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x13\n\x0b\x66rom_status\x18\x03 \x01(\t\"Z\n\x0e\x43heckoutFailed\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x13\n\x0breason_code\x18\x03 \x01(\t\x12\x0c\n\x04step\x18\x04 \x01(\t\"j\n\x0f\x43heckoutExpired\x12\x13\n\x0b\x63heckout_id\x18\x01 \x01(\t\x12\x10\n\x08\x63\x61rt_ref\x18\x02 \x01(\t\x12\x13\n\x0b\x66rom_status\x18\x03 \x01(\t\x12\x1b\n\x13payment_status_seen\x18\x04 \x01(\tBXZVgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/checkout/v1;checkoutv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -36,13 +36,13 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_CHECKOUTSTARTED']._serialized_start=97
   _globals['_CHECKOUTSTARTED']._serialized_end=307
   _globals['_CHECKOUTSTEPCOMPLETED']._serialized_start=309
-  _globals['_CHECKOUTSTEPCOMPLETED']._serialized_end=403
-  _globals['_CHECKOUTCOMPLETED']._serialized_start=406
-  _globals['_CHECKOUTCOMPLETED']._serialized_end=660
-  _globals['_CHECKOUTABANDONED']._serialized_start=662
-  _globals['_CHECKOUTABANDONED']._serialized_end=741
-  _globals['_CHECKOUTFAILED']._serialized_start=743
-  _globals['_CHECKOUTFAILED']._serialized_end=833
-  _globals['_CHECKOUTEXPIRED']._serialized_start=835
-  _globals['_CHECKOUTEXPIRED']._serialized_end=941
+  _globals['_CHECKOUTSTEPCOMPLETED']._serialized_end=425
+  _globals['_CHECKOUTCOMPLETED']._serialized_start=428
+  _globals['_CHECKOUTCOMPLETED']._serialized_end=682
+  _globals['_CHECKOUTABANDONED']._serialized_start=684
+  _globals['_CHECKOUTABANDONED']._serialized_end=763
+  _globals['_CHECKOUTFAILED']._serialized_start=765
+  _globals['_CHECKOUTFAILED']._serialized_end=855
+  _globals['_CHECKOUTEXPIRED']._serialized_start=857
+  _globals['_CHECKOUTEXPIRED']._serialized_end=963
 # @@protoc_insertion_point(module_scope)

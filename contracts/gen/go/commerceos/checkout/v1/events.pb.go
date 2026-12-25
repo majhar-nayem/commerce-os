@@ -145,7 +145,10 @@ type CheckoutStepCompleted struct {
 	// authorised or captured for the exact provider amount.
 	Step string `protobuf:"bytes,3,opt,name=step,proto3" json:"step,omitempty"`
 	// How many times the step was started before it succeeded (0 for payment_confirmed).
-	Attempts      int32 `protobuf:"varint,4,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	Attempts int32 `protobuf:"varint,4,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	// Set on reserve_promotions only: gift cards and store credit cover the whole total, so there is no
+	// create_payment_intent and this step is the shopper's payment.
+	CoversTotal   bool `protobuf:"varint,5,opt,name=covers_total,json=coversTotal,proto3" json:"covers_total,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -206,6 +209,13 @@ func (x *CheckoutStepCompleted) GetAttempts() int32 {
 		return x.Attempts
 	}
 	return 0
+}
+
+func (x *CheckoutStepCompleted) GetCoversTotal() bool {
+	if x != nil {
+		return x.CoversTotal
+	}
+	return false
 }
 
 // commerceos.checkout.completed.v1: the pivot succeeded, an order exists (CK-3).
@@ -542,13 +552,14 @@ const file_commerceos_checkout_v1_events_proto_rawDesc = "" +
 	"\bquote_id\x18\x06 \x01(\tR\aquoteId\x12*\n" +
 	"\x11quote_total_minor\x18\a \x01(\x03R\x0fquoteTotalMinor\x129\n" +
 	"\n" +
-	"expires_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\x83\x01\n" +
+	"expires_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xa6\x01\n" +
 	"\x15CheckoutStepCompleted\x12\x1f\n" +
 	"\vcheckout_id\x18\x01 \x01(\tR\n" +
 	"checkoutId\x12\x19\n" +
 	"\bcart_ref\x18\x02 \x01(\tR\acartRef\x12\x12\n" +
 	"\x04step\x18\x03 \x01(\tR\x04step\x12\x1a\n" +
-	"\battempts\x18\x04 \x01(\x05R\battempts\"\xf9\x02\n" +
+	"\battempts\x18\x04 \x01(\x05R\battempts\x12!\n" +
+	"\fcovers_total\x18\x05 \x01(\bR\vcoversTotal\"\xf9\x02\n" +
 	"\x11CheckoutCompleted\x12\x1f\n" +
 	"\vcheckout_id\x18\x01 \x01(\tR\n" +
 	"checkoutId\x12\x19\n" +

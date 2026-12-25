@@ -234,6 +234,7 @@ export interface Details {
   ship_country: string | null;
   ship_subdivision: string;
   shipping_rate_id: string | null;
+  fulfilment_method: "ship" | "pickup" | null;
   key_ref: string | null;
   contact_sealed: Buffer | null;
   gift_cards_sealed: Buffer | null;
@@ -241,7 +242,7 @@ export interface Details {
 
 export async function details(tx: Tx, id: string): Promise<Details> {
   const r = await tx.query<Details>(
-    `SELECT codes, ship_country, ship_subdivision, shipping_rate_id::text, key_ref, contact_sealed, gift_cards_sealed
+    `SELECT codes, ship_country, ship_subdivision, shipping_rate_id::text, fulfilment_method, key_ref, contact_sealed, gift_cards_sealed
        FROM checkout_details WHERE checkout_id = $1::uuid`,
     [id],
   );

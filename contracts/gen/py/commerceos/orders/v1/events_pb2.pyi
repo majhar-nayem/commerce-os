@@ -62,7 +62,7 @@ class Tender(_message.Message):
     def __init__(self, tender_index: _Optional[int] = ..., kind: _Optional[str] = ..., payment_intent_id: _Optional[str] = ..., stored_value_account_id: _Optional[str] = ..., amount_minor: _Optional[int] = ..., authorised_minor: _Optional[int] = ..., captured_minor: _Optional[int] = ..., refunded_minor: _Optional[int] = ..., voided: bool = ...) -> None: ...
 
 class Order(_message.Message):
-    __slots__ = ("order_id", "order_number", "merchant_id", "checkout_id", "customer_id", "currency", "quote_id", "tax_inclusive", "subtotal_minor", "discount_minor", "shipping_minor", "shipping_tax_minor", "tax_minor", "total_minor", "order_status", "payment_status", "fulfilment_status", "lines", "tenders", "reservation_id", "placed_at", "version")
+    __slots__ = ("order_id", "order_number", "merchant_id", "checkout_id", "customer_id", "currency", "quote_id", "tax_inclusive", "subtotal_minor", "discount_minor", "shipping_minor", "shipping_tax_minor", "tax_minor", "total_minor", "order_status", "payment_status", "fulfilment_status", "lines", "tenders", "reservation_id", "placed_at", "version", "fulfilment_method")
     ORDER_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_NUMBER_FIELD_NUMBER: _ClassVar[int]
     MERCHANT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -85,6 +85,7 @@ class Order(_message.Message):
     RESERVATION_ID_FIELD_NUMBER: _ClassVar[int]
     PLACED_AT_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
+    FULFILMENT_METHOD_FIELD_NUMBER: _ClassVar[int]
     order_id: str
     order_number: str
     merchant_id: str
@@ -107,7 +108,8 @@ class Order(_message.Message):
     reservation_id: str
     placed_at: _timestamp_pb2.Timestamp
     version: int
-    def __init__(self, order_id: _Optional[str] = ..., order_number: _Optional[str] = ..., merchant_id: _Optional[str] = ..., checkout_id: _Optional[str] = ..., customer_id: _Optional[str] = ..., currency: _Optional[str] = ..., quote_id: _Optional[str] = ..., tax_inclusive: bool = ..., subtotal_minor: _Optional[int] = ..., discount_minor: _Optional[int] = ..., shipping_minor: _Optional[int] = ..., shipping_tax_minor: _Optional[int] = ..., tax_minor: _Optional[int] = ..., total_minor: _Optional[int] = ..., order_status: _Optional[str] = ..., payment_status: _Optional[str] = ..., fulfilment_status: _Optional[str] = ..., lines: _Optional[_Iterable[_Union[OrderLine, _Mapping]]] = ..., tenders: _Optional[_Iterable[_Union[Tender, _Mapping]]] = ..., reservation_id: _Optional[str] = ..., placed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., version: _Optional[int] = ...) -> None: ...
+    fulfilment_method: str
+    def __init__(self, order_id: _Optional[str] = ..., order_number: _Optional[str] = ..., merchant_id: _Optional[str] = ..., checkout_id: _Optional[str] = ..., customer_id: _Optional[str] = ..., currency: _Optional[str] = ..., quote_id: _Optional[str] = ..., tax_inclusive: bool = ..., subtotal_minor: _Optional[int] = ..., discount_minor: _Optional[int] = ..., shipping_minor: _Optional[int] = ..., shipping_tax_minor: _Optional[int] = ..., tax_minor: _Optional[int] = ..., total_minor: _Optional[int] = ..., order_status: _Optional[str] = ..., payment_status: _Optional[str] = ..., fulfilment_status: _Optional[str] = ..., lines: _Optional[_Iterable[_Union[OrderLine, _Mapping]]] = ..., tenders: _Optional[_Iterable[_Union[Tender, _Mapping]]] = ..., reservation_id: _Optional[str] = ..., placed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., version: _Optional[int] = ..., fulfilment_method: _Optional[str] = ...) -> None: ...
 
 class OrderPlaced(_message.Message):
     __slots__ = ("order",)

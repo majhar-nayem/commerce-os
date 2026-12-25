@@ -71,6 +71,19 @@ func (s *Service) ListLocations(ctx context.Context, tx store.Tx, p Principal, m
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Location, error) { return scanLocation(r) })
 }
 
+// GetLocation reads a location for another service, which must know whether goods can be collected there.
+func (s *Service) GetLocation(ctx context.Context, tx store.Tx, id string) (Location, error) {
+	id, err := canonical(id, "location")
+	if err != nil {
+		return Location{}, err
+	}
+	l, err := scanLocation(tx.QueryRow(ctx, `SELECT `+locationCols+` FROM stock_locations WHERE tenant_id = $1 AND id = $2::uuid`, tx.TenantID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Location{}, notFound("location")
+	}
+	return l, err
+}
+
 // UpdateLocation renames a location, turns pickup on or off, or (de)activates it. An inactive location
 // keeps its stock and its existing holds; new reservations stop choosing it.
 func (s *Service) UpdateLocation(ctx context.Context, tx store.Tx, p Principal, id string, in UpdateLocation) (Location, error) {
