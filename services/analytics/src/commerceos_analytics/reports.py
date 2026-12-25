@@ -219,7 +219,6 @@ REPORTS: Mapping[str, Report] = {
         (TENANCY, CHECKOUT),
         ("step", "sessions"),
         _FUNNEL,
-        missing="checkouts paid in full by gift card or store credit that failed are missing from payment_submitted",
     ),
     "support": Report(
         (TENANCY, TICKETS),
@@ -307,7 +306,6 @@ REPORTS: Mapping[str, Report] = {
         ("kind", "status", "currency", "exceptions", "amount_minor", "oldest_opened_at"),
         _EXCEPTIONS,
         frozenset({"amount_minor"}),
-        missing="an exception that came back with another amount counts with the amount last announced",
     ),
 }
 

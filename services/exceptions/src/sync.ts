@@ -172,7 +172,7 @@ export async function syncRun(deps: SyncDeps, f: RunCompletedFact): Promise<Sync
 
     // 3. Closed before and back again: the latest closed exception for the fingerprint reopens,
     //    keeping its history in one place.
-    const reopened = await tx.query<{ id: string }>(
+    const reopened = await tx.query<{ id: string; amount_minor: bigint; currency: string; severity: string }>(
       `WITH last AS (
          SELECT DISTINCT ON (e.fingerprint) e.id, e.fingerprint
            FROM exceptions e JOIN pg_temp.staged s ON s.fingerprint = e.fingerprint
@@ -187,12 +187,12 @@ export async function syncRun(deps: SyncDeps, f: RunCompletedFact): Promise<Sync
                 finding_kind = p.finding_kind, finding_reason = p.finding_reason, last_age_days = p.age_days,
                 version = e.version + 1, updated_at = now()
            FROM pick p WHERE e.id = p.id
-         RETURNING e.id, e.amount_minor, e.last_age_days),
+         RETURNING e.id, e.amount_minor, e.currency, e.severity, e.last_age_days),
        occ AS (
          INSERT INTO exception_occurrences (tenant_id, exception_id, run_id, amount_minor, age_days, observed_at)
          SELECT app_current_tenant(), id, $2::uuid, amount_minor, last_age_days, $3::timestamptz FROM upd
          ON CONFLICT DO NOTHING)
-       SELECT id::text FROM upd`,
+       SELECT id::text, amount_minor, currency, severity FROM upd`,
       args,
     );
     counts.reopened = reopened.rowCount ?? 0;
@@ -212,6 +212,9 @@ export async function syncRun(deps: SyncDeps, f: RunCompletedFact): Promise<Sync
           merchantId: f.merchantID,
           cause: "fingerprint_reappeared",
           runId: f.runID,
+          amountMinor: r.amount_minor,
+          currency: r.currency,
+          severity: r.severity,
         }),
       );
     }

@@ -46,6 +46,7 @@ export const PlaceOrder = z
       )
       .max(11),
     reservation_id: UUID,
+    fulfilment_method: z.enum(["ship", "pickup"]).optional(),
     // Checkout validated it; orders seals it whole and hands it on, so it only checks what it relies on.
     contact: z.looseObject({ email: z.string().min(3).max(254), name: z.string().min(1).max(200) }).refine((c) => toJSON(c).length <= MAX_CONTACT, "too large"),
   })

@@ -148,9 +148,9 @@ SELECT pg_temp.expect_fail('ship or collect is decided once',
 SELECT pg_temp.expect_fail('an order is planned only once ship or collect is decided',
   $q$INSERT INTO orders_seen (tenant_id, order_id, merchant_id, order_number, order_status, reservation_id, lines, version, planned_at)
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000505', '00000000-0000-7000-8000-0000000000a1', '1005', 'placed', '00000000-0000-7000-8000-000000000705', '[]', 1, now())$q$);
-SELECT pg_temp.expect_fail('a pickup names the member of staff who confirmed it',
-  $q$INSERT INTO orders_seen (tenant_id, order_id, merchant_id, order_number, order_status, reservation_id, lines, version, method)
-     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000505', '00000000-0000-7000-8000-0000000000a1', '1005', 'placed', '00000000-0000-7000-8000-000000000705', '[]', 1, 'pickup')$q$);
+SELECT pg_temp.expect_fail('staff decide on a pickup only',
+  $q$INSERT INTO orders_seen (tenant_id, order_id, merchant_id, order_number, order_status, reservation_id, lines, version, method, method_set_by)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000505', '00000000-0000-7000-8000-0000000000a1', '1005', 'placed', '00000000-0000-7000-8000-000000000705', '[]', 1, 'ship', '00000000-0000-7000-8000-0000000000b1')$q$);
 SELECT pg_temp.expect_fail('an order keeps its reservation',
   $q$UPDATE orders_seen SET reservation_id = '00000000-0000-7000-8000-000000000704' WHERE order_id = '00000000-0000-7000-8000-000000000503'$q$);
 SELECT pg_temp.expect_fail('an error is a code, never a text that could quote an address',

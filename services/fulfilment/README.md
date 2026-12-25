@@ -23,9 +23,11 @@ outbox ──► fulfilment.v1
 - **Orders** (`internal/fulfilment/orders.go`). Every order event carries the whole order at a rising
   version, so the highest one wins: late, repeated and reordered events end in the same state. Planning
   waits until inventory says the reservation is confirmed.
-- **Ship or collect** (`method` in `orders.go`, the only place that decides). An address means shipping. An
-  order without one, or whose contact was erased, is held until staff confirm that it is collected. No answer
-  from orders decides nothing and is tried again. The decision is stored once, with who made it.
+- **Ship or collect** (`method` in `orders.go`, the only place that decides). The shopper's choice on the
+  order decides; an order that does not say is shipped if it has an address. A pickup needs all its units at
+  one store that offers pickup, which inventory says. What does not fit is held for staff, who can confirm
+  that it is collected: no such store, no address to ship to, or an erased contact. No answer from orders or
+  inventory decides nothing and is tried again. The decision is stored once, with who made it if staff did.
 - **Handover** (`handover.go`, `shipments.go`, `pickups.go`). The wish to hand over is written first, then
   inventory is asked, then orders, then the event goes out with the status. Each step is recorded before
   the next, so a crash resumes where it stopped. The reference (`shipment:<id>`, `pickup:<id>`) is the same
@@ -122,12 +124,21 @@ crashes between steps, cancellations racing handovers, packers racing for the la
 repeated webhooks, collections and access. Inventory, orders and the carrier are fakes, written from the
 real services' code. It has not run against a Kafka broker, the real neighbours or a real carrier.
 
+## Deploying a change to the order event
+
+Consumers go first. This service skips what it does not know and never reads an event twice, so a choice it
+missed is lost: deploy inventory, then fulfilment (schema first, every old instance stopped), then orders, then
+checkout. Without inventory's location route, single-place collections are retried rather than held, and staff
+cannot confirm them until inventory is there. An unknown `fulfilment_method` is refused like an unknown status.
+
 ## Open
 
-- **Every click-and-collect order needs a confirmation by staff.** `orders.v1` does not say what the shopper
-  chose: a `fulfilment_method` on the order should replace the rule. Until then, inventory could remove most
-  confirmations by telling this service which locations offer pickup; today only its console routes do.
-- **A held order that should be shipped** has no address to ship to. Staff can only cancel it in orders.
+- **The shopper does not choose the store.** Inventory reserves wherever there is stock, also for a pickup, so
+  an order can be reserved at a warehouse or in two places. Staff can confirm it, but the collection is then
+  recorded where the goods are reserved, one per place: nothing moves a reservation to a store. Checkout
+  should ask for the store and reserve there.
+- **A held order cannot be switched to shipping**, even if it has an address. Staff confirm the collection, or
+  cancel the order in orders.
 - **Capture on collection.** Collected units are reported to orders like a parcel, so S7 charges them then.
   The spec leaves this open.
 - **Only the sandbox carrier exists.** No real carrier, and no polling for carriers without webhooks.

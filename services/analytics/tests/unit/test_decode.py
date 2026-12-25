@@ -34,12 +34,16 @@ def test_an_order_keeps_amounts_exact_and_leaves_the_customer_out() -> None:
     assert v["channel"] == "unknown"
 
 
-def test_a_gift_card_checkout_submits_its_payment_when_it_completes() -> None:
+def test_a_gift_card_that_covers_the_total_is_the_payment() -> None:
+    shop = Shop()
+    shop.checkout("started")
+    assert rows(shop.records[1]) == []  # reserve_promotions succeeds in every checkout and proves nothing by itself
     shop = Shop()
     shop.checkout("started", "placed", gift_card=True)
     started, promotions, completed = (rows(r) for r in shop.records)
     assert [r.values["step"] for r in started] == ["checkout_started"]
-    assert promotions == []  # reserve_promotions succeeds in every checkout and proves nothing
+    assert [r.values["step"] for r in promotions] == ["payment_submitted"]
+    # An event from before covers_total did not say so, and then only the completion does.
     assert sorted(r.values["step"] for r in completed) == ["order_placed", "payment_submitted"]
     assert len({r.values["event_id"] for r in completed}) == 2
     assert completed == rows(shop.records[2])  # the derived identity is the same every time

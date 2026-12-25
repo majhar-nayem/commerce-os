@@ -81,3 +81,32 @@ func TestContact(t *testing.T) {
 		}
 	}
 }
+
+// Only inventory's word about this location and this merchant lets a shopper collect there.
+func TestOffersPickup(t *testing.T) {
+	const good = `{"id":"l1","merchant_id":"m1","pickup_enabled":true,"status":"active"}`
+	for name, c := range map[string]struct {
+		status           int
+		body             string
+		offers, ok, said bool
+	}{
+		"offers pickup":    {200, good, true, true, false},
+		"does not":         {200, strings.Replace(good, "true", "false", 1), false, true, false},
+		"closed":           {200, strings.Replace(good, `"active"`, `"inactive"`, 1), false, true, false},
+		"another location": {200, strings.Replace(good, "l1", "l2", 1), false, false, false},
+		"another merchant": {200, strings.Replace(good, "m1", "m2", 1), false, false, false},
+		"does not say":     {200, strings.Replace(good, `"pickup_enabled":true,`, "", 1), false, false, false},
+		"unknown":          {404, `{"code":"not_found"}`, false, false, true},
+	} {
+		typ := "application/json"
+		if c.status != 200 {
+			typ = "application/problem+json"
+		}
+		i := &Inventory{answering(t, c.status, typ, c.body)}
+		offers, err := i.OffersPickup(context.Background(), Call{MerchantID: "m1"}, "l1")
+		var no *Refused
+		if offers != c.offers || (err == nil) != c.ok || errors.As(err, &no) != c.said {
+			t.Errorf("%s: %v %v", name, offers, err)
+		}
+	}
+}

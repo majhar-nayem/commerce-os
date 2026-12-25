@@ -325,6 +325,22 @@ def test_a_reopened_exception_is_open_in_every_order_of_arrival(stack: Stack) ->
         assert rows == [("open", None)], order
 
 
+def test_a_reopened_exception_counts_with_the_amount_it_came_back_with(stack: Stack) -> None:
+    for came_back, want in ((7_500, 7_500), (0, 5_000)):  # 0: an event from before the field says nothing
+        for order in itertools.permutations(range(3)):
+            shop = Shop()
+            exception = shop.exception("opened", at=T0)
+            shop.exception("resolved", exception=exception, at=T0 + timedelta(hours=1))
+            shop.exception("reopened", exception=exception, amount=came_back, at=T0 + timedelta(hours=2))
+            for i in order:
+                stack.projector.apply([shop.records[i]])
+            rows = stack.admin.query(
+                "SELECT amount_minor, currency FROM exceptions_state FINAL WHERE exception_id = {id:UUID}",
+                parameters={"id": str(exception)},
+            ).result_rows
+            assert rows == [(want, "BDT")], order
+
+
 def test_a_rebuild_keeps_what_is_still_parked_and_forgets_what_was_resolved(stack: Stack) -> None:
     empty(stack)
     shop = Shop()

@@ -415,7 +415,14 @@ export async function reopen(tx: Tx, p: Principal, id: string, body: { version: 
     [id],
   );
   await appendOutbox(tx, [
-    event(meta(p, e.merchant_id), EventType.reopened, ExceptionReopenedSchema, { exceptionId: id, merchantId: e.merchant_id, cause: "reopened_by_user" }),
+    event(meta(p, e.merchant_id), EventType.reopened, ExceptionReopenedSchema, {
+      exceptionId: id,
+      merchantId: e.merchant_id,
+      cause: "reopened_by_user",
+      amountMinor: e.amount_minor,
+      currency: e.currency,
+      severity: e.severity,
+    }),
   ]);
   return exceptionJSON(res.rows[0] as ExceptionRow);
 }

@@ -179,14 +179,14 @@ export class Checkouts {
    * One call of a forward step, written before and after (CK-2), retried with the same key while its
    * outcome is unknown. On success the step is recorded first, with the remote reference `ref` picks,
    * and `onOk` then runs in the same transaction: the pivot needs place_order succeeded before the
-   * checkout may complete (0001). A step that already succeeded is not called again.
+   * checkout may complete (0001). What `onOk` returns goes into the step's event. A step that already succeeded is not called again.
    */
   private async forward<T>(
     dr: Drive,
     name: db.StepName,
     call: (key: string) => Promise<Outcome<T>>,
     ref: (body: T) => string | null,
-    onOk: (tx: Tx, row: db.Row, body: T) => Promise<void> = async () => undefined,
+    onOk: (tx: Tx, row: db.Row, body: T) => Promise<{ coversTotal: boolean } | void> = async () => undefined,
     tries = TRIES,
   ): Promise<StepResult<T>> {
     for (let i = 0; ; i++) {
@@ -213,8 +213,8 @@ export class Checkouts {
       if (out.kind === "ok") {
         await this.step(dr, async (tx, row) => {
           const done = await db.finish(tx, dr.id, name, { state: "succeeded", ref: ref(out.body) });
-          await onOk(tx, row, out.body);
-          await appendOutbox(tx, [E.stepCompleted(this.meta(dr, row.merchant_id), { checkoutId: dr.id, cartRef: row.cart_ref, step: name, attempts: done.attempts })]);
+          const said = await onOk(tx, row, out.body);
+          await appendOutbox(tx, [E.stepCompleted(this.meta(dr, row.merchant_id), { checkoutId: dr.id, cartRef: row.cart_ref, step: name, attempts: done.attempts, ...said })]);
         });
         return { kind: "ok", body: out.body };
       }
@@ -346,9 +346,21 @@ export class Checkouts {
         [id, ls.map(([v]) => v), ls.map(([, q]) => q)],
       );
       await tx.query(
-        `INSERT INTO checkout_details (tenant_id, checkout_id, request_hash, codes, ship_country, ship_subdivision, shipping_rate_id, key_ref, contact_sealed, gift_cards_sealed)
-         VALUES (app_current_tenant(), $1::uuid, $2, $3, $4, $5, $6::uuid, $7, $8, $9)`,
-        [id, requestHash, b.codes, b.ship_to?.country ?? null, b.ship_to?.subdivision ?? "", b.shipping_rate_id ?? null, contact.keyRef, contact.sealed, gifts?.sealed ?? null],
+        `INSERT INTO checkout_details (tenant_id, checkout_id, request_hash, codes, ship_country, ship_subdivision, shipping_rate_id, key_ref, contact_sealed, gift_cards_sealed,
+                                       fulfilment_method)
+         VALUES (app_current_tenant(), $1::uuid, $2, $3, $4, $5, $6::uuid, $7, $8, $9, $10)`,
+        [
+          id,
+          requestHash,
+          b.codes,
+          b.ship_to?.country ?? null,
+          b.ship_to?.subdivision ?? "",
+          b.shipping_rate_id ?? null,
+          contact.keyRef,
+          contact.sealed,
+          gifts?.sealed ?? null,
+          b.fulfilment_method ?? (b.ship_to === undefined ? null : "ship"),
+        ],
       );
       return id;
     });
@@ -477,7 +489,7 @@ export class Checkouts {
         "reserve_promotions",
         () => this.d.svc.pricing.reserve(this.ctx(dr), id, quoteID, giftCards),
         () => null,
-        async (tx, _, h) => {
+        async (tx, cur, h) => {
           const mine = h.gift_cards.filter((g) => g.quote_id === quoteID && g.status === "reserved");
           const total = mine.reduce((sum, g) => sum + g.amount_minor, 0n);
           // The declared total and the tenders change together: the deferred check sees both (0001).
@@ -492,6 +504,7 @@ export class Checkouts {
           }
           // The codes have done their job: pricing holds the amounts now.
           await tx.query(`UPDATE checkout_details SET gift_cards_sealed = NULL WHERE checkout_id = $1::uuid AND gift_cards_sealed IS NOT NULL`, [id]);
+          return { coversTotal: total === cur.quote_total_minor };
         },
       );
       if (holds.kind === "refused") {
@@ -743,6 +756,8 @@ export class Checkouts {
       quote_total_minor: (row.quote_total_minor as bigint).toString(),
       tenders,
       reservation_id: reservation as string,
+      // Left out when unsaid, so a checkout from before the field asks for the same order on every retry.
+      ...(det.fulfilment_method === null ? {} : { fulfilment_method: det.fulfilment_method }),
       contact,
     };
     const r = await this.forward(

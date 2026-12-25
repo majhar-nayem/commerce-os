@@ -262,15 +262,17 @@ def _checkout_started(ev: Event, e: Envelope) -> list[Row]:
 
 def _checkout_step(ev: Event, e: Envelope) -> list[Row]:
     m = _payload(checkout.CheckoutStepCompleted, e)
-    return [_funnel(ev, m.cart_ref, "payment_submitted")] if m.step == "create_payment_intent" else []
+    # A shopper pays through the provider, or with gift cards that cover the whole total.
+    paid = m.step == "create_payment_intent" or (m.step == "reserve_promotions" and m.covers_total)
+    return [_funnel(ev, m.cart_ref, "payment_submitted")] if paid else []
 
 
 def _checkout_completed(ev: Event, e: Envelope) -> list[Row]:
     m = _payload(checkout.CheckoutCompleted, e)
     rows = [_funnel(ev, m.cart_ref, "order_placed")]
     if not m.payment_intent_id:
-        # Gift cards covered the total, so no intent was ever created, and reserve_promotions succeeds in every
-        # checkout: only the completion shows that this shopper paid. The row needs an identity of its own.
+        # Gift cards covered the total. The step says so too, except in events from before `covers_total`; the
+        # funnel counts sessions, so saying it twice changes nothing. The row needs an identity of its own.
         rows.append(_funnel(ev, m.cart_ref, "payment_submitted", uuid.uuid5(ev.id, "payment_submitted")))
     return rows
 
@@ -439,7 +441,10 @@ def _exception_occurred(ev: Event, e: Envelope) -> list[Row]:
 
 def _exception_reopened(ev: Event, e: Envelope) -> list[Row]:
     m = _payload(exceptions.ExceptionReopened, e)
-    return _exception(ev, m.exception_id, m.merchant_id, "reopened")
+    if not m.currency:  # an event from before the field: the amount stays what was last announced
+        return _exception(ev, m.exception_id, m.merchant_id, "reopened")
+    cur = _match("currency", _CURRENCY, m.currency)
+    return _exception(ev, m.exception_id, m.merchant_id, "reopened", amount=m.amount_minor, cur=cur)
 
 
 def _exception_resolved(ev: Event, e: Envelope) -> list[Row]:

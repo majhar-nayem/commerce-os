@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n%commerceos/exceptions/v1/events.proto\x12\x18\x63ommerceos.exceptions.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xea\x01\n\x0f\x45xceptionOpened\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x10\n\x08scope_id\x18\x03 \x01(\t\x12\x13\n\x0b\x66ingerprint\x18\x04 \x01(\t\x12\x0c\n\x04type\x18\x05 \x01(\t\x12\x10\n\x08severity\x18\x06 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x07 \x01(\x03\x12\x10\n\x08\x63urrency\x18\x08 \x01(\t\x12\x0e\n\x06run_id\x18\t \x01(\t\x12-\n\topened_at\x18\n \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"\x9a\x01\n\x11\x45xceptionOccurred\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x0e\n\x06run_id\x18\x03 \x01(\t\x12\x10\n\x08severity\x18\x04 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x05 \x01(\x03\x12\x10\n\x08\x63urrency\x18\x06 \x01(\t\x12\x10\n\x08\x61ge_days\x18\x07 \x01(\x05\"]\n\x11\x45xceptionReopened\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\r\n\x05\x63\x61use\x18\x03 \x01(\t\x12\x0e\n\x06run_id\x18\x04 \x01(\t\"X\n\x11\x45xceptionAssigned\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x18\n\x10\x61ssignee_user_id\x18\x03 \x01(\t\"|\n\x11\x45xceptionResolved\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x15\n\rclosed_reason\x18\x03 \x01(\t\x12\x0e\n\x06run_id\x18\x04 \x01(\t\x12\x15\n\rresolution_id\x18\x05 \x01(\t\"\x8c\x01\n\x12\x45xceptionDismissed\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x15\n\rresolution_id\x18\x03 \x01(\t\x12\x34\n\x10suppressed_until\x18\x04 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"\xf1\x01\n\x0e\x46indingsSynced\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08scope_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x10\n\x08\x66indings\x18\x04 \x01(\x05\x12\x0e\n\x06opened\x18\x05 \x01(\x05\x12\x10\n\x08occurred\x18\x06 \x01(\x05\x12\x10\n\x08reopened\x18\x07 \x01(\x05\x12\x15\n\rauto_resolved\x18\x08 \x01(\x05\x12\x12\n\nsuppressed\x18\t \x01(\x05\x12\x1b\n\x13resolutions_applied\x18\n \x01(\x05\x12\x1a\n\x12resolutions_failed\x18\x0b \x01(\x05\"\xaa\x01\n\x12ResolutionProposed\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x0c\n\x04kind\x18\x04 \x01(\t\x12\x19\n\x11requires_approval\x18\x05 \x01(\x08\x12\x13\n\x0bproposed_by\x18\x06 \x01(\t\x12\x14\n\x0csuggested_by\x18\x07 \x01(\t\"k\n\x12ResolutionApproved\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x13\n\x0b\x61pproved_by\x18\x04 \x01(\t\"~\n\x12ResolutionRejected\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x13\n\x0brejected_by\x18\x04 \x01(\t\x12\x11\n\twithdrawn\x18\x05 \x01(\x08\"\x97\x01\n\x12ResolutionApplying\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x0c\n\x04kind\x18\x04 \x01(\t\x12\x31\n\rsaga_deadline\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"j\n\x10ResolutionFailed\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x14\n\x0c\x66\x61ilure_code\x18\x04 \x01(\tB\\ZZgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/exceptions/v1;exceptionsv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n%commerceos/exceptions/v1/events.proto\x12\x18\x63ommerceos.exceptions.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xea\x01\n\x0f\x45xceptionOpened\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x10\n\x08scope_id\x18\x03 \x01(\t\x12\x13\n\x0b\x66ingerprint\x18\x04 \x01(\t\x12\x0c\n\x04type\x18\x05 \x01(\t\x12\x10\n\x08severity\x18\x06 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x07 \x01(\x03\x12\x10\n\x08\x63urrency\x18\x08 \x01(\t\x12\x0e\n\x06run_id\x18\t \x01(\t\x12-\n\topened_at\x18\n \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"\x9a\x01\n\x11\x45xceptionOccurred\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x0e\n\x06run_id\x18\x03 \x01(\t\x12\x10\n\x08severity\x18\x04 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x05 \x01(\x03\x12\x10\n\x08\x63urrency\x18\x06 \x01(\t\x12\x10\n\x08\x61ge_days\x18\x07 \x01(\x05\"\x97\x01\n\x11\x45xceptionReopened\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\r\n\x05\x63\x61use\x18\x03 \x01(\t\x12\x0e\n\x06run_id\x18\x04 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x05 \x01(\x03\x12\x10\n\x08\x63urrency\x18\x06 \x01(\t\x12\x10\n\x08severity\x18\x07 \x01(\t\"X\n\x11\x45xceptionAssigned\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x18\n\x10\x61ssignee_user_id\x18\x03 \x01(\t\"|\n\x11\x45xceptionResolved\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x15\n\rclosed_reason\x18\x03 \x01(\t\x12\x0e\n\x06run_id\x18\x04 \x01(\t\x12\x15\n\rresolution_id\x18\x05 \x01(\t\"\x8c\x01\n\x12\x45xceptionDismissed\x12\x14\n\x0c\x65xception_id\x18\x01 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x02 \x01(\t\x12\x15\n\rresolution_id\x18\x03 \x01(\t\x12\x34\n\x10suppressed_until\x18\x04 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"\xf1\x01\n\x0e\x46indingsSynced\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08scope_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x10\n\x08\x66indings\x18\x04 \x01(\x05\x12\x0e\n\x06opened\x18\x05 \x01(\x05\x12\x10\n\x08occurred\x18\x06 \x01(\x05\x12\x10\n\x08reopened\x18\x07 \x01(\x05\x12\x15\n\rauto_resolved\x18\x08 \x01(\x05\x12\x12\n\nsuppressed\x18\t \x01(\x05\x12\x1b\n\x13resolutions_applied\x18\n \x01(\x05\x12\x1a\n\x12resolutions_failed\x18\x0b \x01(\x05\"\xaa\x01\n\x12ResolutionProposed\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x0c\n\x04kind\x18\x04 \x01(\t\x12\x19\n\x11requires_approval\x18\x05 \x01(\x08\x12\x13\n\x0bproposed_by\x18\x06 \x01(\t\x12\x14\n\x0csuggested_by\x18\x07 \x01(\t\"k\n\x12ResolutionApproved\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x13\n\x0b\x61pproved_by\x18\x04 \x01(\t\"~\n\x12ResolutionRejected\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x13\n\x0brejected_by\x18\x04 \x01(\t\x12\x11\n\twithdrawn\x18\x05 \x01(\x08\"\x97\x01\n\x12ResolutionApplying\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x0c\n\x04kind\x18\x04 \x01(\t\x12\x31\n\rsaga_deadline\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"j\n\x10ResolutionFailed\x12\x15\n\rresolution_id\x18\x01 \x01(\t\x12\x14\n\x0c\x65xception_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x14\n\x0c\x66\x61ilure_code\x18\x04 \x01(\tB\\ZZgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/exceptions/v1;exceptionsv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -37,24 +37,24 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_EXCEPTIONOPENED']._serialized_end=335
   _globals['_EXCEPTIONOCCURRED']._serialized_start=338
   _globals['_EXCEPTIONOCCURRED']._serialized_end=492
-  _globals['_EXCEPTIONREOPENED']._serialized_start=494
-  _globals['_EXCEPTIONREOPENED']._serialized_end=587
-  _globals['_EXCEPTIONASSIGNED']._serialized_start=589
-  _globals['_EXCEPTIONASSIGNED']._serialized_end=677
-  _globals['_EXCEPTIONRESOLVED']._serialized_start=679
-  _globals['_EXCEPTIONRESOLVED']._serialized_end=803
-  _globals['_EXCEPTIONDISMISSED']._serialized_start=806
-  _globals['_EXCEPTIONDISMISSED']._serialized_end=946
-  _globals['_FINDINGSSYNCED']._serialized_start=949
-  _globals['_FINDINGSSYNCED']._serialized_end=1190
-  _globals['_RESOLUTIONPROPOSED']._serialized_start=1193
-  _globals['_RESOLUTIONPROPOSED']._serialized_end=1363
-  _globals['_RESOLUTIONAPPROVED']._serialized_start=1365
-  _globals['_RESOLUTIONAPPROVED']._serialized_end=1472
-  _globals['_RESOLUTIONREJECTED']._serialized_start=1474
-  _globals['_RESOLUTIONREJECTED']._serialized_end=1600
-  _globals['_RESOLUTIONAPPLYING']._serialized_start=1603
-  _globals['_RESOLUTIONAPPLYING']._serialized_end=1754
-  _globals['_RESOLUTIONFAILED']._serialized_start=1756
-  _globals['_RESOLUTIONFAILED']._serialized_end=1862
+  _globals['_EXCEPTIONREOPENED']._serialized_start=495
+  _globals['_EXCEPTIONREOPENED']._serialized_end=646
+  _globals['_EXCEPTIONASSIGNED']._serialized_start=648
+  _globals['_EXCEPTIONASSIGNED']._serialized_end=736
+  _globals['_EXCEPTIONRESOLVED']._serialized_start=738
+  _globals['_EXCEPTIONRESOLVED']._serialized_end=862
+  _globals['_EXCEPTIONDISMISSED']._serialized_start=865
+  _globals['_EXCEPTIONDISMISSED']._serialized_end=1005
+  _globals['_FINDINGSSYNCED']._serialized_start=1008
+  _globals['_FINDINGSSYNCED']._serialized_end=1249
+  _globals['_RESOLUTIONPROPOSED']._serialized_start=1252
+  _globals['_RESOLUTIONPROPOSED']._serialized_end=1422
+  _globals['_RESOLUTIONAPPROVED']._serialized_start=1424
+  _globals['_RESOLUTIONAPPROVED']._serialized_end=1531
+  _globals['_RESOLUTIONREJECTED']._serialized_start=1533
+  _globals['_RESOLUTIONREJECTED']._serialized_end=1659
+  _globals['_RESOLUTIONAPPLYING']._serialized_start=1662
+  _globals['_RESOLUTIONAPPLYING']._serialized_end=1813
+  _globals['_RESOLUTIONFAILED']._serialized_start=1815
+  _globals['_RESOLUTIONFAILED']._serialized_end=1921
 # @@protoc_insertion_point(module_scope)

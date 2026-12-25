@@ -994,6 +994,83 @@ func TestWebhooksThatCannotBeTrustedOrPlaced(t *testing.T) {
 	}
 }
 
+// store makes a location where shoppers can collect.
+func (f *fixture) store(status string) string {
+	id := uuid.NewString()
+	f.inventory.mu.Lock()
+	defer f.inventory.mu.Unlock()
+	f.inventory.stores[id] = status
+	return id
+}
+
+// The shopper's choice decides, and only where it can be carried out.
+func TestTheShoppersChoiceDecides(t *testing.T) {
+	const address, none = false, true
+	f := setup(t)
+	open, closed, warehouse := f.store("active"), f.store("inactive"), uuid.NewString()
+	for name, c := range map[string]struct {
+		asked        string
+		contact      bool
+		erased       bool
+		places       []stock
+		method, held string
+	}{
+		"shipping":                               {"ship", address, false, []stock{{open, 1}}, "ship", ""},
+		"shipping from two places":               {"ship", address, false, []stock{{open, 1}, {warehouse, 1}}, "ship", ""},
+		"shipping, but no address":               {"ship", none, false, []stock{{open, 1}}, "", "method.no_address"},
+		"collection":                             {"pickup", none, false, []stock{{open, 1}}, "pickup", ""},
+		"collection by someone with an address":  {"pickup", address, false, []stock{{open, 1}}, "pickup", ""},
+		"collection where nobody can collect":    {"pickup", address, false, []stock{{warehouse, 1}}, "", "method.no_pickup_store"},
+		"collection from a closed store":         {"pickup", none, false, []stock{{closed, 1}}, "", "method.no_pickup_store"},
+		"collection from two places":             {"pickup", none, false, []stock{{open, 1}, {f.store("active"), 1}}, "", "method.no_pickup_store"},
+		"collection by an erased person":         {"pickup", none, true, []stock{{open, 1}}, "", "method.contact_erased"},
+		"unsaid, no address, at a pickup store":  {"", none, false, []stock{{open, 1}}, "pickup", ""},
+		"unsaid, no address, not a pickup store": {"", none, false, []stock{{warehouse, 1}}, "", "method.no_address"},
+		"unsaid, with an address":                {"", address, false, []stock{{open, 1}}, "ship", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.t = t
+			o := f.newOrder(c.contact, c.places)
+			if c.erased {
+				f.orders.change(o.id, func(o *fakeOrder) { o.contact = nil })
+			}
+			o.seen.Asked = c.asked
+			f.see(o, "placed", 1)
+			f.tick()
+			got := value[string](f, `SELECT concat_ws(' ', method, last_error_code, method_set_by::text) FROM orders_seen WHERE order_id = $1`, o.id)
+			if got != c.method+c.held {
+				t.Fatalf("got %q, want %q", got, c.method+c.held)
+			}
+			if c.held == "" {
+				return
+			}
+			f.want(f.confirm(o), 200, "method", "pickup") // whatever the reason, staff can settle it
+		})
+	}
+	f.t = t
+
+	// Inventory does not say whether the store offers pickup: that is asked again, not decided.
+	o := f.newOrder(true, []stock{{open, 1}})
+	o.seen.Asked = "pickup"
+	f.inventory.fault("location", down)
+	f.see(o, "placed", 1)
+	f.tick()
+	if got := value[string](f, `SELECT last_error_code FROM orders_seen WHERE order_id = $1`, o.id); got != "inventory.no_answer" || len(f.fulfilmentOrders(o)) != 0 {
+		t.Fatalf("problem %q with %d fulfilment orders", got, len(f.fulfilmentOrders(o)))
+	}
+	// An event that leaves the choice out does not take it back.
+	o.seen.Asked = ""
+	f.see(o, "placed", 2)
+	if got := value[string](f, `SELECT asked_method FROM orders_seen WHERE order_id = $1`, o.id); got != "pickup" {
+		t.Errorf("the choice became %q", got)
+	}
+	f.tick()
+	if n := len(f.fulfilmentOrders(o)); n != 1 {
+		t.Errorf("%d fulfilment orders, want 1", n)
+	}
+	f.nothingLeaked()
+}
+
 func (f *fixture) confirm(o order) res {
 	f.t.Helper()
 	return f.as(f.staff, "POST", "/v1/orders/"+o.id+"/confirm-pickup", nil)

@@ -14,7 +14,7 @@ CREATE TABLE exception_events (
   occurred_at    DateTime64(6, 'UTC'),
   change         LowCardinality(String),         -- opened / occurred / reopened / resolved / dismissed
   kind           LowCardinality(String),         -- set by opened
-  amount_minor   Nullable(Int64),                -- set by opened and occurred
+  amount_minor   Nullable(Int64),                -- set by opened, occurred and reopened
   currency       LowCardinality(String)
 ) ENGINE = ReplacingMergeTree
 ORDER BY (tenant_id, merchant_id, exception_id, event_id);

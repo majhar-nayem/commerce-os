@@ -334,6 +334,25 @@ describe("placing an order", () => {
     expect(events.rows[0].all).not.toContain("alice@example.test");
   });
 
+  it("keeps what the shopper chose and says it in every event", async () => {
+    const chosen = async (method: string | undefined) => {
+      const p = prepare();
+      const body = method === undefined ? p.body : { ...p.body, fulfilment_method: method };
+      const r = await internal("checkout", "POST", "/internal/v1/orders", body);
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      const [placed] = await outbox(r.body.id);
+      return { body, id: r.body.id as string, stored: r.body.fulfilment_method, said: placed?.data.order.fulfilmentMethod };
+    };
+    expect(await chosen("ship")).toMatchObject({ stored: "ship", said: "ship" });
+    expect(await chosen(undefined)).toMatchObject({ stored: null, said: "" });
+    const p = await chosen("pickup");
+    expect(p).toMatchObject({ stored: "pickup", said: "pickup" });
+    expect((await staff(MANAGER, "GET", `/v1/orders/${p.id}`)).body.fulfilment_method).toBe("pickup");
+    // It is part of what was ordered.
+    expect((await internal("checkout", "POST", "/internal/v1/orders", { ...p.body, fulfilment_method: "ship" })).body.code).toBe("checkout_already_ordered");
+    await expect(admin.query(`UPDATE orders SET fulfilment_method = 'ship' WHERE id = $1`, [p.id])).rejects.toThrow();
+  });
+
   it("refuses the same checkout with a different order, but not with a corrected contact", async () => {
     const p = await place();
     expect(await internal("checkout", "POST", "/internal/v1/orders", { ...p.body, reservation_id: uuidv7() })).toMatchObject({ status: 409, body: { code: "checkout_already_ordered" } });
