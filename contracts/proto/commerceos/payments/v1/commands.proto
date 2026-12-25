@@ -1,0 +1,50 @@
+// Commands to the payments service on topic payments.commands.v1 (Part 05 §5.9, ADR-003), inside
+// commerceos.events.v1.Envelope and keyed by payment_intent_id. The envelope's `source` is the
+// requester, and its merchant must own the payment.
+//
+// Every command names the business decision behind it (`source_id`), and payments acts on a decision
+// once: a redelivery, or a second command for the same decision, changes nothing (INV-PAY-2). After a
+// definite decline the requester may try again with the next `attempt`; after an unknown outcome it
+// must not, and payments refuses it (S3).
+syntax = "proto3";
+
+package commerceos.payments.v1;
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/payments/v1;paymentsv1";
+
+// commerceos.payments.command.request_refund.v1, from orders or exceptions. Answered by
+// refund.succeeded, refund.failed or refund.outcome_unknown.
+message RequestRefund {
+  string payment_intent_id = 1;
+  // The order refund's allocation, or the resolution.
+  string source_id = 2;
+  // 1 for the first try.
+  int32 attempt = 3;
+  int64 amount_minor = 4;
+  string currency = 5;
+  string reason_code = 6;
+  // Optional: links the payment to its order if payments does not know it yet.
+  string order_id = 7;
+}
+
+// commerceos.payments.command.capture.v1, from orders. Answered by capture.succeeded, capture.failed
+// or capture.outcome_unknown.
+message Capture {
+  string payment_intent_id = 1;
+  // The shipment, so each parcel is captured once (S7).
+  string source_id = 2;
+  int32 attempt = 3;
+  int64 amount_minor = 4;
+  string currency = 5;
+  // True for the last capture: what is left of the authorisation is released.
+  bool final = 6;
+  string order_id = 7;
+}
+
+// commerceos.payments.command.void.v1, from orders: release what is authorised and not captured.
+// Answered by intent.voided. Captured money is returned with RequestRefund, never by a void.
+message VoidPayment {
+  string payment_intent_id = 1;
+  string reason_code = 2;
+  string order_id = 3;
+}
