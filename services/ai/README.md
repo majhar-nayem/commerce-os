@@ -55,7 +55,7 @@ exceptions.v1 ──► a person proposed a resolution from a suggestion: it is 
 | Suggestions are inert (INV-AI-3) | the database accepts one only with a person and a resolution; `refund_customer` is not a kind it knows |
 | Off by default, and a daily budget | `tenant_ai_settings`, locked while a request reserves |
 | Another tenant's or merchant's records do not exist | forced row-level security; 404 |
-| No personal data | support text is not stored; errors are logged by class, without their message; card numbers and email addresses are removed before text goes to a provider |
+| No personal data | support text is not stored; errors are logged by class, without their message; card numbers and email addresses are removed before text goes to a provider, but **names and postal addresses that a customer typed are not** |
 
 What the verifier does **not** do:
 
@@ -85,7 +85,19 @@ last two with a `failure_code` and an `evidence_summary`. Each carries its `tool
 Internal (`/internal/v1`, service token, caller `support`, with `X-Merchant-Id` and `X-On-Behalf-Of`):
 `POST tickets/{id}/assist` `{task: classify | summarise | draft}`. The answer carries `drafted_by`, which
 support stores with a sent reply, and `missing_evidence`. The newest 50 messages are used, up to 40 kB in all;
-the model is told when older ones were left out.
+the model is told when older ones were left out, and so is the caller (`older_messages_left_out`).
+
+With status `completed` there is a `result`. Each text in it is `{text, template}`: `text` has the recorded
+values in place, and `template` still has the placeholders.
+
+| Task | `result`, each with `citations: [{claim_id, tool_call, kind, record_id, field, shown}]` |
+|---|---|
+| `classify` | `category`, `priority`, `reason` |
+| `summarise` | `summary`, `open_questions[]` |
+| `draft` | `body`, `check_before_sending[]` |
+
+The caller should wait longer than `AI_SUPPORT_TIMEOUT`: the ticket is read before that clock starts, and a last
+read may overrun it.
 
 ## Configuration
 
@@ -147,8 +159,10 @@ reviewers: not measured.
 
 - **A ticket linked only to a payment** gives no payment evidence: it needs the order too.
 - **No limit per person.** One person can use up the tenant's daily budget.
-- **support is being built.** Its thread read and its call to `assist` follow its written interface, not
-  its code.
+- **Not run together with support.** The thread read was compared with support's code while that was being built;
+  the `assist` answer still has to be matched there.
+- **Customers' names and addresses reach the model provider** when they typed them in a ticket. Decide on that
+  before live use.
 - **Missing reads:** recon has no route for a decision trace, and ingestion none for a single record, so the
   model sees neither.
 - **No events.** The service has no contract of its own, so it publishes nothing, also not to the audit log.
