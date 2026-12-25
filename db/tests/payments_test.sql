@@ -111,3 +111,70 @@ SELECT pg_temp.expect_eq('tenant B sees no intents or refunds',
   (SELECT count(*) FROM payment_intents) + (SELECT count(*) FROM refunds), 0);
 RESET app.tenant_id;
 RESET ROLE;
+
+-- ---------------------------------------------------------------------------
+-- Runtime additions (0002): attempts, captures, finished requests, cancellation.
+-- ---------------------------------------------------------------------------
+-- The decision whose first refund failed above may be tried again, once, with the next attempt.
+UPDATE refunds SET status = 'failed' WHERE source_id = '00000000-0000-7000-8000-000000000302';
+INSERT INTO refunds (tenant_id, merchant_id, payment_intent_id, requester, source_id, attempt, provider_idempotency_key,
+  amount_minor, currency, reason_code)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101',
+  'orders', '00000000-0000-7000-8000-000000000301', 2, 'order-refund:301:2', 1000, 'BDT', 'return');
+UPDATE refunds SET status = 'outcome_unknown' WHERE provider_idempotency_key = 'order-refund:301:2';
+SELECT pg_temp.expect_fail('an unknown refund outcome blocks another attempt (S3)',
+  $q$INSERT INTO refunds (tenant_id, merchant_id, payment_intent_id, requester, source_id, attempt, provider_idempotency_key,
+       amount_minor, currency, reason_code)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101',
+       'orders', '00000000-0000-7000-8000-000000000301', 3, 'order-refund:301:3', 1000, 'BDT', 'return')$q$);
+SELECT pg_temp.expect_fail('a failed refund cannot come back to life',
+  $q$UPDATE refunds SET status = 'requested' WHERE id = '00000000-0000-7000-8000-000000000201'$q$);
+
+-- 8000 authorised, 6000 captured (at the provider: no capture row).
+INSERT INTO captures (tenant_id, id, merchant_id, payment_intent_id, requester, source_id, provider_idempotency_key,
+  amount_minor, currency, final)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000401', '00000000-0000-7000-8000-0000000000a1',
+  '00000000-0000-7000-8000-000000000101', 'orders', '00000000-0000-7000-8000-000000000501', 'capture:501:1', 1500, 'BDT', false);
+SELECT pg_temp.expect_fail('one capture per shipment (S7)',
+  $q$INSERT INTO captures (tenant_id, merchant_id, payment_intent_id, requester, source_id, attempt, provider_idempotency_key,
+       amount_minor, currency, final)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101',
+       'orders', '00000000-0000-7000-8000-000000000501', 2, 'capture:501:2', 100, 'BDT', false)$q$);
+SELECT pg_temp.expect_fail('an absurd capture is refused, not an overflow',
+  $q$INSERT INTO captures (tenant_id, merchant_id, payment_intent_id, requester, source_id, provider_idempotency_key,
+       amount_minor, currency, final)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101',
+       'orders', '00000000-0000-7000-8000-000000000502', 'capture:502:1', 9223372036854775807, 'BDT', false)$q$);
+SELECT pg_temp.expect_fail('captures in flight and money already captured stay within the authorisation (INV-PAY-1)',
+  $q$INSERT INTO captures (tenant_id, merchant_id, payment_intent_id, requester, source_id, provider_idempotency_key,
+       amount_minor, currency, final)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101',
+       'orders', '00000000-0000-7000-8000-000000000502', 'capture:502:1', 501, 'BDT', false)$q$);
+INSERT INTO captures (tenant_id, id, merchant_id, payment_intent_id, requester, source_id, provider_idempotency_key,
+  amount_minor, currency, final)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000402', '00000000-0000-7000-8000-0000000000a1',
+  '00000000-0000-7000-8000-000000000101', 'orders', '00000000-0000-7000-8000-000000000502', 'capture:502:1', 500, 'BDT', true);
+UPDATE captures SET status = 'outcome_unknown' WHERE id = '00000000-0000-7000-8000-000000000401';
+SELECT pg_temp.expect_fail('one capture of an intent at the provider at a time (PAY-2)',
+  $q$UPDATE captures SET status = 'executing' WHERE id = '00000000-0000-7000-8000-000000000402'$q$);
+SELECT pg_temp.expect_fail('a capture''s amount is immutable',
+  $q$UPDATE captures SET amount_minor = 1 WHERE id = '00000000-0000-7000-8000-000000000402'$q$);
+
+UPDATE payment_intents SET cancel_requested_at = now(), cancel_reason = 'orphaned_payment'
+  WHERE id = '00000000-0000-7000-8000-000000000101';
+SELECT pg_temp.expect_fail('a cancel request cannot be withdrawn (S9)',
+  $q$UPDATE payment_intents SET cancel_requested_at = NULL, cancel_reason = NULL
+     WHERE id = '00000000-0000-7000-8000-000000000101'$q$);
+UPDATE captures SET status = 'failed' WHERE id = '00000000-0000-7000-8000-000000000402';
+SELECT pg_temp.expect_fail('nothing is captured once a cancel was requested',
+  $q$INSERT INTO captures (tenant_id, merchant_id, payment_intent_id, requester, source_id, attempt, provider_idempotency_key,
+       amount_minor, currency, final)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101',
+       'orders', '00000000-0000-7000-8000-000000000502', 2, 'capture:502:2', 100, 'BDT', false)$q$);
+
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_eq('the workers find due captures across tenants',
+  (SELECT count(*) FROM captures WHERE status IN ('requested', 'executing', 'outcome_unknown') AND next_attempt_at <= now()), 1);
+SELECT pg_temp.expect_fail('the workers'' lookup role cannot read amounts',
+  $q$SELECT amount_minor FROM captures$q$);
+RESET ROLE;

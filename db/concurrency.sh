@@ -198,6 +198,19 @@ check "INV-PAY-1 $WORKERS refunds of 1,000 race against 6,000 captured: exactly 
 check "INV-PAY-1 refunds in flight after the race (never above 6,000)" \
   "$(sql payments "SELECT sum(amount_minor) FROM refunds WHERE payment_intent_id = '$(uid 00000000c501)'")" 6000
 
+# payments: captures in flight never exceed the authorisation (S7) — 6,000 authorised, captures of 1,000 each
+sql payments "
+  INSERT INTO payment_intents (tenant_id, id, merchant_id, provider_account_id, idempotency_key, amount_minor, currency, capture_method)
+    VALUES ('$T', '$(uid 00000000c502)', '$M', '$PSP', 'race:capture', 6000, 'BDT', 'manual');
+  UPDATE payment_intents SET status = 'authorised', authorised_minor = 6000, provider_intent_id = 'pi_race_capture'
+    WHERE id = '$(uid 00000000c502)';"
+read -r ok bad dl oos < <(race payments "
+  INSERT INTO captures (tenant_id, merchant_id, payment_intent_id, requester, source_id, provider_idempotency_key,
+                        amount_minor, currency, final)
+  VALUES ('$T', '$M', '$(uid 00000000c502)', 'orders',
+          ('00000000-0000-7000-8000-' || lpad('{i}', 12, '0'))::uuid, 'race-capture-{i}', 1000, 'BDT', false)")
+check "INV-PAY-1 $WORKERS captures of 1,000 race against 6,000 authorised: exactly 6 are accepted" "$ok" 6
+
 # ---------------------------------------------------------------------------
 # platform: the last admin cannot be revoked (INV-T-5) — WORKERS admins, each session revokes a different one
 # ---------------------------------------------------------------------------
