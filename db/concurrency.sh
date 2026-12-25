@@ -467,6 +467,7 @@ check "round robin: $WORKERS tickets at once over 4 members, $((WORKERS / 4)) ea
 TPL=$(uid 00000000cf01); EV=$(uid 00000000cf02); MSG=$(uid 00000000cf03)
 sql dispatcher "
   SELECT ensure_monthly_partitions('customer_messages', 'timestamptz', '2026-12-01', 1);
+  SELECT ensure_monthly_partitions('webhook_deliveries', 'timestamptz', '2026-12-01', 1);
   BEGIN;
   INSERT INTO message_templates (tenant_id, id, key, locale, channel, category, status, active_version, created_by)
     VALUES ('$T', '$TPL', 'order.confirmation', 'en', 'email', 'transactional', 'active', 1, '$(uid 00000000cf09)');
@@ -490,6 +491,22 @@ read -r ok bad dl oos < <(race dispatcher "
 check "$WORKERS send workers claim one message: exactly 1 claim" "$ok" 1
 check "attempts counted after the race" \
   "$(sql dispatcher "SELECT attempt_count FROM customer_messages WHERE tenant_id = '$T' AND id = '$MSG'")" 1
+
+# 40 consumer replicas queue one event for one webhook endpoint, then 40 workers claim that delivery (INV-N-1).
+HOOK=$(uid 00000000cf06); HEV=$(uid 00000000cf07)
+sql dispatcher "
+  INSERT INTO webhook_endpoints (tenant_id, id, merchant_id, url, event_types, secret_ciphertext, secret_key_id, created_by)
+  VALUES ('$T', '$HOOK', '$M', 'https://hooks.example.test/race', '{x}', '\\x01', 'k1', '$(uid 00000000cf09)')" >/dev/null
+read -r ok bad dl oos < <(race dispatcher "
+  INSERT INTO webhook_deliveries (tenant_id, event_occurred_at, endpoint_id, event_id, event_type, payload, merchant_id)
+  VALUES ('$T', '2026-12-15 10:00+00', '$HOOK', '$HEV', 'x', '{}', '$M')")
+check "INV-N-1 $WORKERS consumers queue the same event for one endpoint: exactly 1 delivery" "$ok" 1
+read -r ok bad dl oos < <(race dispatcher "
+  UPDATE webhook_deliveries SET status = 'delivering', next_attempt_at = now() + interval '1 minute'
+   WHERE tenant_id = '$T' AND event_id = '$HEV'")
+check "$WORKERS webhook workers claim one delivery: exactly 1 claim" "$ok" 1
+check "webhook attempts counted after the race" \
+  "$(sql dispatcher "SELECT attempt_count FROM webhook_deliveries WHERE tenant_id = '$T' AND event_id = '$HEV'")" 1
 
 if (( fails > 0 )); then
   echo "concurrency: $fails race check(s) failed"; exit 1
