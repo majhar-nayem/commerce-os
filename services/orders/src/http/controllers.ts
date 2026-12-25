@@ -281,6 +281,7 @@ async function shopperView(tx: Tx, o: Order, windowMs: number): Promise<unknown>
     order_status: o.order_status,
     payment_status: o.payment_status,
     fulfilment_status: o.fulfilment_status,
+    fulfilment_method: o.fulfilment_method,
     placed_at: o.placed_at,
     returnable_until: windowEnds(o, windowMs),
     cancellation: (await loadCancellation(tx, o.id))?.status ?? null,

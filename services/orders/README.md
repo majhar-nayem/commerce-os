@@ -83,6 +83,10 @@ dispatcher, support), `POST orders/{id}/shipments` (fulfilment). Support also se
 sees only that merchant's orders, each with its refunds per tender, returns and
 cancellation, as codes, amounts and dates: nobody's typed reasons.
 
+PlaceOrder takes `fulfilment_method` (`ship` or `pickup`) as the shopper chose it; the order shows it and every
+`orders.v1` event carries it, empty when checkout did not say. Unknown fields are refused, so deploy orders
+before a checkout that sends a new one, and [fulfilment before orders](../fulfilment/README.md).
+
 Creating a return or a refund needs an `Idempotency-Key`.
 
 ## Configuration

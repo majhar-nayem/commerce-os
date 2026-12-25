@@ -147,8 +147,8 @@ async function insertOrder(d: Deps, tx: Tx, b: PlaceOrder, contact: PlaceOrder["
   for (let attempt = 0; attempt < 8 && id === undefined; attempt++) {
     const res = await tx.query<{ id: string }>(
       `INSERT INTO orders (tenant_id, merchant_id, checkout_id, order_number, customer_id, currency, quote_id, quote_hash, tax_inclusive,
-                           subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor)
-       VALUES (app_current_tenant(), $1::uuid, $2::uuid, $3, $4::uuid, $5, $6::uuid, $7, $8, $9, $10, $11, $12, $13, $14)
+                           subtotal_minor, discount_minor, shipping_minor, shipping_tax_minor, tax_minor, total_minor, fulfilment_method)
+       VALUES (app_current_tenant(), $1::uuid, $2::uuid, $3, $4::uuid, $5, $6::uuid, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        ON CONFLICT (tenant_id, merchant_id, order_number) DO NOTHING RETURNING id::text`,
       [
         b.merchant_id,
@@ -165,6 +165,7 @@ async function insertOrder(d: Deps, tx: Tx, b: PlaceOrder, contact: PlaceOrder["
         q.shipping_tax_minor,
         q.tax_minor,
         q.total_minor,
+        b.fulfilment_method ?? null,
       ],
     );
     id = res.rows[0]?.id;

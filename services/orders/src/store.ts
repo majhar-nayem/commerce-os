@@ -56,6 +56,8 @@ export interface Order {
   completed_at: Date | null;
   last_shipped_at: Date | null;
   version: bigint;
+  /** What the shopper chose; null when checkout did not say. */
+  fulfilment_method: "ship" | "pickup" | null;
   reservation_id: string;
   lines: Line[];
   tenders: Tender[];
@@ -63,7 +65,7 @@ export interface Order {
 
 const ORDER = `o.id::text, o.merchant_id::text, o.checkout_id::text, o.order_number, o.customer_id::text, o.currency, o.quote_id::text,
   o.tax_inclusive, o.subtotal_minor, o.discount_minor, o.shipping_minor, o.shipping_tax_minor, o.tax_minor, o.total_minor,
-  o.order_status, o.payment_status, o.fulfilment_status, o.placed_at, o.cancelled_at, o.completed_at, o.last_shipped_at, o.version`;
+  o.order_status, o.payment_status, o.fulfilment_status, o.placed_at, o.cancelled_at, o.completed_at, o.last_shipped_at, o.version, o.fulfilment_method`;
 
 /** The order as this transaction sees it; undefined when the tenant has no such order. */
 export async function loadOrder(tx: Tx, id: string): Promise<Order | undefined> {
