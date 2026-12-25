@@ -1,0 +1,222 @@
+// Facts published by the orders service (Part 05 §5.14.7, sagas S5, S6 and S7) on topic orders.v1,
+// inside commerceos.events.v1.Envelope, keyed by order_id so every event of one order keeps its order.
+// Amounts are int64 minor units of `currency` (M1.1). No event carries personal data: the contact and
+// address stay sealed in orders and are read over its internal API by the services that need them.
+syntax = "proto3";
+
+package commerceos.orders.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/orders/v1;ordersv1";
+
+// Frozen from the quote, except the three progress counters.
+message OrderLine {
+  int32 line_no = 1;
+  string variant_id = 2;
+  string sku = 3;
+  string title = 4;
+  int32 quantity = 5;
+  int64 unit_price_minor = 6;
+  int64 subtotal_minor = 7;
+  // Zero or negative.
+  int64 discount_minor = 8;
+  int64 tax_minor = 9;
+  int64 total_minor = 10;
+  int32 fulfilled_quantity = 11;
+  int32 cancelled_quantity = 12;
+  int32 returned_quantity = 13;
+}
+
+message Tender {
+  int32 tender_index = 1;
+  // provider or stored_value.
+  string kind = 2;
+  // Set for a provider tender: also the cos_payment_intent_id reconciliation matches on.
+  string payment_intent_id = 3;
+  // Set for a stored-value tender.
+  string stored_value_account_id = 4;
+  int64 amount_minor = 5;
+  int64 authorised_minor = 6;
+  int64 captured_minor = 7;
+  int64 refunded_minor = 8;
+  bool voided = 9;
+}
+
+// The whole order at one version. `version` rises with every change, so a consumer keeps the highest it
+// has seen and may apply events in any order.
+message Order {
+  string order_id = 1;
+  string order_number = 2;
+  string merchant_id = 3;
+  string checkout_id = 4;
+  // Empty for a guest.
+  string customer_id = 5;
+  string currency = 6;
+  string quote_id = 7;
+  bool tax_inclusive = 8;
+  int64 subtotal_minor = 9;
+  int64 discount_minor = 10;
+  int64 shipping_minor = 11;
+  int64 shipping_tax_minor = 12;
+  int64 tax_minor = 13;
+  int64 total_minor = 14;
+  // placed, cancellation_pending, cancelled or completed.
+  string order_status = 15;
+  // Derived from the tenders (INV-O-6): pending, authorised, partially_captured, captured,
+  // partially_refunded, refunded or voided.
+  string payment_status = 16;
+  // Derived from the lines: unfulfilled, partially_fulfilled, fulfilled, returned_partially or returned.
+  string fulfilment_status = 17;
+  repeated OrderLine lines = 18;
+  repeated Tender tenders = 19;
+  // The stock reservation confirmed for this order (inventory).
+  string reservation_id = 20;
+  google.protobuf.Timestamp placed_at = 21;
+  int64 version = 22;
+}
+
+// commerceos.orders.order.placed.v1: checkout's PlaceOrder created the order. Fulfilment starts here.
+message OrderPlaced {
+  Order order = 1;
+}
+
+// commerceos.orders.order.updated.v1: payment or fulfilment progress that no other event announces (a
+// capture, a shipment, returned units), as a new version of the order.
+message OrderUpdated {
+  Order order = 1;
+}
+
+// commerceos.orders.order.cancelled.v1: nothing is held any more: no stock, authorisation or money (S5).
+message OrderCancelled {
+  Order order = 1;
+  string reason_code = 2;
+}
+
+// commerceos.orders.order.completed.v1: fulfilled, and the return window has closed.
+message OrderCompleted {
+  Order order = 1;
+}
+
+message ReturnLine {
+  int32 line_no = 1;
+  int32 quantity = 2;
+  int32 received_quantity = 3;
+  bool restock = 4;
+}
+
+message Return {
+  string return_id = 1;
+  string order_id = 2;
+  // requested, approved, rejected, in_transit, received, inspected, settling or closed.
+  string status = 3;
+  // ship_back or drop_off.
+  string method = 4;
+  // Empty until settled: refund or store_credit.
+  string resolution = 5;
+  repeated ReturnLine lines = 6;
+  int64 version = 7;
+}
+
+// commerceos.orders.return.requested.v1
+message ReturnRequested {
+  Return return_request = 1;
+}
+
+// commerceos.orders.return.approved.v1
+message ReturnApproved {
+  Return return_request = 1;
+}
+
+// commerceos.orders.return.rejected.v1: the reason is written for the shopper and may hold personal data,
+// so it is read from the API.
+message ReturnRejected {
+  Return return_request = 1;
+}
+
+// commerceos.orders.return.received.v1
+message ReturnReceived {
+  Return return_request = 1;
+}
+
+// commerceos.orders.return.closed.v1: the refund or credit, and the restock, have all been observed.
+message ReturnClosed {
+  Return return_request = 1;
+}
+
+message RefundAllocation {
+  // What payments and pricing know this part by (Refund.source_id).
+  string allocation_id = 1;
+  int32 tender_index = 2;
+  int64 amount_minor = 3;
+  // pending, requested, succeeded or failed.
+  string status = 4;
+  string failure_code = 5;
+}
+
+message OrderRefund {
+  string refund_id = 1;
+  string order_id = 2;
+  // return, cancellation, support, goodwill or exception.
+  string source = 3;
+  // Set when source is return.
+  string return_id = 4;
+  // tender (back to what paid) or store_credit.
+  string destination = 5;
+  int64 amount_minor = 6;
+  string currency = 7;
+  // pending_approval, approved, rejected, processing, succeeded or failed.
+  string status = 8;
+  bool requires_approval = 9;
+  repeated RefundAllocation allocations = 10;
+  // The business decision's key; for an exception, exception:<resolution_id>.
+  string idempotency_key = 11;
+}
+
+// commerceos.orders.refund.requested.v1
+message OrderRefundRequested {
+  OrderRefund refund = 1;
+}
+
+// commerceos.orders.refund.approved.v1: by a second person (INV-O-5).
+message OrderRefundApproved {
+  OrderRefund refund = 1;
+  string approved_by = 2;
+}
+
+// commerceos.orders.refund.rejected.v1
+message OrderRefundRejected {
+  OrderRefund refund = 1;
+  string rejected_by = 2;
+}
+
+// commerceos.orders.refund.completed.v1: every part has reached its tender or the shopper's credit.
+message OrderRefundCompleted {
+  OrderRefund refund = 1;
+}
+
+// commerceos.orders.refund.failed.v1: nothing is in flight and at least one part was definitely declined.
+// Parts that succeeded stay succeeded; a retry asks again only for the failed ones.
+message OrderRefundFailed {
+  OrderRefund refund = 1;
+}
+
+// commerceos.orders.store_credit.issued.v1: money for returned goods became store credit (WF-26 A1).
+message StoreCreditIssued {
+  string order_id = 1;
+  string refund_id = 2;
+  string customer_id = 3;
+  int64 amount_minor = 4;
+  string currency = 5;
+}
+
+// commerceos.orders.command.refused.v1: a command from orders.commands.v1 changed nothing and never will.
+message CommandRefused {
+  // The command's envelope ID.
+  string command_id = 1;
+  string command_type = 2;
+  string order_id = 3;
+  string reason_code = 4;
+  // RequestOrderRefund.source_id, so the requester can match the answer; empty for other commands.
+  string source_id = 5;
+}

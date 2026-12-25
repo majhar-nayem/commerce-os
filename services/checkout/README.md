@@ -156,9 +156,7 @@ idempotency their real counterparts promise.
 
 ## Open
 
-- **orders is not built yet.** Its routes in `src/clients/services.ts` are the contract checkout needs,
-  pinned by the fakes; they become real when it lands. The `payments.v1`
-  consumer is open too: today payments nudges checkout over HTTP, and the sweeper polls waiting
+- **The `payments.v1` consumer.** Today payments nudges checkout over HTTP, and the sweeper polls waiting
   checkouts.
 - **The internal calls are HTTP, not gRPC as CK-2 states.** The step logic does not depend on the transport.
 - **Shipping options and re-quoting.** A changed price is a new checkout, not a re-quote of this one.

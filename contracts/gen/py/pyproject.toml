@@ -1,0 +1,15 @@
+# The generated messages as a package, for the Python services: a uv path dependency, imported as
+# `from commerceos.orders.v1 import events_pb2`. Written by hand; everything under commerceos/ is generated.
+[project]
+name = "commerceos-contracts"
+version = "0.1.0"
+description = "CommerceOS event and command contracts (generated from contracts/proto)"
+requires-python = ">=3.12"
+dependencies = ["protobuf>=6.31.1,<7"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["commerceos"]

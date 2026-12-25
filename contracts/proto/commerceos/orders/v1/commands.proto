@@ -1,0 +1,56 @@
+// Commands to the orders service on topic orders.commands.v1 (Part 05 §5.14.7), inside
+// commerceos.events.v1.Envelope and keyed by order_id. The envelope's `source` is the requesting service
+// (support or exceptions) and its merchant must own the order. PlaceOrder is not here: only checkout may
+// place an order, over orders' internal API. Approvals are not here either: a person approves in the
+// console (INV-O-5).
+//
+// Every command names the person behind it, who must hold a role for the merchant. An AI agent is never
+// that person: it drafts, and a person sends.
+//
+// A command that cannot be carried out is answered by commerceos.orders.command.refused.v1.
+syntax = "proto3";
+
+package commerceos.orders.v1;
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/orders/v1;ordersv1";
+
+// commerceos.orders.command.cancel_order.v1, from support. Answered by order.cancelled once nothing is
+// held any more (S5).
+message CancelOrder {
+  string order_id = 1;
+  string requested_by = 2;
+  // A lower_case code, for example customer_request.
+  string reason_code = 3;
+}
+
+message CreateReturnLine {
+  int32 line_no = 1;
+  int32 quantity = 2;
+}
+
+// commerceos.orders.command.create_return.v1, from support. Answered by return.requested.
+message CreateReturn {
+  string order_id = 1;
+  string requested_by = 2;
+  repeated CreateReturnLine lines = 3;
+  // ship_back or drop_off.
+  string method = 4;
+  // For the staff who inspect the goods. Never personal data.
+  string reason = 5;
+}
+
+// commerceos.orders.command.request_order_refund.v1, from support or exceptions. Answered by
+// refund.requested, then refund.completed or refund.failed. Orders decides which tenders it goes back to
+// (M9.9) and whether a second person must approve it (INV-O-5).
+message RequestOrderRefund {
+  string order_id = 1;
+  string requested_by = 2;
+  // The business decision: a support action, or the exception's resolution. One refund per source_id.
+  string source_id = 3;
+  int64 amount_minor = 4;
+  string currency = 5;
+  // Goodwill is money beyond what was owed and always needs approval. Ignored from exceptions.
+  bool goodwill = 6;
+  // For the approver and the audit trail. Never personal data.
+  string reason = 7;
+}

@@ -137,7 +137,7 @@ var (
 )
 
 // admit applies the rules both requests share under the intent's lock: the same decision and attempt
-// replays, and another attempt is possible only after the last one definitely failed (S3).
+// replays, and a later attempt is possible only after the last one definitely failed (S3).
 func admit(ctx context.Context, tx store.Tx, k kind, a Ask) (i Intent, replay *Request, err error) {
 	if i, err = lockIntent(ctx, tx, a.IntentID); err != nil {
 		return i, nil, err
@@ -168,8 +168,9 @@ func admit(ctx context.Context, tx store.Tx, k kind, a Ask) (i Intent, replay *R
 	if len(all) > 0 && all[len(all)-1].Status != failed {
 		return i, nil, refuse(http.StatusConflict, k.name+"_in_progress", "the last attempt has not definitely failed")
 	}
-	if a.Attempt != len(all)+1 {
-		return i, nil, refuse(http.StatusConflict, "attempt_out_of_order", "the next attempt is "+strconv.Itoa(len(all)+1))
+	// The requester numbers its attempts, and one refused here left no row: a gap is normal, going back is not.
+	if n := len(all); n > 0 && a.Attempt < all[n-1].Attempt {
+		return i, nil, refuse(http.StatusConflict, "attempt_out_of_order", "attempt "+strconv.Itoa(all[n-1].Attempt)+" was already made")
 	}
 	if a.Currency != i.Currency {
 		return i, nil, refuse(http.StatusUnprocessableEntity, "currency_mismatch", "the payment is in another currency")

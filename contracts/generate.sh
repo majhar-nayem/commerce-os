@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates contracts/gen/go and contracts/gen/ts from the .proto files inside the official Go
+# Regenerates contracts/gen/go, contracts/gen/ts and contracts/gen/py from the .proto files inside the official Go
 # image, so nothing has to be installed locally. CI runs
 # `contracts/generate.sh && git diff --exit-code contracts/gen` and fails when the committed
 # generated code is stale. TypeScript is emitted as JavaScript plus declarations, so services use it
@@ -16,5 +16,7 @@ docker run --rm -v "$PWD:/src" -w /src/contracts "${GO_IMAGE:-golang:1.27-alpine
   rm -rf gen/ts/commerceos
   protoc -I proto -I /usr/include \
     --es_out=gen/ts --es_opt=target=js+dts,import_extension=js $protos
+  rm -rf gen/py/commerceos
+  protoc -I proto -I /usr/include --python_out=gen/py --pyi_out=gen/py $protos
   cd gen/go && GOWORK=off go mod tidy
 '

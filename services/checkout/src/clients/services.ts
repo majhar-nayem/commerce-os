@@ -2,18 +2,18 @@
 // below before the saga acts on it (src/clients/http.ts): a reply checkout cannot read is an unknown
 // outcome, never a guess.
 //
-// pricing, inventory and payments are built (services/pricing, services/inventory, services/payments) and
-// these match their routes. orders is not built yet: its routes here are the contract checkout needs from
-// it, and the integration suite pins them with fakes. In short:
+// All four are built (services/pricing, services/inventory, services/payments, services/orders) and these
+// match their routes; the integration suite pins them with fakes. In short:
 //
 //   payments  POST /internal/v1/payment-intents            create, idempotent per Idempotency-Key (INV-PAY-2);
 //                                                          422 means there is no payment, now or later
 //             GET  /internal/v1/payment-intents/{id}       retrieve: the authoritative status (PAY-1)
 //             POST /internal/v1/payment-intents/{id}/cancel  void an authorisation, refund a capture through
 //                                                          S9, or cancel an unpaid intent: all one call
-//   orders    POST /internal/v1/orders                     PlaceOrder, idempotent per Idempotency-Key (INV-CK-1)
+//   orders    POST /internal/v1/orders                     PlaceOrder, idempotent per checkout_id (INV-CK-1): 409 if
+//                                                          the checkout placed a different order, or was closed
 //             GET  /internal/v1/orders/by-checkout/{id}    GetOrderByCheckout: 404 means no order exists and
-//                                                          none will: orders closes the key before it answers
+//                                                          none will: orders closes the checkout as it answers
 import { z } from "zod";
 import type { Config } from "../config.js";
 import { Downstream, type CallContext, type Outcome } from "./http.js";

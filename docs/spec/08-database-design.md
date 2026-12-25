@@ -709,6 +709,16 @@ Design notes:
 - **Not partitioned yet.** Lines, tenders, returns and refunds reference orders by `(tenant_id, id)`; time-partitioning orders would put `placed_at` into every key. Archival of closed orders older than the retention window (§8.16) is the planned first step; partitioning is revisited with measured volumes (Part 10).
 
 *Correction:* the first version tracked a refund's outcome only as a whole. A refund split across a card and a gift card that failed on the gift card became `failed` as a whole, so the cap stopped counting the card part that had already gone back to the shopper, and a second decision could refund the card again. Each tender's part now has its own outcome, and a retry re-requests only the parts that failed (tested). Found by the B3 workflow review.
+- **Runtime additions** ([`0002_runtime.sql`](../../db/orders/0002_runtime.sql), with the service `services/orders`):
+  - `closed_checkouts`: a checkout that asks "is there an order?" and is told no can never place one afterwards. Triggers on both tables take one advisory lock per checkout, so an order and a recorded no exclude each other whichever commits first (raced in `db/concurrency.sh`).
+  - `payment_snapshots` and `orders_sync_payment`: payments' events carry running totals that only grow, so orders keeps the highest seen per payment and raises the tender to it. Events may then arrive late, twice, out of order or before the order exists (the tender takes the snapshot over when it is inserted, under the same advisory lock). This is now the only path from payments to a provider tender; `orders_apply_payment` remains for stored value.
+  - `order_details`: the reservation, the hash of PlaceOrder for replays, and the contact (email, name, phone, address) sealed with AES-256-GCM under a key outside the database, AAD = version, tenant, order. A trigger lets it be cleared once and never rewritten. `orders.shipping_address_ciphertext` is unused **[OPEN: a key per customer (CU-1) needs platform's customer keys]**.
+  - `order_cancellations`: S5's log (`requested → refused | settling → done`), written before inventory is called.
+  - `order_shipments`, `order_shipment_lines`, `order_captures`: each parcel once, and at most one live capture per parcel (S7).
+  - Refund parts get an `id` (what payments and pricing know the part by) and an `attempt` numbered by trigger: a request is a new attempt, and only a definite decline allows another (S3). `order_refunds.destination` says whether the money goes back to the tenders or becomes store credit, which still counts against what was captured.
+  - Replaced rules: the approval threshold covers the order's running total of refunds nobody approved, not each refund alone (INV-O-5); staff may end an approved return whose goods never came; a return holds the units asked back until it arrives, then only those that did.
+  - `order_tasks`: calls to pricing and inventory, inserted with the decision they carry out and leased by the worker. `svc_maintenance` reads only the columns that locate due tasks and shipped orders.
+  - `catalog_variants`: SKU and title per variant from `catalog.products.v1`, highest product version wins.
 
 ### 8.24.8 `fulfilment` database
 
