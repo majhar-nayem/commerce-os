@@ -857,6 +857,8 @@ Invariants:
 - **INV-F-2** A shipment moves to `shipped`, and a pickup to `collected`, only after inventory confirms the `ship` movement for its lines.
 - **INV-F-3** Carrier webhooks are verified and de-duplicated by an inbox, as for providers.
 
+Built as `services/fulfilment`. A handover is recorded first, then inventory is asked, then orders, then the event is published with the status; an unknown outcome is repeated under the same reference and never read as a refusal. **[OPEN: `orders.v1` does not say whether an order is shipped or collected, so an order with an address is shipped, and any other is held until staff confirm that it is collected.]**
+
 Events (`fulfilment.v1`): `FulfilmentOrderCreated`, `ShipmentShipped`, `ShipmentDelivered`, `ShipmentException`, `PickupReady`, `PickupCollected`.
 
 ### 5.14.9 Support (`support`)

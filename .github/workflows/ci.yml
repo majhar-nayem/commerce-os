@@ -153,6 +153,18 @@ jobs:
       - name: image builds
         run: docker build -f services/dispatcher/Dockerfile -t commerceos/dispatcher:ci .
 
+  fulfilment-integration:
+    name: fulfilment integration (PostgreSQL 18, sandbox carrier)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/fulfilment/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/fulfilment/Dockerfile -t commerceos/fulfilment:ci .
+
   exceptions-integration:
     name: exceptions integration (PostgreSQL 18)
     runs-on: ubuntu-24.04

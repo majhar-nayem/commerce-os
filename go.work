@@ -9,6 +9,7 @@ use (
 	./libs/go/records
 	./services/catalog
 	./services/dispatcher
+	./services/fulfilment
 	./services/ingestion
 	./services/inventory
 	./services/payments

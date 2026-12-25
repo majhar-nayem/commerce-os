@@ -406,15 +406,36 @@ sql fulfilment "
   INSERT INTO fulfilment_orders (tenant_id, id, merchant_id, order_id, location_id, method)
     VALUES ('$T', '$FO', '$M', '$(uid 00000000c903)', '$LOC', 'ship');
   INSERT INTO fulfilment_order_lines (tenant_id, fulfilment_order_id, order_line_no, variant_id, quantity)
-    VALUES ('$T', '$FO', 1, '$(uid 00000000c904)', 10);" >/dev/null
+    VALUES ('$T', '$FO', 1, '$(uid 00000000c904)', 10);
+  INSERT INTO shipments (tenant_id, fulfilment_order_id, carrier_account_id, service)
+    SELECT '$T', '$FO', '$CA', 'race-' || n FROM generate_series(1, $WORKERS) n;" >/dev/null
+# The parcels exist already: creating one locks the fulfilment order (0002), which would hide a missing lock
+# in the quantity check itself.
 read -r ok bad dl oos < <(race fulfilment "
-  WITH s AS (INSERT INTO shipments (tenant_id, fulfilment_order_id, carrier_account_id, service)
-             VALUES ('$T', '$FO', '$CA', 'standard') RETURNING id)
   INSERT INTO shipment_lines (tenant_id, shipment_id, fulfilment_order_id, order_line_no, quantity)
-  SELECT '$T', id, '$FO', 1, 1 FROM s")
+  SELECT '$T', id, '$FO', 1, 1 FROM shipments WHERE fulfilment_order_id = '$FO' AND service = 'race-' || {i}")
 check "INV-F-1 $WORKERS packers each pack 1 unit of a line of 10: exactly 10 succeed" "$ok" 10
 check "INV-F-1 units packed after the race" \
   "$(sql fulfilment "SELECT sum(quantity) FROM shipment_lines WHERE fulfilment_order_id = '$FO'")" 10
+
+# Odd workers cancel the fulfilment order, even workers start handing its labelled parcel over. Either the
+# cancellation wins and nothing is handed over, or the handover wins and the order is not cancelled.
+FO2=$(uid 00000000c911); SH2=$(uid 00000000c912)
+for round in 1 2 3; do
+  sql fulfilment "
+    INSERT INTO fulfilment_orders (tenant_id, id, merchant_id, order_id, location_id, method)
+      VALUES ('$T', '${FO2%?}$round', '$M', '${FO2%?}$round', '$LOC', 'ship');
+    INSERT INTO shipments (tenant_id, id, fulfilment_order_id, carrier_account_id, service, label_status, tracking_number, label_object_key)
+      VALUES ('$T', '${SH2%??}2$round', '${FO2%?}$round', '$CA', 'standard', 'ready', 'RACE-$round', 'labels/race');" >/dev/null
+  read -r ok bad dl oos < <(race fulfilment "
+    UPDATE fulfilment_orders SET stop_requested_at = now(), status = 'cancelled'
+     WHERE id = '${FO2%?}$round' AND status = 'open' AND {i} % 2 = 1;
+    UPDATE shipments SET handover_requested_at = now(), handover_requested_by = '$(uid 00000000c9b1)'
+     WHERE id = '${SH2%??}2$round' AND handover_requested_at IS NULL AND {i} % 2 = 0;")
+  check "a cancellation racing $((WORKERS / 2)) handovers of one parcel, round $round: exactly one side wins" \
+    "$(sql fulfilment "SELECT (f.status = 'cancelled')::int + (s.handover_requested_at IS NOT NULL)::int
+                         FROM fulfilment_orders f JOIN shipments s ON s.fulfilment_order_id = f.id WHERE f.id = '${FO2%?}$round'")" 1
+done
 
 # ---------------------------------------------------------------------------
 # support: tickets merged into each other at the same moment never form a cycle (INV-SUP-2)
