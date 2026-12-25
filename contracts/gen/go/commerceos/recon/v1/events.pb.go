@@ -194,8 +194,12 @@ type RunCompleted struct {
 	EngineVersion        string                 `protobuf:"bytes,12,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
 	AsOf                 *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=as_of,json=asOf,proto3" json:"as_of,omitempty"`
 	CompletedAt          *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Claim check: the run's facts for analytics, one JSON object per line. contracts/recon/facts.golden.ndjson
+	// is an example that the producer writes and the consumer reads in their tests.
+	FactsUri      string `protobuf:"bytes,15,opt,name=facts_uri,json=factsUri,proto3" json:"facts_uri,omitempty"`
+	FactsHash     string `protobuf:"bytes,16,opt,name=facts_hash,json=factsHash,proto3" json:"facts_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RunCompleted) Reset() {
@@ -326,6 +330,20 @@ func (x *RunCompleted) GetCompletedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *RunCompleted) GetFactsUri() string {
+	if x != nil {
+		return x.FactsUri
+	}
+	return ""
+}
+
+func (x *RunCompleted) GetFactsHash() string {
+	if x != nil {
+		return x.FactsHash
+	}
+	return ""
+}
+
 // type commerceos.recon.run.failed.v1. No partial results are ever visible for a failed run.
 type RunFailed struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -425,7 +443,7 @@ const file_commerceos_recon_v1_events_proto_rawDesc = "" +
 	"\tunmatched\x18\x05 \x01(\x05R\tunmatched\x12\x1c\n" +
 	"\tduplicate\x18\x06 \x01(\x05R\tduplicate\x12\x1a\n" +
 	"\bexcluded\x18\a \x01(\x05R\bexcluded\x12\x1a\n" +
-	"\bfindings\x18\b \x01(\x05R\bfindings\"\xcb\x04\n" +
+	"\bfindings\x18\b \x01(\x05R\bfindings\"\x87\x05\n" +
 	"\fRunCompleted\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x19\n" +
 	"\bscope_id\x18\x02 \x01(\tR\ascopeId\x12\x1f\n" +
@@ -443,7 +461,10 @@ const file_commerceos_recon_v1_events_proto_rawDesc = "" +
 	"\x16input_commit_watermark\x18\v \x01(\x03R\x14inputCommitWatermark\x12%\n" +
 	"\x0eengine_version\x18\f \x01(\tR\rengineVersion\x12/\n" +
 	"\x05as_of\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\x04asOf\x12=\n" +
-	"\fcompleted_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\"\xd4\x01\n" +
+	"\fcompleted_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\x12\x1b\n" +
+	"\tfacts_uri\x18\x0f \x01(\tR\bfactsUri\x12\x1d\n" +
+	"\n" +
+	"facts_hash\x18\x10 \x01(\tR\tfactsHash\"\xd4\x01\n" +
 	"\tRunFailed\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x19\n" +
 	"\bscope_id\x18\x02 \x01(\tR\ascopeId\x12\x1f\n" +

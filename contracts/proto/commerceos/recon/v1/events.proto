@@ -44,6 +44,10 @@ message RunCompleted {
   string engine_version = 12;
   google.protobuf.Timestamp as_of = 13;
   google.protobuf.Timestamp completed_at = 14;
+  // Claim check: the run's facts for analytics, one JSON object per line. contracts/recon/facts.golden.ndjson
+  // is an example that the producer writes and the consumer reads in their tests.
+  string facts_uri = 15;
+  string facts_hash = 16;
 }
 
 // type commerceos.recon.run.failed.v1. No partial results are ever visible for a failed run.

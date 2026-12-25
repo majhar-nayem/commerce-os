@@ -65,7 +65,7 @@ func TestDecode(t *testing.T) {
 }
 
 func TestPublicJSON(t *testing.T) {
-	raw, err := publicJSON(&reconv1.RunCompleted{RunId: "r", FindingsUri: "s3://internal/x", InputCommitWatermark: 7})
+	raw, err := publicJSON(&reconv1.RunCompleted{RunId: "r", FindingsUri: "s3://internal/x", FactsUri: "s3://internal/y", InputCommitWatermark: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestPublicJSON(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if _, leaked := got["findings_uri"]; leaked || got["input_commit_watermark"] != "7" || got["run_id"] != "r" || got["engine_version"] != "" {
+	if strings.Contains(string(raw), "internal") || got["input_commit_watermark"] != "7" || got["run_id"] != "r" || got["engine_version"] != "" {
 		t.Errorf("%s", raw)
 	}
 }

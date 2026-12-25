@@ -176,11 +176,12 @@ type Result struct {
 	Unapplied      []Unapplied     `json:"unapplied_directives"`
 	OpenItems      []OpenItem      `json:"-"`
 	Counts         Counts          `json:"-"`
+	facts          *facts
 }
 
-// Hashes of a result: the whole result, the open items it carries forward and its findings.
+// Hashes of a result: the whole result, the open items it carries forward, its findings and its facts.
 type Hashes struct {
-	Result, OpenItems, Findings [32]byte
+	Result, OpenItems, Findings, Facts [32]byte
 }
 
 // Hash computes the result's hashes over canonical JSON (struct fields in declaration order, slices
@@ -195,7 +196,12 @@ func (r *Result) Hash() (Hashes, error) {
 	if h.OpenItems, err = ndjsonHash(r.OpenItems); err != nil {
 		return h, err
 	}
-	h.Findings, err = ndjsonHash(r.Findings)
+	if h.Findings, err = ndjsonHash(r.Findings); err != nil {
+		return h, err
+	}
+	sum := sha256.New()
+	err = r.WriteFacts(sum)
+	h.Facts = [32]byte(sum.Sum(nil))
 	return h, err
 }
 

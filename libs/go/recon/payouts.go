@@ -15,15 +15,7 @@ func payoutKey(accountID, externalID string) string { return accountID + "\x00" 
 // links it to its bank deposit (§5.6.4 step 5). Components plus residual equal the payout exactly
 // (INV-R-2); a non-zero residual is a finding.
 func (s *runState) decomposePayouts() error {
-	members := map[string][]*Record{}
-	for _, list := range [][]*Record{s.pool, s.settled} {
-		for _, r := range list {
-			if r.Kind == KindProviderTransaction && !s.excluded[r.ID] && r.Fields["payout_external_id"] != "" {
-				k := payoutKey(r.AccountID, r.Fields["payout_external_id"])
-				members[k] = append(members[k], r)
-			}
-		}
-	}
+	members := s.payoutMembers()
 	var payouts, banks []*Record
 	for _, r := range s.pool {
 		if !s.available(r) {
@@ -50,56 +42,9 @@ func (s *runState) decomposePayouts() error {
 		key := payoutKey(p.AccountID, p.ExternalID)
 		ms := members[key]
 		slices.SortFunc(ms, recordOrder)
-		comps := map[string]*Component{}
-		add := func(name string, v int64, counted bool) {
-			c := comps[name]
-			if c == nil {
-				c = &Component{Name: name}
-				comps[name] = c
-			}
-			c.Amount += v // bounded below: totals are checked with money.Sum
-			if counted {
-				c.Count++
-			}
-		}
-		var amounts []money.Amount
-		for _, m := range ms {
-			if m.Currency != p.Currency {
-				return fmt.Errorf("%w: payout %s has a member in %s", ErrInvariant, p.ID, m.Currency)
-			}
-			add(m.TxnKind, m.Amount, true)
-			if m.Fee != 0 {
-				add("fee", m.Fee, false)
-			}
-			amounts = append(amounts, money.Amount{Minor: m.Amount, Currency: money.Code(p.Currency)},
-				money.Amount{Minor: m.Fee, Currency: money.Code(p.Currency)})
-		}
-		total, err := money.Sum(money.Code(p.Currency), amounts...)
+		d, err := breakdown(p, ms)
 		if err != nil {
-			return fmt.Errorf("%w: payout %s: %v", ErrInvariant, p.ID, err)
-		}
-		payoutAmt := money.Amount{Minor: p.Amount, Currency: money.Code(p.Currency)}
-		owed, err := payoutAmt.Neg()
-		if err == nil {
-			owed, err = owed.Sub(total)
-		}
-		if err != nil {
-			return fmt.Errorf("%w: payout %s residual: %v", ErrInvariant, p.ID, err)
-		}
-		d := Decomposition{PayoutID: p.ID, AccountID: p.AccountID, Amount: p.Amount, Currency: p.Currency,
-			ComponentsSum: total.Minor, Residual: owed.Minor, BankLineIDs: []string{}, MemberCount: len(ms)}
-		names := make([]string, 0, len(comps))
-		for n := range comps {
-			names = append(names, n)
-		}
-		slices.Sort(names)
-		var check int64
-		for _, n := range names {
-			d.Components = append(d.Components, *comps[n])
-			check += comps[n].Amount
-		}
-		if check != d.ComponentsSum || d.ComponentsSum+d.Residual != -d.Amount { // INV-R-2
-			return fmt.Errorf("%w: payout %s decomposition does not sum", ErrInvariant, p.ID)
+			return err
 		}
 		var bank *Record
 		if d.Residual == 0 {
@@ -138,6 +83,20 @@ func (s *runState) decomposePayouts() error {
 	return nil
 }
 
+// payoutMembers are the provider transactions of each payout, by payoutKey.
+func (s *runState) payoutMembers() map[string][]*Record {
+	members := map[string][]*Record{}
+	for _, list := range [][]*Record{s.pool, s.settled} {
+		for _, r := range list {
+			if r.Kind == KindProviderTransaction && !s.excluded[r.ID] && r.Fields["payout_external_id"] != "" {
+				k := payoutKey(r.AccountID, r.Fields["payout_external_id"])
+				members[k] = append(members[k], r)
+			}
+		}
+	}
+	return members
+}
+
 // settle forms the settlement group of a balanced payout: the payout, its deposit, and the members
 // nothing else accounts for: records matched in earlier runs (settled) and open ones no rule
 // targets (fees, adjustments). A targeted record left unmatched stays a finding.
@@ -169,4 +128,60 @@ func (s *runState) settle(p, bank *Record, ms []*Record) {
 			g.Members[i].Role = "left"
 		}
 	}
+}
+
+// breakdown explains a payout by its members, without saying what became of it.
+func breakdown(p *Record, ms []*Record) (d Decomposition, _ error) {
+	comps := map[string]*Component{}
+	add := func(name string, v int64, counted bool) {
+		c := comps[name]
+		if c == nil {
+			c = &Component{Name: name}
+			comps[name] = c
+		}
+		c.Amount += v // bounded below: totals are checked with money.Sum
+		if counted {
+			c.Count++
+		}
+	}
+	var amounts []money.Amount
+	for _, m := range ms {
+		if m.Currency != p.Currency {
+			return d, fmt.Errorf("%w: payout %s has a member in %s", ErrInvariant, p.ID, m.Currency)
+		}
+		add(m.TxnKind, m.Amount, true)
+		if m.Fee != 0 {
+			add("fee", m.Fee, false)
+		}
+		amounts = append(amounts, money.Amount{Minor: m.Amount, Currency: money.Code(p.Currency)},
+			money.Amount{Minor: m.Fee, Currency: money.Code(p.Currency)})
+	}
+	total, err := money.Sum(money.Code(p.Currency), amounts...)
+	if err != nil {
+		return d, fmt.Errorf("%w: payout %s: %v", ErrInvariant, p.ID, err)
+	}
+	payoutAmt := money.Amount{Minor: p.Amount, Currency: money.Code(p.Currency)}
+	owed, err := payoutAmt.Neg()
+	if err == nil {
+		owed, err = owed.Sub(total)
+	}
+	if err != nil {
+		return d, fmt.Errorf("%w: payout %s residual: %v", ErrInvariant, p.ID, err)
+	}
+	d = Decomposition{PayoutID: p.ID, AccountID: p.AccountID, Amount: p.Amount, Currency: p.Currency,
+		ComponentsSum: total.Minor, Residual: owed.Minor, BankLineIDs: []string{}, MemberCount: len(ms)}
+	names := make([]string, 0, len(comps))
+	for n := range comps {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	var check int64
+	for _, n := range names {
+		d.Components = append(d.Components, *comps[n])
+		check += comps[n].Amount
+	}
+	if check != d.ComponentsSum || d.ComponentsSum+d.Residual != -d.Amount { // INV-R-2
+		return d, fmt.Errorf("%w: payout %s decomposition does not sum", ErrInvariant, p.ID)
+	}
+	return d, nil
 }
