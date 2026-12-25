@@ -440,6 +440,15 @@ DDL: [`db/nosql/clickhouse`](../../db/nosql/clickhouse). *Correction:* the first
 
 Queries over `ReplacingMergeTree` use `FINAL` or `argMax` patterns for exactness; dashboards tolerate projection lag (SLO in Part 04). Tenant isolation in ClickHouse: the query API connects with role `analytics_api` and sets `SQL_tenant_id` on every query; row policies on every table admit only that tenant, and a query without the setting fails rather than answering for all tenants (tested); the role is read-only, and the query API adds its own tenant filter as a second layer. The analytics query API never accepts raw SQL from clients.
 
+- **Runtime additions** ([`0004_analytics_runtime.sql`](../../db/nosql/clickhouse/0004_analytics_runtime.sql), with the service `services/analytics`):
+  - `exception_events`, `support_ticket_events`: an exception's events carry no version, and a ticket's breach and score arrive in events of their own, so "the highest version wins" cannot be decided from one event. All events are kept, and the state row is computed from all of them.
+  - `merchant_zones`, `role_bindings`: replicas from `platform.tenancy.v1`. Every version of a time zone is kept, so an order gets the zone in force when it was placed, however late either event is.
+  - `recon_run_state`: the counts of each completed live run. `record_reconciliation_state`, `payout_components_fact` and `run_stats` stay empty until `RunCompleted` names its results file, partitions and duration **[OPEN: contract]**.
+  - `projector_parked`: records that could not be projected, with their bytes and a reason. `analytics_api` reads where and why, not the bytes.
+  - `projector_progress`: how far each partition is, the source of "as of" on every report.
+  - Role `analytics_projector`: reads, inserts and truncates the projections, and cannot change the schema.
+  - Reports read `orders_state FINAL` directly, so one "as of" holds for the whole answer; `sales_daily` says the same after its refresh (tested) and serves dashboards.
+
 ## 8.21 Object-store layout (snapshots and results)
 
 ```
