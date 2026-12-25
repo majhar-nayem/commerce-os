@@ -551,20 +551,20 @@ sequenceDiagram
 
 ### S5 — Order cancellation (orchestration, owned by `orders`)
 
-`CancelOrder` (allowed only while nothing is fulfilled, INV-O-4) → `orders` first releases the order's confirmed stock reservation (`inventory_cancel` over gRPC, idempotent), which is refused once any unit has shipped, even one `orders` has not heard about yet; only then does the order enter `cancellation_pending`, so a refused cancellation leaves it `placed` and untouched, and a retry after a crash finds the stock already released and carries on (the request is recorded on the order before the call, and a sweeper resumes unfinished cancellations **[TO VERIFY: S5's saga log, Part 08]**); a reservation still `held` because S4's confirmation never applied is released with `inventory_release` instead → void each authorised intent, or refund each captured tender (M9.9) → return stored value as `refund_credit` entries → `OrderCancelled` once every effect is observed. A failed void or refund leaves the order `cancellation_pending` with an exception, never `cancelled` with money still held.
+`CancelOrder` (allowed only while nothing is fulfilled, INV-O-4) → `orders` first releases the order's confirmed stock reservation (`inventory_cancel` over gRPC, idempotent), which is refused once any unit has shipped, even one `orders` has not heard about yet; only then does the order enter `cancellation_pending`, so a refused cancellation leaves it `placed` and untouched, and a retry after a crash finds the stock already released and carries on (the request is recorded on the order before the call, and the worker resumes unfinished cancellations: `order_cancellations` and `order_tasks`, Part 08 §8.24.7); a reservation still `held` because S4's confirmation never applied is released with `inventory_release` instead → void each authorised intent, or refund each captured tender (M9.9) → return stored value as `refund_credit` entries → `OrderCancelled` once every effect is observed. A failed void or refund leaves the order `cancellation_pending` with an exception, never `cancelled` with money still held.
 
 ### S6 — Return to refund (orchestration, owned by `orders`)
 
 `ReturnApproved` → (`ReturnReceived`) → inspection → restock decision (`inventory` `return_restock` movement) → settlement by the chosen resolution:
 - **refund:** an `OrderRefund` allocated across tenders, then `RequestRefund` per provider tender to `payments`, and `refund_credit` for stored-value tenders;
 - **store credit:** `IssueStoredValue` to `pricing`;
-- **exchange:** a zero-value replacement order through `PlaceOrder`, with the price difference paid or refunded explicitly.
+- **exchange:** a zero-value replacement order through `PlaceOrder`, with the price difference paid or refunded explicitly **[OPEN: not built; the service refuses it]**.
 
 `ReturnClosed` is emitted when every effect is observed. Refunds above threshold wait for approval (INV-O-5). A refund requested from support (`support` or `goodwill` source) runs the same refund settlement without a return: an `OrderRefund` allocated across tenders, `RequestRefund` per provider tender, `refund_credit` for stored-value tenders, and `OrderRefundCompleted` once every effect is observed. Reconciliation later confirms that each refund settled (§5.14.12).
 
 ### S7 — Capture on shipment (choreography)
 
-Used when the merchant's capture policy is `on_shipment`: `ShipmentShipped` → `orders` computes the capture amount from the frozen lines in the shipment (M9.11) → `Capture(amount)` command to `payments` → `PaymentCaptured` → order `payment_status` updates. The capture key is derived from the shipment (INV-PAY-2), so each parcel is captured once: `payments.captures` holds one live row per shipment, and only a definite decline allows the next attempt. A capture that fails (`CaptureFailed`) or stays unknown (`CaptureOutcomeUnknown`), or an authorisation nearing its provider expiry without a shipment, raises an alert for the merchant (WF-32) **[authorisation validity windows TO VERIFY per provider]** **[OPEN: an `exceptions` type (`capture_failed`, `authorisation_expiring`) or a merchant notification from `dispatcher`; §5.7.2 lists reconciliation findings only]**. **[OPEN: how shipping and order-level discounts are split across partial captures (M9.11 fixes only that frozen line amounts are used), and whether capture happens on `PickupCollected`]**. No step needs compensation, and each owner reacts independently, so choreography fits.
+Used when the merchant's capture policy is `on_shipment`: `ShipmentShipped` → `orders` computes the capture amount from the frozen lines in the shipment (M9.11) → `Capture(amount)` command to `payments` → `PaymentCaptured` → order `payment_status` updates. The capture key is derived from the shipment (INV-PAY-2), so each parcel is captured once: `payments.captures` holds one live row per shipment, and only a definite decline allows the next attempt. A capture that fails (`CaptureFailed`) or stays unknown (`CaptureOutcomeUnknown`), or an authorisation nearing its provider expiry without a shipment, raises an alert for the merchant (WF-32) **[authorisation validity windows TO VERIFY per provider]** **[OPEN: an `exceptions` type (`capture_failed`, `authorisation_expiring`) or a merchant notification from `dispatcher`; §5.7.2 lists reconciliation findings only]**. **Partial captures:** a parcel is worth its lines' frozen totals (order-level discounts are already allocated to lines, M9.11) pro rata to the units shipped, rounded down on the running total; shipping goes with the first parcel; gift cards cover the first parcels, and the card pays from where they run out. Amounts are cumulative, so the last parcel brings the captures to exactly the card tender. **[OPEN: whether capture happens on `PickupCollected`]**. No step needs compensation, and each owner reacts independently, so choreography fits.
 
 ### S8 — Customer data erasure (orchestration, owned by `platform`)
 
@@ -823,6 +823,8 @@ stateDiagram-v2
   approved --> in_transit: label issued
   in_transit --> received
   approved --> received: drop-off
+  approved --> rejected: goods never came
+  in_transit --> rejected: goods never came
   received --> inspected
   inspected --> settling: refund / exchange / credit chosen
   settling --> closed: payments + inventory effects observed
@@ -836,10 +838,10 @@ Invariants:
 - **INV-O-2** Order lines are immutable after placement. Edits create a new quote and an `OrderAdjustment` with an explicit money difference.
 - **INV-O-3** For each tender, refunded ≤ captured. For each line, returned quantity ≤ fulfilled quantity, and refunded amount ≤ the line's paid amount.
 - **INV-O-4** A cancellation is accepted only while nothing is fulfilled. After that, the path is a return.
-- **INV-O-5** Refunds above the merchant's threshold (in its reporting currency; a refund in any other currency always counts as above it **[OPEN: per-currency thresholds]**), and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
+- **INV-O-5** Refunds that take an order's total of refunds without an approver above the merchant's threshold (in its reporting currency; a refund in any other currency always counts as above it **[OPEN: per-currency thresholds]**), and all `goodwill` refunds, require approval by a second person (the four-eyes rule E3, shared with exceptions).
 - **INV-O-6** An order's payment status changes only from `payments` events (one owner per fact).
 
-Events (`orders.v1`): `OrderPlaced`, `OrderCancelled`, `OrderAdjusted`, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundApproved`, `OrderRefundRejected`, `OrderRefundCompleted`, `OrderRefundFailed`, `StoreCreditIssued`.
+Events (`orders.v1`): `OrderPlaced`, `OrderUpdated` (payment or fulfilment progress that no other event announces), `OrderCancelled`, `OrderAdjusted` **[OPEN: not built, with order edits]**, `OrderCompleted`, `ReturnRequested`, `ReturnApproved`, `ReturnRejected`, `ReturnReceived`, `ReturnClosed`, `OrderRefundRequested`, `OrderRefundApproved`, `OrderRefundRejected`, `OrderRefundCompleted`, `OrderRefundFailed`, `StoreCreditIssued`, `CommandRefused` (a command that changed nothing and never will). Every order event carries the whole order at a rising version, and no personal data.
 Commands accepted (`orders.commands.v1` and gRPC): `CancelOrder`, `CreateReturn`, `RequestOrderRefund` (from support, console and exceptions), `ApproveOrderRefund` and `RejectOrderRefund` (from the console, by a user holding `approver` for the merchant who is not the requester, INV-O-5), `PlaceOrder` (gRPC, from checkout only).
 
 ### 5.14.8 Fulfilment (`fulfilment`)

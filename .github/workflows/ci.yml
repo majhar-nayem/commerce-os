@@ -48,7 +48,7 @@ jobs:
           docker run --rm -v "$PWD":/src:ro node:24 bash -euo pipefail -c '
             mkdir /work && cd /src
             tar --exclude=node_modules --exclude=dist -cf - package.json pnpm-workspace.yaml pnpm-lock.yaml \
-              tsconfig.base.json libs/ts contracts/gen/ts contracts/money services/exceptions services/platform services/pricing services/checkout | tar -xf - -C /work
+              tsconfig.base.json libs/ts contracts/gen/ts contracts/money services/exceptions services/platform services/pricing services/checkout services/orders | tar -xf - -C /work
             cd /work
             npm install --global --silent --no-fund --no-audit pnpm@9.15.9
             pnpm install --frozen-lockfile --ignore-scripts --reporter=silent
@@ -174,3 +174,15 @@ jobs:
       - run: ./services/checkout/scripts/integration.sh
       - name: image builds
         run: docker build -f services/checkout/Dockerfile -t commerceos/checkout:ci .
+
+  orders-integration:
+    name: orders integration (PostgreSQL 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/orders/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/orders/Dockerfile -t commerceos/orders:ci .
