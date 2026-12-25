@@ -21,7 +21,8 @@ from confluent_kafka import Consumer, KafkaError, KafkaException, Message, Topic
 from confluent_kafka.admin import AdminClient, OffsetSpec  # type: ignore[attr-defined]
 
 from .config import Config
-from .decode import NIL, TENANCY, TOPICS, Event, Poison, Record, Row, decode
+from .decode import NIL, TENANCY, TOPICS, Event, Facts, Poison, Record, Row, decode
+from .facts import FactsError, FactsStore
 from .store import Merchant, Parked, Progress, Store, Zone, is_data_error
 
 log = logging.getLogger("analytics.projector")
@@ -30,6 +31,8 @@ NEVER = datetime(1970, 1, 1, tzinfo=UTC)
 _FOREVER = datetime(2200, 1, 1, tzinfo=UTC)
 _RETRY_CHUNK = 100  # a parked record may be a megabyte
 _RESTAMP_CHUNK = 5_000
+_FACTS_CHUNK = 5_000
+_TENANCY_TABLES = ("merchant_zones", "role_bindings", "provider_accounts")
 
 
 def zone_at(zones: Sequence[Zone], at: datetime) -> str | None:
@@ -64,8 +67,9 @@ def _parked(record: Record, reason: str, event: Event | None = None, poison: Poi
 class Projector:
     """Applies records to the store. Knows nothing about Kafka."""
 
-    def __init__(self, store: Store, stopping: Callable[[], bool] = lambda: False) -> None:
+    def __init__(self, store: Store, facts: FactsStore, stopping: Callable[[], bool] = lambda: False) -> None:
         self._store = store
+        self._facts = facts
         self._stopping = stopping  # long work ends early; what is left is done at the next start
 
     def apply(self, records: Sequence[Record]) -> None:
@@ -102,12 +106,15 @@ class Projector:
         parked: list[Parked] = []
         rows: list[Row] = []
         orders: list[tuple[Record, Event, Row]] = []
+        runs: list[tuple[Record, Event, Facts]] = []
         for record in records:
             try:
                 event = decode(record.topic, record.value)
             except Poison as p:
                 parked.append(_parked(record, p.reason, poison=p))
                 continue
+            if event.facts is not None:
+                runs.append((record, event, event.facts))
             for row in event.rows:
                 if row.table == "orders_state":
                     orders.append((record, event, row))
@@ -115,9 +122,9 @@ class Projector:
                     rows.append(row)
 
         # Tenancy first: an order in this batch may need the merchant in this batch.
-        tenancy = [r for r in rows if r.table in ("merchant_zones", "role_bindings")]
+        tenancy = [r for r in rows if r.table in _TENANCY_TABLES]
         self._store.insert(tenancy)
-        facts = [r for r in rows if r.table not in ("merchant_zones", "role_bindings")]
+        facts = [r for r in rows if r.table not in _TENANCY_TABLES]
         zones = self._store.zones({(e.tenant, e.merchant) for _, e, _ in orders})
         for record, event, row in orders:
             timezone = zone_at(zones.get((event.tenant, event.merchant), []), row.values["placed_at"])
@@ -127,6 +134,14 @@ class Projector:
             else:
                 facts.append(_stamp(row, timezone))
         self._store.insert(facts)
+
+        for record, event, claim in runs:
+            try:
+                for chunk in itertools.batched(self._facts.rows(claim), _FACTS_CHUNK, strict=False):
+                    self._store.insert(chunk)
+            except FactsError as err:
+                # The run's counts are stored; its verdicts and payouts are missing, and the reports say so.
+                parked.append(_parked(record, err.reason, event))
 
         def keys(table: str, column: str) -> set[tuple[uuid.UUID, uuid.UUID, uuid.UUID]]:
             return {
@@ -144,9 +159,16 @@ class Projector:
         while not self._stopping() and (batch := self._store.parked(after, _RETRY_CHUNK, waiting_only=waiting_only)):
             last = batch[-1].record
             after = (last.topic, last.partition, last.offset)
-            still = {(p.record.topic, p.record.partition, p.record.offset) for p in self._project_known(batch)}
-            fixed = [p for p in batch if (p.record.topic, p.record.partition, p.record.offset) not in still]
+            left = {(p.record.topic, p.record.partition, p.record.offset): p for p in self._project_known(batch)}
+            fixed, changed = [], []
+            for p in batch:
+                now = left.get((p.record.topic, p.record.partition, p.record.offset))
+                if now is None:
+                    fixed.append(p)
+                elif now.reason != p.reason:  # or a facts file that is there and wrong would be waited for forever
+                    changed.append(now)
             self._store.park(fixed, resolved=True)
+            self._store.park(changed)
             done += len(fixed)
         if done:
             log.info("parked records projected", extra={"records": done})

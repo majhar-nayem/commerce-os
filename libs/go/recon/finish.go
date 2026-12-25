@@ -136,6 +136,7 @@ func (s *runState) result() (*Result, error) {
 		}
 	}
 	res.Counts.Items = len(res.Items)
+	res.facts = s.newFacts(res, byID)
 	return res, nil
 }
 

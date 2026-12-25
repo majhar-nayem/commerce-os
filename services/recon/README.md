@@ -14,7 +14,7 @@ Engine: [`libs/go/recon`](../../libs/go/recon) (pure, deterministic, no I/O).
 ingestion.imports.v1 ──▶ consumer ──▶ input_snapshots + inbox (one tx)
                                        └─▶ request or debounce a run per active scope (60 s, max 10 min)
 worker ──claim (SKIP LOCKED, lease 60 s, fencing token)──▶ load + verify every input against the fingerprint
-       ──▶ engine ──▶ open items, findings, result → object store (content-addressed)
+       ──▶ engine ──▶ open items, findings, facts, result → object store (content-addressed)
        ──▶ one tx: fence check, results, head CAS, completed, RunCompleted (outbox), follow-up run
 ```
 
@@ -32,7 +32,7 @@ worker ──claim (SKIP LOCKED, lease 60 s, fencing token)──▶ load + veri
 | Tolerances are bounded (INV-R-5) | Rule sets are validated against the tenant's ceiling when drafted, when activated and again by every run; with no tenancy replica the ceiling is zero. |
 | People decide, not automation | Directives (`force_match`, `force_unmatch`, `accept_variance`, `exclude_record`, `revoke`) need a human with the approver role, and only a human activates a rule set: API keys are refused, so an AI agent can propose but never apply either. Directives are append-only and idempotent per `resolution_id` (a revoke, per directive it revokes); they take the scope lock and stamp the clock, so a run's `as_of` never races one. |
 | Tenant isolation | Tenant work runs as `app_rw` under forced RLS; the queue claim is the only cross-tenant step (`svc_maintenance`). An import event must name the tenant's own content-addressed snapshot key and an account of its merchant, so an event cannot make recon read another tenant's object; the worker re-checks every key it opens. Callers with no role on the merchant get 404. |
-| Events are never lost | `RunCompleted` / `RunFailed` go through the transactional outbox; findings travel by claim check (URI + hash), never in the event (D6). The consumer commits offsets only after the database transaction, and de-duplicates on the envelope id. An event no retry can fix (a foreign key, a reused commit sequence, an out-of-order commit) is rejected and logged instead of blocking its partition; an account the tenancy replica does not know yet is retried. |
+| Events are never lost | `RunCompleted` / `RunFailed` go through the transactional outbox; findings, and the facts analytics reads (`libs/go/recon/facts.go`), travel by claim check (URI + hash), never in the event (D6). The consumer commits offsets only after the database transaction, and de-duplicates on the envelope id. An event no retry can fix (a foreign key, a reused commit sequence, an out-of-order commit) is rejected and logged instead of blocking its partition; an account the tenancy replica does not know yet is retried. |
 
 ## API
 

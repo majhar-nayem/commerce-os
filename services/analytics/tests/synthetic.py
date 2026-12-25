@@ -3,11 +3,14 @@ world whose totals are known without looking at the projector."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -25,6 +28,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from commerceos_analytics.decode import CHECKOUT, EXCEPTIONS, ORDERS, RUNS, STOCK, TENANCY, TICKETS, Record
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+DAY0 = T0.date()
 SOURCES = {
     TENANCY: "platform",
     ORDERS: "orders",
@@ -49,6 +53,7 @@ class Shop:
     tenant: uuid.UUID = field(default_factory=uuid.uuid4)
     merchant: uuid.UUID = field(default_factory=uuid.uuid4)
     records: list[Record] = field(default_factory=list)
+    files: dict[str, bytes] = field(default_factory=dict)  # the facts files of its runs, by hash
 
     def publish(
         self, topic: str, kind: str, data: Message, at: datetime = T0, *, tenant_wide: bool = False, source: str = ""
@@ -209,8 +214,43 @@ class Shop:
         self.publish(TICKETS, f"commerceos.support.{kind}.v1", m, at or created_at)
         return ticket
 
-    def run(self, scope: uuid.UUID, *, matched: int, unmatched: int, at: datetime = T0, live: bool = True) -> uuid.UUID:
+    def account(self, provider: str, account: uuid.UUID | None = None, version: int = 1) -> uuid.UUID:
+        account = account or uuid.uuid4()
+        m = platform.ProviderAccountChanged(
+            account_id=str(account),
+            merchant_id=str(self.merchant),
+            provider=provider,
+            account_kind="psp",
+            currency="BDT",
+            status="active",
+            version=version,
+        )
+        self.publish(TENANCY, "commerceos.platform.provider_account.changed.v1", m)
+        return account
+
+    def put_facts(self, root: Path) -> None:
+        folder = root / "recon" / str(self.tenant) / "facts"
+        folder.mkdir(parents=True, exist_ok=True)
+        for digest, content in self.files.items():
+            (folder / digest).write_bytes(content)
+
+    def run(
+        self,
+        scope: uuid.UUID,
+        *,
+        matched: int = 0,
+        unmatched: int = 0,
+        at: datetime = T0,
+        live: bool = True,
+        facts: list[dict[str, Any]] | bytes | None = None,
+    ) -> uuid.UUID:
         run = uuid.uuid4()
+        claim: dict[str, Any] = {}
+        if facts is not None:
+            content = facts if isinstance(facts, bytes) else b"".join(json.dumps(f).encode() + b"\n" for f in facts)
+            digest = hashlib.sha256(content).hexdigest()
+            self.files[digest] = content
+            claim = {"facts_uri": f"recon/{self.tenant}/facts/{digest}", "facts_hash": digest}
         m = recon.RunCompleted(
             run_id=str(run),
             scope_id=str(scope),
@@ -221,6 +261,7 @@ class Shop:
             ),
             as_of=ts(at - timedelta(minutes=1)),
             completed_at=ts(at),
+            **claim,
         )
         self.publish(RUNS, "commerceos.recon.run.completed.v1", m, at)
         return run
@@ -253,6 +294,48 @@ class Shop:
         return exception
 
 
+def verdict(
+    account: uuid.UUID,
+    record: str,
+    outcome: str = "matched",
+    *,
+    kind: str = "order",
+    amount: int = 1_000,
+    variance: int = 0,
+    currency: str = "BDT",
+    at: datetime | None = T0,
+    booked: date | None = None,
+) -> dict[str, Any]:
+    when = {"booked_on": booked.isoformat()} if booked else {"occurred_at": (at or T0).isoformat()}
+    return {
+        "type": "record",
+        "record_key": hashlib.sha256(f"{kind}/{account}/{record}".encode()).hexdigest(),
+        "kind": kind,
+        "account_id": str(account),
+        **when,
+        "outcome": outcome,
+        "amount_minor": amount,
+        "currency": currency,
+        "variance_minor": variance,
+    }
+
+
+def payout(
+    account: uuid.UUID, payout_id: str, components: dict[str, int], *, residual: int = 0, day: date = DAY0
+) -> dict[str, Any]:
+    return {
+        "type": "payout",
+        "payout_id": payout_id,
+        "account_id": str(account),
+        "payout_date": day.isoformat(),
+        "payout_amount_minor": -sum(components.values()) - residual,
+        "currency": "BDT",
+        "components": [{"component": c, "amount_minor": n, "record_count": 1} for c, n in components.items()],
+        "residual_minor": residual,
+        "status": "residual" if residual else "balanced",
+    }
+
+
 class _Offsets:
     def __init__(self) -> None:
         self._next = 0
@@ -280,6 +363,10 @@ class World:
     support: dict[uuid.UUID, list[int]]
     # (merchant, status) -> exceptions, amount
     exceptions: dict[tuple[uuid.UUID, str], list[int]]
+    # (merchant, kind, outcome) -> records, amount, variance
+    matching: dict[tuple[uuid.UUID, str, str], list[int]]
+    # (merchant, payout) -> provider, components, residual
+    payouts: dict[tuple[uuid.UUID, str], tuple[str, dict[str, int], int]]
 
     @property
     def records(self) -> list[Record]:
@@ -289,7 +376,16 @@ class World:
 def make_world(seed: int, orders_per_shop: int = 60) -> World:
     rnd = random.Random(seed)
     tenant = uuid.uuid4()
-    world = World([], defaultdict(lambda: [0] * 4), defaultdict(lambda: [0] * 3), defaultdict(int), {}, {})
+    world = World(
+        [],
+        defaultdict(lambda: [0] * 4),
+        defaultdict(lambda: [0] * 3),
+        defaultdict(int),
+        {},
+        {},
+        defaultdict(lambda: [0] * 3),
+        {},
+    )
     # Two zone histories: one that never changes, one that moves across the date line half way through.
     for moves in (False, True):
         shop = Shop(tenant=tenant)
@@ -379,4 +475,35 @@ def make_world(seed: int, orders_per_shop: int = 60) -> World:
             total_of[1] += amount
         for i in range(3):
             shop.run(uuid.uuid4(), matched=100 * i, unmatched=i, at=T0 + timedelta(days=i))
+        _reconcile(rnd, shop, world)
     return world
+
+
+def _reconcile(rnd: random.Random, shop: Shop, world: World) -> None:
+    """One scope, run after run: each says something about some records and payouts, and the last word counts."""
+    accounts = {shop.account(p): p for p in ("stripe", "generic")}
+    scope, said, paid = uuid.uuid4(), {}, {}
+    for i in range(8):
+        facts = []
+        for n in rnd.sample(range(40), 15):
+            account = list(accounts)[n % 2]
+            kind = "bank_statement_line" if n % 5 == 0 else "provider_transaction"
+            fact = verdict(
+                account, str(n), rnd.choice(["matched", "unmatched", "matched_with_variance"]), kind=kind,
+                amount=rnd.randrange(-(10**12), 10**12), variance=rnd.randrange(-50, 50),
+                at=T0 + timedelta(days=n % 9), booked=T0.date() if n % 5 == 0 else None,
+            )  # fmt: skip
+            facts.append(fact)
+            said[n] = fact
+        for n in rnd.sample(range(6), 3):
+            account = list(accounts)[n % 2]
+            parts = {c: rnd.randrange(-(10**9), 10**12) for c in rnd.sample(["capture", "fee", "refund", "other"], 2)}
+            residual = rnd.choice([0, rnd.randrange(1, 500)])
+            facts.append(payout(account, f"po_{n}", parts, residual=residual, day=T0.date() + timedelta(days=n)))
+            paid[f"po_{n}"] = (accounts[account], parts, residual)
+        shop.run(scope, at=T0 + timedelta(hours=i), facts=facts)
+    for fact in said.values():
+        cell = world.matching[(shop.merchant, fact["kind"], fact["outcome"])]
+        for i, x in enumerate((1, fact["amount_minor"], fact["variance_minor"])):
+            cell[i] += x
+    world.payouts |= {(shop.merchant, p): v for p, v in paid.items()}

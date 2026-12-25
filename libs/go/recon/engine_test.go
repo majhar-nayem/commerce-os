@@ -2,10 +2,13 @@ package recon
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -397,5 +400,130 @@ func TestOpenItemsRoundTripAndFingerprint(t *testing.T) {
 	f3 := Fingerprint(FingerprintInput{ScopeID: "s", ScopeVersion: 2, InputSnapshots: [][32]byte{{2}, {1}}, AsOf: asOf})
 	if f1 != f2 || f1 == f3 {
 		t.Fatal("fingerprints must ignore snapshot order and include the scope version")
+	}
+}
+
+// factsOf reads a run's facts back, as a consumer does.
+func factsOf(t *testing.T, res *Result) (records []RecordFact, payouts []PayoutFact) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := res.WriteFacts(&buf); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		var r RecordFact
+		var p PayoutFact
+		if json.Unmarshal(line, &r) != nil || json.Unmarshal(line, &p) != nil {
+			t.Fatalf("bad line %s", line)
+		}
+		if r.Type == "record" {
+			records = append(records, r)
+		} else {
+			payouts = append(payouts, p)
+		}
+	}
+	return records, payouts
+}
+
+// A payout that an earlier run broke down, and that this one need not explain, is told again as it is now.
+func TestFactsOfPayoutsNoRunExplains(t *testing.T) {
+	first := run(t, Input{Rules: rules(t, starter), Records: []Record{
+		capture("c1", "", "po_1", 1_000, -30, day(1, 9)), payout("po_1", -900, day(2, 9)), bankLine("b1", 900, day(3, 0))}})
+	if _, p := factsOf(t, first); len(p) != 1 || p[0].Status != "residual" || p[0].Residual != -70 {
+		t.Fatalf("got %+v", p)
+	}
+	failed := payout("po_1", -900, day(2, 9))
+	failed.ID, failed.Revision, failed.PayoutStatus = "p-po_1-r2", 2, "failed"
+	directive := func(kind string, subjects ...string) Input {
+		return Input{Directives: []Directive{{ID: "d1", Kind: kind, Subjects: subjects}}}
+	}
+	for name, c := range map[string]struct {
+		in     Input
+		status string
+		parts  int
+	}{
+		"failed":   {Input{Records: []Record{failed}}, "not_paid", 0},
+		"excluded": {directive("exclude_record", "p-po_1"), "excluded", 0},
+		"matched":  {directive("force_match", "p-po_1", "b-b1"), "matched", 2}, // its fees are still its fees
+	} {
+		c.in.Rules, c.in.Base = rules(t, starter), first.OpenItems
+		res := run(t, c.in)
+		_, p := factsOf(t, res)
+		if len(p) != 1 || p[0].PayoutID != "po_1" || p[0].Status != c.status || len(p[0].Components) != c.parts {
+			t.Fatalf("%s: got %+v", name, p)
+		}
+		sum := p[0].Residual
+		for _, part := range p[0].Components {
+			sum += part.Amount
+		}
+		if sum != -p[0].Amount || len(res.Decompositions) != 0 {
+			t.Fatalf("%s: %d parts of %d, %d decompositions", name, sum, p[0].Amount, len(res.Decompositions))
+		}
+	}
+}
+
+// The facts are a contract with other services: the golden file is what they test against.
+func TestFacts(t *testing.T) {
+	at := func(d int) time.Time { return time.Date(2026, 12, d, 20, 30, 0, 123_000_000, time.UTC) }
+	const shop, psp, bank = "00000000-0000-7000-8000-0000000000a1", "00000000-0000-7000-8000-0000000000a2", "00000000-0000-7000-8000-0000000000a3"
+	account := map[string]string{"shop": shop, "psp": psp, "bank": bank}
+	arrives := payout("po_1", -145_050, at(3))
+	arrives.PayoutDate = day(5, 0)
+	recs := []Record{order("o1", 100_000, at(1)), order("o2", 50_000, at(1)), order("o3", 700, at(2)),
+		capture("c1", "o1", "po_1", 100_050, -3_000, at(1)), capture("c2", "o2", "po_1", 50_000, -2_000, at(1)),
+		payout("po_2", -900, at(4)), arrives, bankLine("b1", 145_050, at(5))}
+	unpaid := payout("po_3", -50, at(4))
+	unpaid.PayoutStatus = "failed"
+	twin := order("o3", 700, at(2))
+	twin.ID = "o-o3-twin"
+	recs = append(recs, twin, unpaid)
+	for i := range recs {
+		recs[i].AccountID = account[recs[i].AccountID]
+	}
+	in := Input{Rules: rules(t, starter), Records: recs}
+	res := run(t, in)
+	var got bytes.Buffer
+	if err := res.WriteFacts(&got); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("../../../contracts/recon/facts.golden.ndjson")
+	if err != nil || !bytes.Equal(got.Bytes(), want) {
+		t.Fatalf("the facts changed, and every consumer with them (%v):\n%s", err, got.String())
+	}
+	h, err := res.Hash()
+	if err != nil || h.Facts != sha256.Sum256(want) {
+		t.Fatalf("hash %x %v", h.Facts, err)
+	}
+	records, payouts := factsOf(t, res)
+	if len(records) != len(res.Items) || len(payouts) != 3 {
+		t.Fatal("a verdict or a payout is missing from the facts")
+	}
+	var variance int64
+	keys := map[string]bool{}
+	for _, f := range records {
+		variance += f.Variance
+		keys[f.Key] = true
+	}
+	if variance != 50 || len(keys) != len(records) {
+		t.Fatalf("variance %d, %d keys for %d records", variance, len(keys), len(records))
+	}
+
+	// Matched with a variance first, paid out later: the second run says nothing new about the capture.
+	first := run(t, Input{Rules: in.Rules, Records: []Record{recs[0], recs[3]}})
+	paid := payout("po_1", -97_050, at(3))
+	paid.AccountID = psp
+	settled := run(t, Input{Rules: in.Rules, Base: first.OpenItems, Records: []Record{paid, bankLine("b2", 97_050, at(4))}})
+	if r, p := factsOf(t, settled); len(settled.Items) != 3 || len(r) != 2 || len(p) != 1 {
+		t.Fatalf("%d items, %d facts, %d payouts", len(settled.Items), len(r), len(p))
+	}
+
+	// A record keeps its key in the next run and in a new revision.
+	next := order("o3", 800, at(2))
+	next.ID, next.Revision, next.AccountID = "o-o3-r2", 2, shop
+	later := run(t, Input{Rules: in.Rules, Base: res.OpenItems, Records: []Record{next}})
+	records, _ = factsOf(t, later)
+	i := slices.IndexFunc(records, func(f RecordFact) bool { return f.Kind == KindOrder })
+	if i < 0 || !keys[records[i].Key] || records[i].Amount != 800 {
+		t.Fatalf("got %+v", records)
 	}
 }

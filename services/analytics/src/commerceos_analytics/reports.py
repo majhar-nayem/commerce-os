@@ -145,6 +145,58 @@ WHERE tenant_id = {tenant:UUID} AND merchant_id = {merchant:UUID}
 ORDER BY completed_at DESC, run_id
 """
 
+# The latest verdict on each record of the period. A bank line has a date and no time; everything else happened
+# at an instant, which belongs to a day in the merchant's time zone.
+_MATCHING = """
+SELECT toString(scope_id) AS scope, kind, currency, outcome, count() AS records,
+       sum(toInt128(r.amount_minor)) AS amount_minor,
+       sum(toInt128(r.variance_minor)) AS variance_minor, toString(argMax(run_id, run_seq)) AS last_run
+FROM reconciliation_records AS r FINAL
+WHERE tenant_id = {tenant:UUID} AND merchant_id = {merchant:UUID}
+  AND (occurred_at >= {start:DateTime64(3, 'UTC')} AND occurred_at < {end:DateTime64(3, 'UTC')}
+       OR booked_on BETWEEN {first:Date32} AND {last:Date32})
+GROUP BY scope, kind, currency, outcome ORDER BY scope, kind, currency, outcome
+"""
+
+_PROVIDERS = """
+LEFT ANY JOIN (SELECT account_id, toString(provider) AS name FROM provider_accounts FINAL
+               WHERE tenant_id = {tenant:UUID} AND merchant_id = {merchant:UUID}) AS a USING (account_id)
+"""
+
+# One row per payout and scope, without payouts that failed or were taken out. The parts, the unexplained residual among
+# them, add up to the payout, to the minor unit.
+_PAYOUTS = f"""
+SELECT toString(scope_id) AS scope, toString(payout_date) AS day,
+       if(a.name = '', 'unknown', a.name) AS provider, payout_id, currency, status,
+       p.amount_minor AS payout_minor,
+       arraySum(c -> toInt128(if(c.1 = 'capture', c.2, 0)), components) AS captures_minor,
+       arraySum(c -> toInt128(if(c.1 IN ('refund', 'refund_failure'), c.2, 0)), components) AS refunds_minor,
+       arraySum(c -> toInt128(if(c.1 = 'fee', c.2, 0)), components) AS fees_minor,
+       arraySum(c -> toInt128(if(c.1 IN ('dispute', 'dispute_reversal'), c.2, 0)), components) AS disputes_minor,
+       toInt128(p.amount_minor) - p.residual_minor
+         - captures_minor - refunds_minor - fees_minor - disputes_minor AS other_minor,
+       p.residual_minor AS residual, toString(run_id) AS run
+FROM payout_state AS p FINAL {_PROVIDERS}
+WHERE tenant_id = {{tenant:UUID}} AND merchant_id = {{merchant:UUID}}
+  AND payout_date BETWEEN {{first:Date32}} AND {{last:Date32}}
+  AND status NOT IN ('not_paid', 'excluded')
+ORDER BY scope, payout_date, provider, payout_id, account_id
+"""  # noqa: S608 - _PROVIDERS is the constant above
+
+_PAYOUT_COMPONENTS = f"""
+SELECT toString(scope_id) AS scope, if(a.name = '', 'unknown', a.name) AS provider, currency,
+       part.1 AS component, count() AS payouts,
+       sum(toUInt64(part.3)) AS records, sum(toInt128(part.2)) AS total,
+       toString(argMax(run_id, run_seq)) AS last_run
+FROM payout_state AS p FINAL
+ARRAY JOIN arrayConcat(components, if(residual_minor = 0, [], [('residual', residual_minor, 0)])) AS part
+{_PROVIDERS}
+WHERE tenant_id = {{tenant:UUID}} AND merchant_id = {{merchant:UUID}}
+  AND payout_date BETWEEN {{first:Date32}} AND {{last:Date32}}
+  AND status NOT IN ('not_paid', 'excluded')
+GROUP BY scope, provider, currency, component ORDER BY scope, provider, currency, component
+"""  # noqa: S608 - _PROVIDERS is the constant above
+
 _EXCEPTIONS = """
 SELECT kind, status, currency, count() AS exceptions, sum(toInt128(e.amount_minor)) AS amount_minor,
        min(opened_at) AS oldest
@@ -153,6 +205,8 @@ WHERE tenant_id = {tenant:UUID} AND merchant_id = {merchant:UUID}
   AND opened_at >= {start:DateTime64(3, 'UTC')} AND opened_at < {end:DateTime64(3, 'UTC')}
 GROUP BY kind, status, currency ORDER BY kind, status, currency
 """
+
+_OLD_RUNS = "what only runs from before recon published its facts have said is missing"
 
 REPORTS: Mapping[str, Report] = {
     "sales": Report(
@@ -200,7 +254,52 @@ REPORTS: Mapping[str, Report] = {
             "findings",
         ),
         _RECONCILIATION,
-        missing="payouts, fees and variance amounts are not available",
+    ),
+    "matching": Report(
+        (TENANCY, RUNS),
+        ("scope_id", "kind", "currency", "outcome", "records", "amount_minor", "variance_minor", "last_run_id"),
+        _MATCHING,
+        frozenset({"amount_minor", "variance_minor"}),
+        missing=_OLD_RUNS,
+    ),
+    "payouts": Report(
+        (TENANCY, RUNS),
+        (
+            "scope_id",
+            "payout_date",
+            "provider",
+            "payout_id",
+            "currency",
+            "status",
+            "payout_minor",
+            "captures_minor",
+            "refunds_minor",
+            "fees_minor",
+            "disputes_minor",
+            "other_minor",
+            "residual_minor",
+            "run_id",
+        ),
+        _PAYOUTS,
+        frozenset(
+            {
+                "payout_minor",
+                "captures_minor",
+                "refunds_minor",
+                "fees_minor",
+                "disputes_minor",
+                "other_minor",
+                "residual_minor",
+            }
+        ),
+        missing=_OLD_RUNS,
+    ),
+    "payout_components": Report(
+        (TENANCY, RUNS),
+        ("scope_id", "provider", "currency", "component", "payouts", "records", "amount_minor", "last_run_id"),
+        _PAYOUT_COMPONENTS,
+        frozenset({"amount_minor"}),
+        missing=_OLD_RUNS,
     ),
     "exceptions": Report(
         (TENANCY, EXCEPTIONS),
@@ -276,7 +375,7 @@ class Reader:
         # Freshness first: the figures are then at least as fresh as the stamp says.
         fresh = self.freshness(tenant, report.topics)
         parameters: dict[str, Any] = {"merchant": str(merchant), "start": period.start, "end": period.end}
-        if name == "sales":
+        if name in ("sales", "matching", "payouts", "payout_components"):  # reports over calendar dates
             parameters |= {"first": period.first, "last": period.last}
         if name == "funnel":
             parameters |= {"window": window_seconds}
@@ -297,7 +396,7 @@ class Reader:
         for owner in (tenant, NIL):  # a record too broken to name its tenant belongs to the nil one
             rows = self.query(
                 owner,
-                "SELECT topic, partition_no, record_offset, any(event_id), any(event_type), any(reason), "
+                "SELECT topic, partition_no, record_offset, any(event_id), any(event_type), argMax(reason, parked_at), "
                 "min(parked_at) FROM projector_parked WHERE tenant_id = {tenant:UUID} "
                 "GROUP BY topic, partition_no, record_offset HAVING max(version) = 1 "
                 "ORDER BY topic, partition_no, record_offset LIMIT 100",

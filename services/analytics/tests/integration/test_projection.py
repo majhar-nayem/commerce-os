@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 from stack import Stack
-from synthetic import T0, Shop, World, make_world
+from synthetic import T0, Shop, World, make_world, payout, verdict
 
 from commerceos_analytics.decode import ORDERS, Record, Row
 from commerceos_analytics.projector import Projector
@@ -90,11 +90,32 @@ def assert_ties_out(stack: Stack, world: World) -> None:
         assert by_status == {k: v for k, v in world.exceptions.items() if k[0] == shop.merchant}
         assert sum(r["unmatched"] for r in report("reconciliation")) == 3
 
+        matching = {
+            (shop.merchant, r["kind"], r["outcome"]): [r["records"], r["amount_minor"], r["variance_minor"]]
+            for r in report("matching")
+        }
+        assert matching == {k: v for k, v in world.matching.items() if k[0] == shop.merchant}
+        payouts = {k[1]: v for k, v in world.payouts.items() if k[0] == shop.merchant}
+        rows = {r["payout_id"]: r for r in report("payouts")}
+        assert rows.keys() == payouts.keys()
+        by_component: dict[tuple[str, str], int] = {}
+        for name, (provider, parts, residual) in payouts.items():
+            r = rows[name]
+            got = [r[c] for c in ("captures_minor", "fees_minor", "refunds_minor", "other_minor", "residual_minor")]
+            assert got == [parts.get(c, 0) for c in ("capture", "fee", "refund", "other")] + [residual]
+            assert r["provider"] == provider
+            assert r["payout_minor"] == sum(got) + r["disputes_minor"]
+            for c, n in {**parts, "residual": residual}.items():
+                if c != "residual" or n:
+                    by_component[(provider, c)] = by_component.get((provider, c), 0) + n
+        assert {(r["provider"], r["component"]): r["amount_minor"] for r in report("payout_components")} == by_component
+
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_every_total_ties_out_and_a_rebuild_in_any_order_gives_the_same_tables(stack: Stack, seed: int) -> None:
     """The tie-out of WF-41 and INV-AN-1, for every table the projector fills."""
     world = make_world(seed)
+    stack.put(*world.shops)
     empty(stack)
     replay(stack.projector, world.records, seed)  # as published
     first = state(stack)
@@ -336,3 +357,45 @@ def test_a_rebuild_keeps_what_is_still_parked_and_forgets_what_was_resolved(stac
     assert stack.reader.freshness(shop.tenant, [ORDERS]).parked == 2
     stack.projector.apply(shop.records)
     assert stack.projector.retry_parked(waiting_only=True) == 1
+
+
+def _payouts(stack: Stack, shop: Shop) -> list[tuple[Any, ...]]:
+    _, rows = stack.reader.run("payouts", shop.tenant, shop.merchant, Period(*ALL, "Asia/Dhaka"), 3600)
+    return [(r["payout_id"], r["captures_minor"], r["fees_minor"], r["residual_minor"]) for r in rows]
+
+
+def test_a_payout_explained_better_later_leaves_nothing_of_its_first_explanation(stack: Stack) -> None:
+    """Whichever run arrives last: a component that is gone, a residual that is closed, and a date that moved."""
+    for order in itertools.permutations(range(3)):
+        shop = Shop()
+        shop.zone()
+        account, scope = shop.account("stripe"), uuid.uuid4()
+        shop.run(scope, facts=[payout(account, "po_1", {"fee": -30}, residual=930)])
+        shop.run(scope, at=T0 + timedelta(hours=1), facts=[payout(account, "po_1", {"other": 5}, residual=895)])
+        last = payout(account, "po_1", {"capture": 900}, day=date(2027, 1, 2))
+        shop.run(scope, at=T0 + timedelta(hours=2), facts=[last])
+        stack.put(shop)
+        stack.projector.apply(shop.records[:2])
+        for i in order:
+            stack.projector.apply([shop.records[2 + i]])
+        assert _payouts(stack, shop) == [("po_1", 900, 0, 0)], order
+
+
+def test_a_run_whose_facts_are_not_there_waits_for_them_visibly(stack: Stack) -> None:
+    shop = Shop()
+    shop.zone()
+    account = shop.account("stripe")
+    shop.run(uuid.uuid4(), matched=1, facts=[verdict(account, "1"), payout(account, "po_1", {"capture": 5})])
+    shop.run(uuid.uuid4(), matched=1, facts=b"nonsense")
+    stack.projector.apply(shop.records)
+    period = Period(*ALL, "Asia/Dhaka")
+    fresh, runs = stack.reader.run("reconciliation", shop.tenant, shop.merchant, period, 3600)
+    assert (fresh.parked, len(runs)) == (2, 2)  # the counts came with the events
+    assert _payouts(stack, shop) == []
+
+    stack.put(shop)
+    stack.projector.retry_parked(waiting_only=True)
+    assert _payouts(stack, shop) == [("po_1", 5, 0, 0)]
+    # The right bytes that make no sense stay parked, under the reason they have now.
+    parked = [p["reason"] for p in stack.reader.projection(shop.tenant)["parked"] if p["attributed"]]
+    assert parked == ["facts_invalid"]

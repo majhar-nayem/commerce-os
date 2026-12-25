@@ -145,6 +145,19 @@ export declare type RunCompleted = Message<"commerceos.recon.v1.RunCompleted"> &
    * @generated from field: google.protobuf.Timestamp completed_at = 14;
    */
   completedAt?: Timestamp | undefined;
+
+  /**
+   * Claim check: the run's facts for analytics, one JSON object per line. contracts/recon/facts.golden.ndjson
+   * is an example that the producer writes and the consumer reads in their tests.
+   *
+   * @generated from field: string facts_uri = 15;
+   */
+  factsUri: string;
+
+  /**
+   * @generated from field: string facts_hash = 16;
+   */
+  factsHash: string;
 };
 
 /**

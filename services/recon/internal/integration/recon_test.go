@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -26,11 +27,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
+	eventsv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/events/v1"
+	reconv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/recon/v1"
 	"github.com/majhar-nayem/commerce-os/libs/go/objectstore"
 	"github.com/majhar-nayem/commerce-os/libs/go/recon"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/snapshot"
+	"github.com/majhar-nayem/commerce-os/services/recon/internal/events"
 	"github.com/majhar-nayem/commerce-os/services/recon/internal/runner"
 	"github.com/majhar-nayem/commerce-os/services/recon/internal/store"
 )
@@ -284,6 +289,8 @@ func TestServiceResultMatchesTheEngine(t *testing.T) {
 	caps := []*parse.Record{capture("c1", "o1", "po1", 100050, -3000, at(1, 12)), capture("c2", "o9", "po1", 700, 0, at(1, 13))}
 	f.commit(t, f.shop, "orders", orders...)
 	f.commit(t, f.psp, "provider_transactions", caps...)
+	paid := payout("po1", -97750, at(2, 9))
+	f.commit(t, f.psp, "payouts", paid)
 	f.drain(t)
 	run := f.head(t, sc.ID)
 
@@ -294,6 +301,7 @@ func TestServiceResultMatchesTheEngine(t *testing.T) {
 	for _, r := range caps {
 		records = append(records, recon.FromParsed(uuid.NewSHA1(uuid.NameSpaceOID, []byte(f.psp+r.ExternalID)).String(), f.psp, r))
 	}
+	records = append(records, recon.FromParsed(uuid.NewSHA1(uuid.NameSpaceOID, []byte(f.psp+paid.ExternalID)).String(), f.psp, paid))
 	rs, _, _, err := recon.ParseRuleSet([]byte(rules), recon.Ceiling{AbsMinor: 10000, Bps: 100})
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +326,56 @@ func TestServiceResultMatchesTheEngine(t *testing.T) {
 	h, err := res.Hash()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Analytics reads the facts by the event's claim check, and they tie out to the rows here (WF-14).
+	var payload []byte
+	if err := f.admin.QueryRow(context.Background(), `SELECT payload FROM outbox_events WHERE tenant_id = $1 AND event_type = $2
+	                                                  ORDER BY id DESC LIMIT 1`, f.tenant, events.TypeRunCompleted).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var env eventsv1.Envelope
+	var done reconv1.RunCompleted
+	if proto.Unmarshal(payload, &env) != nil || proto.Unmarshal(env.GetData(), &done) != nil {
+		t.Fatal("undecodable event")
+	}
+	if done.GetFactsHash() != hex.EncodeToString(h.Facts[:]) || done.GetFactsUri() != "recon/"+f.tenant+"/facts/"+done.GetFactsHash() {
+		t.Fatalf("facts at %q, hash %q", done.GetFactsUri(), done.GetFactsHash())
+	}
+	rc, err := f.objects.Open(context.Background(), done.GetFactsUri())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	var facts, payouts, parts int
+	var amount, partSum int64
+	for dec := json.NewDecoder(rc); dec.More(); {
+		var l struct {
+			Type       string            `json:"type"`
+			Amount     int64             `json:"amount_minor"`
+			Components []recon.Component `json:"components"`
+		}
+		if err := dec.Decode(&l); err != nil {
+			t.Fatal(err)
+		}
+		if l.Type == "record" {
+			facts, amount = facts+1, amount+l.Amount
+			continue
+		}
+		payouts++
+		for _, c := range l.Components {
+			parts, partSum = parts+1, partSum+c.Amount
+		}
+	}
+	got := fmt.Sprint(facts, amount, payouts, parts, partSum)
+	var want string
+	if err := f.admin.QueryRow(context.Background(), `
+		SELECT concat_ws(' ', (SELECT count(*) FROM reconciliation_items WHERE run_id = $1), (SELECT sum(amount_minor) FROM reconciliation_items WHERE run_id = $1),
+		                 (SELECT count(*) FROM payout_decompositions WHERE run_id = $1), (SELECT count(*) FROM payout_components WHERE run_id = $1),
+		                 (SELECT coalesce(sum(amount_minor), 0) FROM payout_components WHERE run_id = $1))`, run.ID).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	if got != want || payouts != 1 {
+		t.Fatalf("the facts say %s, the database %s", got, want)
 	}
 	if !bytes.Equal(h.Result[:], run.ResultHash) || !bytes.Equal(h.OpenItems[:], run.OpenItemsHash) {
 		t.Fatalf("service hash %x, engine hash %x", run.ResultHash, h.Result)

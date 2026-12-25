@@ -16,11 +16,12 @@ import signal
 import sys
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from types import FrameType
 
 import uvicorn
 
-from . import api, config, projector, reports, store
+from . import api, config, facts, projector, reports, store
 
 log = logging.getLogger("analytics")
 
@@ -84,7 +85,8 @@ def serve(cfg: config.Config) -> int:
         assert cfg.projector_clickhouse is not None  # noqa: S101 - load() guarantees it for this mode
         try:
             target = store.Store(store.connect(cfg.projector_clickhouse))
-            projector.Worker(cfg, projector.Projector(target, stop.is_set), target, stop).run()
+            files = facts.FactsStore(Path(cfg.object_dir))
+            projector.Worker(cfg, projector.Projector(target, files, stop.is_set), target, stop).run()
         except Exception:
             # Without it the figures silently grow old: exit, and let the orchestrator restart the process.
             log.exception("the projector stopped")

@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n commerceos/recon/v1/events.proto\x12\x13\x63ommerceos.recon.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xac\x01\n\tRunCounts\x12\x13\n\x0bitems_total\x18\x01 \x01(\x05\x12\x0f\n\x07matched\x18\x02 \x01(\x05\x12\x1d\n\x15matched_with_variance\x18\x03 \x01(\x05\x12\x10\n\x08proposed\x18\x04 \x01(\x05\x12\x11\n\tunmatched\x18\x05 \x01(\x05\x12\x11\n\tduplicate\x18\x06 \x01(\x05\x12\x10\n\x08\x65xcluded\x18\x07 \x01(\x05\x12\x10\n\x08\x66indings\x18\x08 \x01(\x05\"\xa6\x03\n\x0cRunCompleted\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08scope_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12*\n\x04mode\x18\x04 \x01(\x0e\x32\x1c.commerceos.recon.v1.RunMode\x12\x13\n\x0b\x66ingerprint\x18\x05 \x01(\t\x12\x13\n\x0bresult_hash\x18\x06 \x01(\t\x12\x17\n\x0fopen_items_hash\x18\x07 \x01(\t\x12\x14\n\x0c\x66indings_uri\x18\x08 \x01(\t\x12\x15\n\rfindings_hash\x18\t \x01(\t\x12.\n\x06\x63ounts\x18\n \x01(\x0b\x32\x1e.commerceos.recon.v1.RunCounts\x12\x1e\n\x16input_commit_watermark\x18\x0b \x01(\x03\x12\x16\n\x0e\x65ngine_version\x18\x0c \x01(\t\x12)\n\x05\x61s_of\x18\r \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x30\n\x0c\x63ompleted_at\x18\x0e \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"\x98\x01\n\tRunFailed\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08scope_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x14\n\x0c\x66\x61ilure_code\x18\x04 \x01(\t\x12\x0f\n\x07\x61ttempt\x18\x05 \x01(\x05\x12-\n\tfailed_at\x18\x06 \x01(\x0b\x32\x1a.google.protobuf.Timestamp*L\n\x07RunMode\x12\x18\n\x14RUN_MODE_UNSPECIFIED\x10\x00\x12\x11\n\rRUN_MODE_LIVE\x10\x01\x12\x14\n\x10RUN_MODE_WHAT_IF\x10\x02\x42RZPgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/recon/v1;reconv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n commerceos/recon/v1/events.proto\x12\x13\x63ommerceos.recon.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xac\x01\n\tRunCounts\x12\x13\n\x0bitems_total\x18\x01 \x01(\x05\x12\x0f\n\x07matched\x18\x02 \x01(\x05\x12\x1d\n\x15matched_with_variance\x18\x03 \x01(\x05\x12\x10\n\x08proposed\x18\x04 \x01(\x05\x12\x11\n\tunmatched\x18\x05 \x01(\x05\x12\x11\n\tduplicate\x18\x06 \x01(\x05\x12\x10\n\x08\x65xcluded\x18\x07 \x01(\x05\x12\x10\n\x08\x66indings\x18\x08 \x01(\x05\"\xcd\x03\n\x0cRunCompleted\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08scope_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12*\n\x04mode\x18\x04 \x01(\x0e\x32\x1c.commerceos.recon.v1.RunMode\x12\x13\n\x0b\x66ingerprint\x18\x05 \x01(\t\x12\x13\n\x0bresult_hash\x18\x06 \x01(\t\x12\x17\n\x0fopen_items_hash\x18\x07 \x01(\t\x12\x14\n\x0c\x66indings_uri\x18\x08 \x01(\t\x12\x15\n\rfindings_hash\x18\t \x01(\t\x12.\n\x06\x63ounts\x18\n \x01(\x0b\x32\x1e.commerceos.recon.v1.RunCounts\x12\x1e\n\x16input_commit_watermark\x18\x0b \x01(\x03\x12\x16\n\x0e\x65ngine_version\x18\x0c \x01(\t\x12)\n\x05\x61s_of\x18\r \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x30\n\x0c\x63ompleted_at\x18\x0e \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x11\n\tfacts_uri\x18\x0f \x01(\t\x12\x12\n\nfacts_hash\x18\x10 \x01(\t\"\x98\x01\n\tRunFailed\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08scope_id\x18\x02 \x01(\t\x12\x13\n\x0bmerchant_id\x18\x03 \x01(\t\x12\x14\n\x0c\x66\x61ilure_code\x18\x04 \x01(\t\x12\x0f\n\x07\x61ttempt\x18\x05 \x01(\x05\x12-\n\tfailed_at\x18\x06 \x01(\x0b\x32\x1a.google.protobuf.Timestamp*L\n\x07RunMode\x12\x18\n\x14RUN_MODE_UNSPECIFIED\x10\x00\x12\x11\n\rRUN_MODE_LIVE\x10\x01\x12\x14\n\x10RUN_MODE_WHAT_IF\x10\x02\x42RZPgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/recon/v1;reconv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -33,12 +33,12 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'commerceos.recon.v1.events_
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'ZPgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/recon/v1;reconv1'
-  _globals['_RUNMODE']._serialized_start=845
-  _globals['_RUNMODE']._serialized_end=921
+  _globals['_RUNMODE']._serialized_start=884
+  _globals['_RUNMODE']._serialized_end=960
   _globals['_RUNCOUNTS']._serialized_start=91
   _globals['_RUNCOUNTS']._serialized_end=263
   _globals['_RUNCOMPLETED']._serialized_start=266
-  _globals['_RUNCOMPLETED']._serialized_end=688
-  _globals['_RUNFAILED']._serialized_start=691
-  _globals['_RUNFAILED']._serialized_end=843
+  _globals['_RUNCOMPLETED']._serialized_end=727
+  _globals['_RUNFAILED']._serialized_start=730
+  _globals['_RUNFAILED']._serialized_end=882
 # @@protoc_insertion_point(module_scope)

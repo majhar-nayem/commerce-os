@@ -53,6 +53,18 @@ class Row:
 
 
 @dataclass(frozen=True)
+class Facts:
+    """The claim check of a run's facts file."""
+
+    tenant: uuid.UUID
+    merchant: uuid.UUID
+    scope: uuid.UUID
+    run: uuid.UUID
+    run_seq: int  # a later run's verdicts replace an earlier one's
+    sha256: str
+
+
+@dataclass
 class Event:
     id: uuid.UUID
     type: str
@@ -60,6 +72,7 @@ class Event:
     merchant: uuid.UUID  # NIL when the fact belongs to no merchant
     at: datetime
     rows: list[Row] = field(default_factory=list)
+    facts: Facts | None = None
 
 
 class Poison(Exception):
@@ -73,6 +86,8 @@ class Poison(Exception):
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CURRENCY = re.compile(r"[A-Z]{3}")
+_PROVIDER = re.compile(r"[a-z0-9_]{2,40}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _SESSION = re.compile(r"[\x21-\x7e]{1,200}")
 _UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
@@ -149,6 +164,22 @@ def _merchant_changed(ev: Event, e: Envelope) -> list[Row]:
                 "version": _between("version", m.version, 1, 2**63),
                 "effective_at": ev.at,
                 "timezone": m.timezone,
+            },
+        )
+    ]
+
+
+def _provider_account_changed(ev: Event, e: Envelope) -> list[Row]:
+    a = _payload(platform.ProviderAccountChanged, e)
+    return [
+        Row(
+            "provider_accounts",
+            {
+                "tenant_id": ev.tenant,
+                "account_id": _uuid("account", a.account_id),
+                "merchant_id": _uuid("merchant", a.merchant_id),
+                "provider": _match("provider", _PROVIDER, a.provider),
+                "version": _between("version", a.version, 1, 2**63),
             },
         )
     ]
@@ -344,16 +375,28 @@ def _run_completed(ev: Event, e: Envelope) -> list[Row]:
         "excluded": c.excluded,
         "findings": c.findings,
     }
+    merchant, scope, run, completed = (
+        _merchant(ev, m.merchant_id),
+        _uuid("scope", m.scope_id),
+        _uuid("run", m.run_id),
+        _time("completed_at", m, "completed_at"),
+    )
+    if m.facts_hash:  # an event from before the facts file has none, and then only the counts are known
+        _time("as_of", m, "as_of")
+        seq = m.as_of.seconds * 1_000_000 + m.as_of.nanos // 1_000
+        ev.facts = Facts(ev.tenant, merchant, scope, run, seq, _match("facts_hash", _SHA256, m.facts_hash))
+        if m.facts_uri != f"recon/{ev.tenant}/facts/{m.facts_hash}":
+            raise Poison("foreign_facts")
     return [
         Row(
             "recon_run_state",
             {
                 "tenant_id": ev.tenant,
-                "merchant_id": _merchant(ev, m.merchant_id),
-                "scope_id": _uuid("scope", m.scope_id),
-                "run_id": _uuid("run", m.run_id),
+                "merchant_id": merchant,
+                "scope_id": scope,
+                "run_id": run,
                 "as_of": _time("as_of", m, "as_of"),
-                "completed_at": _time("completed_at", m, "completed_at"),
+                "completed_at": completed,
                 **{k: _between("count", v, 0, 2**31 - 1) for k, v in counts.items()},
             },
         )
@@ -424,6 +467,7 @@ TOPICS: Mapping[str, tuple[str, Mapping[str, Handler]]] = {
         "platform",
         {
             "commerceos.platform.merchant.changed.v1": _merchant_changed,
+            "commerceos.platform.provider_account.changed.v1": _provider_account_changed,
             "commerceos.platform.role_binding.changed.v1": _role_binding_changed,
         },
     ),

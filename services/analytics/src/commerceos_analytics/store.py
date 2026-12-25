@@ -48,7 +48,10 @@ PROJECTIONS = (
     "exception_events",
     "exceptions_state",
     "recon_run_state",
+    "reconciliation_records",
+    "payout_state",
     "merchant_zones",
+    "provider_accounts",
     "role_bindings",
 )
 
@@ -272,10 +275,11 @@ class Store:
         )
 
     def parked(self, after: tuple[str, int, int], limit: int, *, waiting_only: bool) -> list[Parked]:
-        """Parked records in order after a position; waiting_only: those whose merchant is known by now."""
+        """Parked records in order after a position; waiting_only: those whose merchant is known by now, or whose
+        facts file was not there."""
         waiting = (
-            "AND reason = 'merchant_unknown' AND (tenant_id, merchant_id) IN "
-            "(SELECT tenant_id, merchant_id FROM merchant_zones) "
+            "AND (reason = 'facts_unavailable' OR reason = 'merchant_unknown' AND (tenant_id, merchant_id) IN "
+            "(SELECT tenant_id, merchant_id FROM merchant_zones)) "
             if waiting_only
             else ""
         )

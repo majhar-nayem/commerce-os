@@ -486,6 +486,10 @@ func (s *Service) execute(ctx context.Context, c store.Claim) error {
 	if err != nil {
 		return err
 	}
+	factsObj, err := s.put(ctx, prefix+"facts", h.Facts, res.WriteFacts)
+	if err != nil {
+		return err
+	}
 	if err := s.Store.InTenant(ctx, c.TenantID, func(tx store.Tx) error {
 		// Partitions are UTC months: pass the UTC date, never the process's local one.
 		_, err := tx.Exec(ctx, `SELECT ensure_result_partitions($1::date)`, p.run.RequestedAt.UTC().Format(time.DateOnly))
@@ -493,7 +497,7 @@ func (s *Service) execute(ctx context.Context, c store.Claim) error {
 	}); err != nil {
 		return err
 	}
-	return s.complete(ctx, c, p, res, h, store.Completion{
+	return s.complete(ctx, c, p, res, h, factsObj.Key, store.Completion{
 		ResultHash: h.Result[:], OpenItemsHash: h.OpenItems[:], FindingsHash: h.Findings[:],
 		ResultsURI: resObj.Key, FindingsURI: findObj.Key, OpenItemsURI: openObj.Key, OpenItemsCount: len(res.OpenItems),
 		Counts: res.Counts,
@@ -523,7 +527,8 @@ var errSuperseded = errors.New("runner: head moved")
 // It holds the run first and takes the scope only for the compare-and-set, after the bulk inserts,
 // so imports and requests on the scope are not held up by a large run (store.RequestRun explains
 // why this order cannot deadlock).
-func (s *Service) complete(ctx context.Context, c store.Claim, p *plan, res *recon.Result, h recon.Hashes, done store.Completion) error {
+func (s *Service) complete(ctx context.Context, c store.Claim, p *plan, res *recon.Result, h recon.Hashes,
+	factsURI string, done store.Completion) error {
 	err := s.Store.InTenant(ctx, c.TenantID, func(tx store.Tx) error {
 		r, err := tx.LockLeased(ctx, c.RunID, c.Token)
 		if err != nil {
@@ -550,7 +555,7 @@ func (s *Service) complete(ctx context.Context, c store.Claim, p *plan, res *rec
 			OpenItemsHash: hex.EncodeToString(h.OpenItems[:]), FindingsUri: done.FindingsURI,
 			FindingsHash: hex.EncodeToString(h.Findings[:]), Counts: events.Counts(res.Counts, len(res.Findings)),
 			InputCommitWatermark: r.Watermark, EngineVersion: recon.EngineVersion, AsOf: events.Timestamp(r.AsOf),
-			CompletedAt: events.Timestamp(now)})
+			CompletedAt: events.Timestamp(now), FactsUri: factsURI, FactsHash: hex.EncodeToString(h.Facts[:])})
 		if err != nil {
 			return err
 		}

@@ -9,12 +9,13 @@ Spec: Part 02 WF-41 and WF-14, Part 05 §5.14.11 (INV-AN-1), Part 08 §8.20, DDL
 ## How it fits together
 
 ```
-platform.tenancy.v1 ──► merchants' time zones, role bindings ─┐
+platform.tenancy.v1 ──► time zones, accounts, role bindings ──┐
 orders.v1 ────────────► one row per order, highest version    │
 checkout.v1 ──────────► one row per funnel step               ├─► ClickHouse ──► /v1 reports, JSON or CSV
 inventory.stock.v1 ───► one row per movement                  │     (one tenant per query)
 support.tickets.v1 ───► every event, then the ticket's state  │
 recon.runs.v1 ────────► one row per live run                  │
+  └► its facts file ──► verdict per record, payout breakdowns │
 exceptions.v1 ────────► every event, then the state ──────────┘
 ```
 
@@ -28,6 +29,11 @@ exceptions.v1 ────────► every event, then the state ───�
 - **The business day.** An order belongs to the day it was in the merchant's time zone when it was placed.
   Events may arrive in any order, so an order whose merchant is not known yet waits instead of getting a
   guessed day, and orders are moved when a time-zone change arrives after them.
+- **What a run found** (`facts.py`). A run's event names a file in the object store: the verdict on each record
+  and the breakdown of each payout. The file is checked whole, against the hash in the event and line by line,
+  before the first row is stored. The latest run of a scope that spoke of a record or payout counts, by the run's
+  `as_of`, whatever order the events come in. A file that is not there yet is tried again every minute, and until then the
+  event counts as parked. Bank lines have a date and no time, so no time zone ever moves them.
 - **States without a version** (`store.py`). An exception's events carry no version, and a ticket's breach and
   score come in events of their own. All their events are kept, and the state is computed from all of them.
 - **Reports** (`reports.py`). Fixed SQL with parameters. Amounts are integer minor units, always per currency.
@@ -59,7 +65,14 @@ users and API keys). Days are the merchant's, both included, at most 366. `forma
 | `support` | channel and priority, and all together: tickets, medians, breaches, CSAT count and sum | `admin`, `support_lead` |
 | `stock` | variant, location and kind of movement: units, negative when they leave | `admin`, `inventory_manager`, `order_manager`, `merchandiser` |
 | `reconciliation` | a completed live run: its ID, scope, as-of time and counts | those who read exceptions |
+| `matching` | scope, kind of record, currency and outcome: how many records, their amount, and the variance: accepted in a match, only suggested where the outcome is `proposed`. A match rate is `matched` and `matched_with_variance` over all | those who read exceptions |
+| `payouts` | a scope's payout, without failed, canceled and excluded ones: its amount and what it is made of, with the residual nothing explains; the parts add up to it | those who read exceptions |
+| `payout_components` | scope, provider, currency and component (`fee`, `capture`, …): payouts, records, amount | those who read exceptions |
 | `exceptions` | type, status and currency: how many, their amount, the oldest | those who read exceptions |
+
+Records count in the period they happened in, payouts on the date the provider gave, and each says which run said
+so. Matching counts each record: an order and its payment are two. Scopes may share an account and judge it by
+different rules, so these three reports answer per scope: do not add scopes up.
 
 A refund counts on the day the order was placed. `discount_minor` is zero or negative, as in orders. Amounts
 are strings in JSON, because a JSON number loses digits beyond 2^53. More than 10,000 rows is an error (422),
@@ -75,7 +88,8 @@ Stop every projector, empty the tables, start it again:
 python -m commerceos_analytics rebuild
 ```
 
-It refuses while a projector is still in the consumer group. Time zones and role bindings are rebuilt too, so
+The facts files must still be in the object store. It refuses while a projector is still in the consumer
+group. Time zones and role bindings are rebuilt too, so
 until they are read again the API answers 503 or 404. Records still
 parked stay, but whatever else the topics no longer keep cannot come back.
 
@@ -89,6 +103,7 @@ parked stay, but whatever else the topics no longer keep cannot come back.
 | `ANALYTICS_KAFKA_BROKERS` / `ANALYTICS_KAFKA_GROUP` | the group defaults to `analytics.projector` |
 | `ANALYTICS_GATEWAY_TOKEN` / `ANALYTICS_SERVICE_TOKEN` | at least 32 characters, different |
 | `ANALYTICS_HTTP_HOST` / `ANALYTICS_HTTP_PORT` | `0.0.0.0`, `8080` |
+| `ANALYTICS_OBJECT_DIR` | the object store shared with recon, read only (`worker`, `all`) |
 | `ANALYTICS_LAG_WARNING` | default `10m` |
 | `ANALYTICS_ROLES_MAX_AGE` | default `24h`: when the role bindings are older, every report answers 503 |
 | `ANALYTICS_BATCH_SIZE` | records per insert, default `1000` |
@@ -124,10 +139,16 @@ run together with those services.
 - **The funnel starts at the checkout.** No event says that a cart was opened.
 - **Sales by channel** are not possible: every order comes from the storefront today, and `orders.v1` does not
   name a channel, so it is stored as `unknown`.
-- **Reports of WF-14 that wait for facts in events:** payout waterfall, fees, unsettled captures, match rate by
-  record. `recon.runs.v1` carries counts, not the results file or its business dates, so
-  `record_reconciliation_state`, `payout_components_fact` and `run_stats` stay empty, and the
-  reconciliation report says that payouts and fees are not available.
+- **Runs from before recon wrote facts files** have counts only. What they alone said about a record or payout is
+  missing from `matching`, `payouts` and `payout_components`, and the answers state it. An installation from
+  before these reports needs a rebuild once, or accounts it already read past show the provider as `unknown`.
+- **Many very large runs in one batch**, as in a rebuild, are stored before the offsets are committed. More than
+  ten minutes of that and Kafka gives the partition away, and the batch starts over: use a smaller
+  `ANALYTICS_BATCH_SIZE` then.
+- **A balanced payout that the provider sends again, changed,** comes back as unexplained, here as in recon
+  itself: its transactions were settled by the earlier run (WF-19, open in recon).
+- **WF-14, not built:** unsettled captures by age, the resolution log for auditors, the journal export. `run_stats`
+  stays empty: no event carries a run's duration or partitions.
 - **Exceptions** are open, resolved or dismissed here. The steps in between are not announced.
 - **Refunds given as store credit** for a return are not in `refunded_minor`, which adds up the tenders.
 - **No customer IDs** are stored until erasure (S8) can reach these tables. Cohorts need both.

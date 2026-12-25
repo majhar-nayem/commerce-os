@@ -39,7 +39,7 @@ class RunCounts(_message.Message):
     def __init__(self, items_total: _Optional[int] = ..., matched: _Optional[int] = ..., matched_with_variance: _Optional[int] = ..., proposed: _Optional[int] = ..., unmatched: _Optional[int] = ..., duplicate: _Optional[int] = ..., excluded: _Optional[int] = ..., findings: _Optional[int] = ...) -> None: ...
 
 class RunCompleted(_message.Message):
-    __slots__ = ("run_id", "scope_id", "merchant_id", "mode", "fingerprint", "result_hash", "open_items_hash", "findings_uri", "findings_hash", "counts", "input_commit_watermark", "engine_version", "as_of", "completed_at")
+    __slots__ = ("run_id", "scope_id", "merchant_id", "mode", "fingerprint", "result_hash", "open_items_hash", "findings_uri", "findings_hash", "counts", "input_commit_watermark", "engine_version", "as_of", "completed_at", "facts_uri", "facts_hash")
     RUN_ID_FIELD_NUMBER: _ClassVar[int]
     SCOPE_ID_FIELD_NUMBER: _ClassVar[int]
     MERCHANT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -54,6 +54,8 @@ class RunCompleted(_message.Message):
     ENGINE_VERSION_FIELD_NUMBER: _ClassVar[int]
     AS_OF_FIELD_NUMBER: _ClassVar[int]
     COMPLETED_AT_FIELD_NUMBER: _ClassVar[int]
+    FACTS_URI_FIELD_NUMBER: _ClassVar[int]
+    FACTS_HASH_FIELD_NUMBER: _ClassVar[int]
     run_id: str
     scope_id: str
     merchant_id: str
@@ -68,7 +70,9 @@ class RunCompleted(_message.Message):
     engine_version: str
     as_of: _timestamp_pb2.Timestamp
     completed_at: _timestamp_pb2.Timestamp
-    def __init__(self, run_id: _Optional[str] = ..., scope_id: _Optional[str] = ..., merchant_id: _Optional[str] = ..., mode: _Optional[_Union[RunMode, str]] = ..., fingerprint: _Optional[str] = ..., result_hash: _Optional[str] = ..., open_items_hash: _Optional[str] = ..., findings_uri: _Optional[str] = ..., findings_hash: _Optional[str] = ..., counts: _Optional[_Union[RunCounts, _Mapping]] = ..., input_commit_watermark: _Optional[int] = ..., engine_version: _Optional[str] = ..., as_of: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    facts_uri: str
+    facts_hash: str
+    def __init__(self, run_id: _Optional[str] = ..., scope_id: _Optional[str] = ..., merchant_id: _Optional[str] = ..., mode: _Optional[_Union[RunMode, str]] = ..., fingerprint: _Optional[str] = ..., result_hash: _Optional[str] = ..., open_items_hash: _Optional[str] = ..., findings_uri: _Optional[str] = ..., findings_hash: _Optional[str] = ..., counts: _Optional[_Union[RunCounts, _Mapping]] = ..., input_commit_watermark: _Optional[int] = ..., engine_version: _Optional[str] = ..., as_of: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., facts_uri: _Optional[str] = ..., facts_hash: _Optional[str] = ...) -> None: ...
 
 class RunFailed(_message.Message):
     __slots__ = ("run_id", "scope_id", "merchant_id", "failure_code", "attempt", "failed_at")
