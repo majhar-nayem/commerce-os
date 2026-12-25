@@ -128,6 +128,10 @@ The integration suite runs against PostgreSQL 18 with the real migrations. Order
 exceptions, ai and the mail provider are fakes in the shapes the real ones answer, and orders' events are fed to the
 consumer directly. It has not run against a Kafka broker, the real neighbours or a real mail provider.
 
+Once, by hand and outside this suite, support's and ai's real images ran together on PostgreSQL 18, with a fake
+model and stubbed orders. All three kinds of help reached the agent, a draft with the source of its figure. With ai
+switched off the answer was 403 `ai_disabled`, with ai stopped 503 `assist_unavailable`.
+
 ## Open
 
 - **Merchants and roles come from `tenancy-replica`** (a service of its own, not merged yet). It fills
