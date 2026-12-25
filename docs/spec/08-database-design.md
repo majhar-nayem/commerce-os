@@ -424,13 +424,13 @@ Redis holds no data whose loss affects correctness; a flush degrades latency and
 
 ## 8.20 ClickHouse analytics model
 
-Fed by the `analytics` projector from events plus findings and results files (claim check). **Every table is rebuildable**: drop, then replay from Redpanda retention plus object-store results.
+Fed by the `analytics` projector from events plus the facts files of reconciliation runs (claim check). **Every table is rebuildable**: drop, then replay from Redpanda retention plus object-store facts files.
 
 | Table | Engine | ORDER BY / PARTITION BY | Purpose |
 |---|---|---|---|
-| `record_reconciliation_state` | `ReplacingMergeTree(run_seq)` | `(tenant_id, scope_id, record_id)` / `toYYYYMM(business_date)` | Latest verdict per record (later live runs replace earlier) — match-rate and ageing dashboards |
-| `payout_components_fact` | `ReplacingMergeTree` | `(tenant_id, merchant_id, payout_date, provider, payout_id, component)` / `toYYYYMM(payout_date)` | Fee, refund and dispute analytics by provider and month; a redelivered component collapses |
-| `payout_components_monthly` | `MergeTree`, filled by refreshable view `payout_components_monthly_refresh` (every 5 min, over `FINAL`) | `(tenant_id, merchant_id, month, provider, component, currency)` | Pre-aggregated waterfalls for reports |
+| `reconciliation_records` | `ReplacingMergeTree(run_seq)` | `(tenant_id, merchant_id, scope_id, record_key)` | Latest verdict per scope and record (a later live run replaces an earlier one, ordered by `as_of`) — match rates and variances |
+| `payout_state` | `ReplacingMergeTree(run_seq)` | `(tenant_id, merchant_id, scope_id, account_id, payout_id)` | Latest breakdown per scope and payout, all components in one row: waterfall and fee analytics by provider. CHECK: components + residual = payout |
+| `provider_accounts` | `ReplacingMergeTree(version)` | `(tenant_id, account_id)` | The provider of each account, from `platform.tenancy.v1` |
 | `exceptions_state` | `ReplacingMergeTree(version)` | `(tenant_id, merchant_id, exception_id)` / `toYYYYMM(opened_at)` | Exception volume, ageing, time-to-resolve |
 | `run_stats` | `ReplacingMergeTree` | `(tenant_id, scope_id, completed_at, run_id)` | Throughput and duration trends (also ops dashboards) |
 | `orders_state` | `ReplacingMergeTree(version)` | `(tenant_id, merchant_id, order_id)` / `toYYYYMM(placed_at)` | Latest state per order: sales, refunds, cohorts; carries the merchant's time zone and the order's business date in it (`placed_date`, M7.2) |
@@ -439,14 +439,14 @@ Fed by the `analytics` projector from events plus findings and results files (cl
 | `support_ticket_state` | `ReplacingMergeTree(version)` | `(tenant_id, merchant_id, ticket_id)` / `toYYYYMM(created_at)` | First response, resolution, SLA breaches, CSAT (times and scores only, no content) |
 | `stock_movement_fact` | `ReplacingMergeTree` | `(tenant_id, merchant_id, variant_id, occurred_at, movement_id)` | Stock movements and stock-outs (turnover needs on-hand snapshots, [OPEN] in WF-41) |
 
-DDL: [`db/nosql/clickhouse`](../../db/nosql/clickhouse). *Correction:* the first version made `payout_components_fact` (and `run_stats`) plain `MergeTree` tables with an insert-time `AggregatingMergeTree` view. Events are delivered at least once, so a redelivered component would have been counted again in the monthly totals, and an insert-time view can never take a row back. Every fact table now collapses on its event identity, every state table keeps the highest version, and every roll-up is a refreshable view recomputed from `FINAL`. A permanent negative-control test builds the naive insert-time roll-up and shows it reporting 5 orders and 42,000 gross for 2 orders and 15,000. Rows collapse only within one partition, so the partition column is one that never changes between versions (business date, payout date, placed, opened or created time).
+DDL: [`db/nosql/clickhouse`](../../db/nosql/clickhouse). *Correction:* the first version made the payout components (and `run_stats`) plain `MergeTree` tables with an insert-time `AggregatingMergeTree` view. Events are delivered at least once, so a redelivered component would have been counted again in the monthly totals, and an insert-time view can never take a row back. Every fact table now collapses on its event identity, every state table keeps the highest version, and every roll-up is a refreshable view recomputed from `FINAL`. A permanent negative-control test builds the naive insert-time roll-up and shows it reporting 5 orders and 42,000 gross for 2 orders and 15,000. *Second correction ([`0005_recon_facts.sql`](../../db/nosql/clickhouse/0005_recon_facts.sql)):* one row per payout component, keyed and partitioned by payout date, was wrong too. Every run explains an open payout again, so a component that a later run no longer has, or a payout whose date the provider moved, would have stayed and been counted. A payout is now one row that the latest run replaces whole (tested). Rows collapse only within one partition, so the partition column is one that never changes between versions (business date, payout date, placed, opened or created time).
 
 Queries over `ReplacingMergeTree` use `FINAL` or `argMax` patterns for exactness; dashboards tolerate projection lag (SLO in Part 04). Tenant isolation in ClickHouse: the query API connects with role `analytics_api` and sets `SQL_tenant_id` on every query; row policies on every table admit only that tenant, and a query without the setting fails rather than answering for all tenants (tested); the role is read-only, and the query API adds its own tenant filter as a second layer. The analytics query API never accepts raw SQL from clients.
 
 - **Runtime additions** ([`0004_analytics_runtime.sql`](../../db/nosql/clickhouse/0004_analytics_runtime.sql), with the service `services/analytics`):
   - `exception_events`, `support_ticket_events`: an exception's events carry no version, and a ticket's breach and score arrive in events of their own, so "the highest version wins" cannot be decided from one event. All events are kept, and the state row is computed from all of them.
   - `merchant_zones`, `role_bindings`: replicas from `platform.tenancy.v1`. Every version of a time zone is kept, so an order gets the zone in force when it was placed, however late either event is.
-  - `recon_run_state`: the counts of each completed live run. `record_reconciliation_state`, `payout_components_fact` and `run_stats` stay empty until `RunCompleted` names its results file, partitions and duration **[OPEN: contract]**.
+  - `recon_run_state`: the counts of each completed live run. The records and payouts come from the run's facts file, which `RunCompleted` names by URI and hash. `run_stats` stays empty until the event carries partitions and duration **[OPEN: contract]**.
   - `projector_parked`: records that could not be projected, with their bytes and a reason. `analytics_api` reads where and why, not the bytes.
   - `projector_progress`: how far each partition is, the source of "as of" on every report.
   - Role `analytics_projector`: reads, inserts and truncates the projections, and cannot change the schema.
@@ -464,6 +464,7 @@ s3://<bucket>/tenants/<tenant_id>/
   runs/<run_id>/partitions/<n>-<hash>.parquet
 ```
 
+- **Facts for analytics:** as built, a run's verdicts and payout breakdowns are NDJSON at `recon/<tenant_id>/facts/<hash>`, from the root of the store.
 - **Content hash ≠ file hash.** `snapshot_hash` is SHA-256 over a **canonical row encoding** (sorted rows, fixed field order, length-prefixed values), not over Parquet bytes, because Parquet output varies with writer library versions and compression settings. Determinism must not depend on a library upgrade.
 - Rows are sorted by `(record_kind, account_id, external_id, revision)` — the same order the engine needs, so reading is a merge, not a sort.
 - Buckets: versioning on, object lock (governance mode) for `snapshots/` and `open-items/` in production, public access blocked, SSE-KMS with a per-environment key.

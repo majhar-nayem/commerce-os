@@ -56,6 +56,7 @@ def _env(group: str, **change: str) -> dict[str, str]:
         "ANALYTICS_GATEWAY_TOKEN": "g" * 32,
         "ANALYTICS_SERVICE_TOKEN": "s" * 32,
         "ANALYTICS_HTTP_PORT": "18080",
+        "ANALYTICS_OBJECT_DIR": "/tmp",  # these worlds bring no files
         **change,
     }
 

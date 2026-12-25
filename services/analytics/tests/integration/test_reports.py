@@ -5,14 +5,14 @@ from __future__ import annotations
 import csv
 import io
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 from fastapi.testclient import TestClient
 from stack import Stack, login
-from synthetic import T0, Shop
+from synthetic import T0, Shop, payout, verdict
 
 from commerceos_analytics import api, config
 from commerceos_analytics.decode import TOPICS
@@ -154,8 +154,6 @@ def test_reconciliation_names_its_runs(stack: Stack, client: TestClient) -> None
     shop.exception("resolved", exception=shop.exception(amount=50), at=T0 + timedelta(hours=1))
     stack.projector.apply(shop.records)
     body = get(client, shop, viewer, "reconciliation").json()
-    assert "not available" in body["not_included"]  # said, never shown as zero
-    assert "not available" in get(client, shop, viewer, "reconciliation", format="csv").text
     rows = body["rows"]
     assert [(r["run_id"], r["items"], r["matched"], r["unmatched"]) for r in rows] == [
         (str(second), 100, 99, 1),
@@ -166,6 +164,94 @@ def test_reconciliation_names_its_runs(stack: Stack, client: TestClient) -> None
     assert [(r["kind"], r["status"], r["exceptions"], r["amount_minor"]) for r in rows] == [
         ("unmatched_order", "open", 1, "700"),
         ("unmatched_order", "resolved", 1, "50"),
+    ]
+
+
+def test_payouts_fees_and_match_rates(stack: Stack, client: TestClient) -> None:
+    shop, viewer, scope = Shop(), uuid.uuid4(), uuid.uuid4()
+    shop.zone("Asia/Dhaka")
+    shop.bind(viewer, "viewer")
+    psp, unknown = shop.account("stripe"), uuid.uuid4()
+    huge = 2**62
+    late = datetime(2026, 12, 31, 19, tzinfo=UTC)  # already January in Dhaka
+    shop.run(scope, facts=[verdict(psp, "1", "unmatched", amount=7), payout(psp, "po_1", {}, residual=7)])
+    second = shop.run(
+        scope,
+        at=T0 + timedelta(hours=1),
+        facts=[
+            verdict(psp, "1", "matched_with_variance", amount=7, variance=-2),
+            verdict(psp, "2", amount=huge),
+            verdict(psp, "3", amount=huge),
+            verdict(psp, "4", at=late),
+            verdict(psp, "5", kind="bank_statement_line", booked=date(2026, 12, 31)),  # a date is never shifted
+            payout(
+                psp, "po_1", {"capture": huge, "fee": -30, "refund": -5, "refund_failure": 5, "tax": -1}, residual=3
+            ),
+            payout(psp, "po_2", {"capture": 100, "dispute": -40, "dispute_reversal": 15}, day=date(2026, 12, 31)),
+            payout(psp, "po_3", {"capture": 1}, day=date(2027, 1, 1)),
+            payout(unknown, "po_4", {"fee": -9}),
+            payout(psp, "po_5", {}, residual=70) | {"status": "not_paid"},  # no money moved
+        ],
+    )
+    stack.put(shop)
+    stack.projector.apply(shop.records)
+
+    body = get(client, shop, viewer, "matching").json()
+    assert "missing" in body["not_included"]  # what older runs said, and never shown as zero
+    assert [tuple(r.values()) for r in body["rows"]] == [
+        (str(scope), "bank_statement_line", "BDT", "matched", 1, "1000", "0", str(second)),
+        (str(scope), "order", "BDT", "matched", 2, str(2 * huge), "0", str(second)),
+        (str(scope), "order", "BDT", "matched_with_variance", 1, "7", "-2", str(second)),
+    ]
+    rows = get(client, shop, viewer, "payouts").json()["rows"]
+    assert {r["scope_id"] for r in rows} == {str(scope)}
+    assert [tuple(r.values())[1:] for r in rows] == [
+        ("2026-12-10", "stripe", "po_1", "BDT", "residual", str(huge - 28), str(huge), "0", "-30", "0", "-1", "3",
+         str(second)),
+        ("2026-12-10", "unknown", "po_4", "BDT", "balanced", "-9", "0", "0", "-9", "0", "0", "0", str(second)),
+        ("2026-12-31", "stripe", "po_2", "BDT", "balanced", "75", "100", "0", "0", "-25", "0", "0", str(second)),
+    ]  # fmt: skip
+    rows = get(client, shop, viewer, "payout_components").json()["rows"]
+    assert {(r["provider"], r["component"]): (r["payouts"], r["amount_minor"]) for r in rows} == {
+        ("stripe", "capture"): (2, str(huge + 100)),
+        ("stripe", "dispute"): (1, "-40"),
+        ("stripe", "dispute_reversal"): (1, "15"),
+        ("stripe", "fee"): (1, "-30"),
+        ("stripe", "refund"): (1, "-5"),
+        ("stripe", "refund_failure"): (1, "5"),
+        ("stripe", "residual"): (1, "3"),
+        ("stripe", "tax"): (1, "-1"),
+        ("unknown", "fee"): (1, "-9"),
+    }
+
+
+def test_two_scopes_over_one_account_keep_their_own_verdicts(stack: Stack, client: TestClient) -> None:
+    """A shop's scope and a bank's scope may both read the provider's account, by rules of their own."""
+    shop, viewer = Shop(), uuid.uuid4()
+    shop.zone()
+    shop.bind(viewer, "viewer")
+    psp = shop.account("stripe")
+    orders, bank = sorted((uuid.uuid4(), uuid.uuid4()), key=str)
+    waiting = payout(psp, "po_1", {"capture": 10}) | {"status": "awaiting_deposit"}
+    shop.run(bank, facts=[verdict(psp, "1"), payout(psp, "po_1", {"capture": 10})])
+    shop.run(
+        orders,
+        at=T0 + timedelta(hours=1),
+        facts=[verdict(psp, "1", "matched_with_variance", variance=5), waiting],
+    )
+    stack.put(shop)
+    stack.projector.apply(shop.records)
+    rows = get(client, shop, viewer, "matching").json()["rows"]
+    assert [(r["scope_id"], r["outcome"], r["variance_minor"]) for r in rows] == [
+        (str(orders), "matched_with_variance", "5"),
+        (str(bank), "matched", "0"),
+    ]
+    rows = get(client, shop, viewer, "payouts").json()["rows"]
+    assert [(r["scope_id"], r["status"]) for r in rows] == [(str(orders), "awaiting_deposit"), (str(bank), "balanced")]
+    rows = get(client, shop, viewer, "payout_components").json()["rows"]
+    assert [(r["scope_id"], r["payouts"], r["amount_minor"]) for r in rows] == [
+        (str(orders), 1, "10"),
+        (str(bank), 1, "10"),
     ]
 
 
@@ -216,7 +302,10 @@ def test_the_row_policies_hold_without_the_apis_own_filter(stack: Stack) -> None
         s.bind(uuid.uuid4(), "admin")
         s.order()
         s.order(currency="???")
-        s.run(uuid.uuid4(), matched=1, unmatched=0)
+        account = s.account("stripe")
+        facts = [verdict(account, "1"), payout(account, "po_1", {"capture": 1})]
+        s.run(uuid.uuid4(), matched=1, unmatched=0, facts=facts)
+        stack.put(s)
         s.exception()
         s.ticket()
         s.checkout("started")
@@ -224,7 +313,8 @@ def test_the_row_policies_hold_without_the_apis_own_filter(stack: Stack) -> None
         stack.projector.apply(s.records)
     reading = connect(login("api"))
     tables = ("orders_state", "merchant_zones", "role_bindings", "recon_run_state", "projector_parked",
-              "exceptions_state", "support_ticket_state", "funnel_events", "stock_movement_fact")  # fmt: skip
+              "exceptions_state", "support_ticket_state", "funnel_events", "stock_movement_fact",
+              "reconciliation_records", "payout_state", "provider_accounts")  # fmt: skip
     for table in tables:
         query = f"SELECT DISTINCT tenant_id FROM {table}"
         assert reading.query(query, settings={"SQL_tenant_id": str(mine.tenant)}).result_rows == [(mine.tenant,)], table

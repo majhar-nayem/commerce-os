@@ -27,7 +27,7 @@ ROLES = frozenset(
 )
 
 # Who may read which report. No role in Part 05 §5.4 grants commerce analytics yet [OPEN: WF-41], so these are the
-# roles that already work with the same facts, and each can be replaced with ANALYTICS_ROLES_<REPORT>. The two
+# roles that already work with the same facts, and each can be replaced with ANALYTICS_ROLES_<REPORT>. The
 # reconciliation reports use the exceptions service's own read roles.
 _RECONCILIATION = frozenset({"viewer", "reconciler", "rule_author", "approver", "integrator", "admin"})
 DEFAULT_REPORT_ROLES: dict[str, frozenset[str]] = {
@@ -36,6 +36,9 @@ DEFAULT_REPORT_ROLES: dict[str, frozenset[str]] = {
     "support": frozenset({"admin", "support_lead"}),
     "stock": frozenset({"admin", "inventory_manager", "order_manager", "merchandiser"}),
     "reconciliation": _RECONCILIATION,
+    "matching": _RECONCILIATION,
+    "payouts": _RECONCILIATION,
+    "payout_components": _RECONCILIATION,
     "exceptions": _RECONCILIATION,
 }
 
@@ -61,6 +64,7 @@ class Config:
     projector_clickhouse: ClickHouse | None  # a login with the role analytics_projector (worker, all, rebuild)
     kafka_brokers: str
     kafka_group: str
+    object_dir: str  # the object store shared with recon, read only (worker, all)
     http_host: str
     http_port: int
     gateway_token: str = field(repr=False)  # empty only with the insecure flag
@@ -165,6 +169,7 @@ def load(env: Mapping[str, str], *, rebuild: bool = False) -> Config:
         projector_clickhouse=writing,
         kafka_brokers=get("ANALYTICS_KAFKA_BROKERS") if runs_projector else "",
         kafka_group=get("ANALYTICS_KAFKA_GROUP", "analytics.projector"),
+        object_dir=get("ANALYTICS_OBJECT_DIR") if runs_projector and not rebuild else "",
         http_host=get("ANALYTICS_HTTP_HOST", "127.0.0.1" if insecure else "0.0.0.0"),  # noqa: S104 - a container port
         http_port=integer("ANALYTICS_HTTP_PORT", "8080", 1, 65535),
         gateway_token=gateway,

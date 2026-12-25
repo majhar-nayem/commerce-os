@@ -56,11 +56,11 @@ def order(tenant, merchant, oid, *, total, refunded=0, status="placed", version=
 
 def test_every_table_and_view_is_created(ch):
     names = {r[0] for r in ch.query("SELECT name FROM system.tables WHERE database = currentDatabase()").result_rows}
-    assert {"record_reconciliation_state", "payout_components_fact", "payout_components_monthly",
-            "payout_components_monthly_refresh", "exceptions_state", "run_stats", "orders_state", "funnel_events",
+    assert {"reconciliation_records", "payout_state", "provider_accounts", "exceptions_state", "run_stats", "orders_state", "funnel_events",
             "support_ticket_state", "stock_movement_fact", "sales_daily", "sales_daily_refresh", "exception_events",
             "support_ticket_events", "recon_run_state", "merchant_zones", "role_bindings", "projector_parked",
             "projector_progress"} <= names
+    assert not {"record_reconciliation_state", "payout_components_fact", "payout_components_monthly"} & names
 
 
 def test_an_order_settles_on_its_latest_version_whatever_the_delivery_order(ch, tenant):
@@ -192,31 +192,55 @@ def test_stock_movements_are_counted_once(ch, tenant):
     assert got == (94, 5)
 
 
+PAYOUT_COLS = ["tenant_id", "merchant_id", "scope_id", "account_id", "payout_id", "payout_date", "currency", "status",
+               "amount_minor", "components", "residual_minor", "run_id", "run_seq"]
+
+
 def test_payout_components_roll_up_once_per_payout(ch, tenant):
-    m = uuid.uuid4()
-    cols = ["tenant_id", "merchant_id", "payout_date", "provider", "payout_id", "component", "amount_minor",
-            "currency", "event_id"]
-    rows = [[uuid.UUID(tenant), m, date(2026, 12, 3), "stripe", "po_1", "capture", 100000, "BDT", uuid.uuid4()],
-            [uuid.UUID(tenant), m, date(2026, 12, 3), "stripe", "po_1", "fee", -2900, "BDT", uuid.uuid4()],
-            [uuid.UUID(tenant), m, date(2026, 12, 17), "stripe", "po_2", "capture", 50000, "BDT", uuid.uuid4()],
-            [uuid.UUID(tenant), m, date(2026, 12, 17), "stripe", "po_2", "fee", -1450, "BDT", uuid.uuid4()]]
-    for r in rows + rows:                                                 # the whole feed replayed
-        ch.insert("payout_components_fact", [r], column_names=cols)
-    refresh(ch, "payout_components_monthly_refresh")
-    got = ch.query("SELECT component, amount_minor, payouts FROM payout_components_monthly WHERE tenant_id = {t:UUID} "
-                   "ORDER BY component", parameters={"t": tenant}).result_rows
-    assert got == [("capture", 150000, 2), ("fee", -4350, 2)]
+    """A payout is broken down again by later runs: the last breakdown counts, whole, and the earlier not at all."""
+    m, scope, account = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+
+    def row(payout, day, amount, components, residual, seq):
+        return [uuid.UUID(tenant), m, scope, account, payout, day, "BDT", "residual" if residual else "balanced", amount,
+                components, residual, uuid.uuid4(), seq]
+
+    rows = [row("po_1", date(2026, 12, 3), 97100, [("fee", -2900, 1)], 100000, 1),
+            row("po_1", date(2026, 12, 4), 97100, [("capture", 100000, 1), ("fee", -2900, 1)], 0, 2),
+            row("po_2", date(2026, 12, 17), 48550, [("capture", 50000, 1), ("fee", -1450, 1)], 0, 2)]
+    for r in rows[::-1] + rows:                                           # out of order, and replayed
+        ch.insert("payout_state", [r], column_names=PAYOUT_COLS)
+    got = ch.query("SELECT c.1, sum(c.2), count(), sum(residual_minor) FROM payout_state FINAL "
+                   "ARRAY JOIN components AS c WHERE tenant_id = {t:UUID} GROUP BY c.1 ORDER BY c.1",
+                   parameters={"t": tenant}).result_rows
+    assert got == [("capture", 150000, 2, 0), ("fee", -4350, 2, 0)]
+
+
+def test_a_payout_whose_parts_do_not_add_up_is_refused(ch, tenant):
+    """INV-R-2 in the read model, also where 64-bit sums would wrap around to the right answer."""
+    big = 2**63 - 1
+    for amount, components, residual in [(100, [("capture", 90, 1)], 0), (-2, [("a", big, 1), ("b", big, 1)], 0)]:
+        with pytest.raises(Exception, match="payout_exact"):
+            ch.insert("payout_state", [[uuid.UUID(tenant), *(uuid.uuid4() for _ in range(3)), "po_1", date(2026, 12, 3), "BDT",
+                                        "balanced", amount, components, residual, uuid.uuid4(), 1]],
+                      column_names=PAYOUT_COLS)
 
 
 def test_a_later_run_replaces_a_records_verdict(ch, tenant):
-    s = uuid.uuid4()
-    cols = ["tenant_id", "scope_id", "record_id", "business_date", "run_seq", "verdict", "amount_minor", "currency",
-            "age_days"]
-    for seq, verdict in [(2, "matched"), (1, "unmatched")]:              # the later run arrives first
-        ch.insert("record_reconciliation_state", [[uuid.UUID(tenant), s, "txn_1", date(2026, 12, 1), seq, verdict,
-                                                   5000, "BDT", 0]], column_names=cols)
-    assert ch.query("SELECT verdict FROM record_reconciliation_state FINAL WHERE tenant_id = {t:UUID}",
+    m, scope, account = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    cols = ["tenant_id", "merchant_id", "scope_id", "record_key", "kind", "account_id", "occurred_at", "booked_on", "outcome",
+            "amount_minor", "currency", "variance_minor", "run_id", "run_seq"]
+
+    def row(outcome, seq, at=T0, booked=None):
+        return [uuid.UUID(tenant), m, scope, "k1", "order", account, at, booked, outcome, 5000, "BDT", 0, uuid.uuid4(), seq]
+
+    # The later run arrives first, and the record's time was corrected into another month in between.
+    for r in (row("matched", 2, T0 + timedelta(days=40)), row("unmatched", 1)):
+        ch.insert("reconciliation_records", [r], column_names=cols)
+    assert ch.query("SELECT outcome FROM reconciliation_records FINAL WHERE tenant_id = {t:UUID}",
                     parameters={"t": tenant}).result_rows == [("matched",)]
+    for at, booked in ((None, None), (T0, date(2026, 12, 1))):            # one date, of one sort
+        with pytest.raises(Exception, match="one_date"):
+            ch.insert("reconciliation_records", [row("matched", 3, at, booked)], column_names=cols)
 
 
 def test_the_analytics_role_reads_one_tenant_and_fails_closed(ch, tenant):
