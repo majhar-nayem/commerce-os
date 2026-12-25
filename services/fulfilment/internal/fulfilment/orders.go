@@ -26,6 +26,7 @@ type SeenLine struct {
 // Seen is an order at one version.
 type Seen struct {
 	OrderID, MerchantID, Number, Status, ReservationID string
+	Asked                                              string // ship or pickup, the shopper's choice; "": not said
 	Lines                                              []SeenLine
 	Version                                            int64
 }
@@ -39,15 +40,15 @@ func (s *Service) See(ctx context.Context, tenantID string, o Seen) (applied boo
 	}
 	err = s.Store.InTenant(ctx, tenantID, func(tx store.Tx) error {
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO orders_seen (tenant_id, order_id, merchant_id, order_number, order_status, reservation_id, lines, version)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			INSERT INTO orders_seen (tenant_id, order_id, merchant_id, order_number, order_status, reservation_id, lines, version, asked_method)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''))
 			ON CONFLICT (tenant_id, order_id) DO UPDATE
 			   SET order_number = EXCLUDED.order_number, order_status = EXCLUDED.order_status, lines = EXCLUDED.lines,
-			       version = EXCLUDED.version,
+			       version = EXCLUDED.version, asked_method = coalesce(EXCLUDED.asked_method, orders_seen.asked_method),
 			       next_attempt_at = CASE WHEN orders_seen.planned_at IS NULL OR EXCLUDED.order_status IN ('cancellation_pending', 'cancelled')
 			                              THEN now() ELSE orders_seen.next_attempt_at END
 			 WHERE orders_seen.version < EXCLUDED.version AND orders_seen.merchant_id = EXCLUDED.merchant_id`,
-			tenantID, o.OrderID, o.MerchantID, o.Number, o.Status, o.ReservationID, string(raw), o.Version)
+			tenantID, o.OrderID, o.MerchantID, o.Number, o.Status, o.ReservationID, string(raw), o.Version, o.Asked)
 		applied = err == nil && tag.RowsAffected() == 1
 		return err
 	})
@@ -67,9 +68,9 @@ type seenRow struct {
 func lockSeen(ctx context.Context, tx store.Tx, id string) (o seenRow, err error) {
 	var raw []byte
 	err = tx.QueryRow(ctx, `SELECT order_id::text, merchant_id::text, order_number, order_status, reservation_id::text, lines, version, planned_at IS NOT NULL,
-		       coalesce(method, ''), coalesce(last_error_code, '')
+		       coalesce(asked_method, ''), coalesce(method, ''), coalesce(last_error_code, '')
 		  FROM orders_seen WHERE tenant_id = $1 AND order_id = $2::uuid FOR NO KEY UPDATE`, tx.TenantID, id).
-		Scan(&o.OrderID, &o.MerchantID, &o.Number, &o.Status, &o.ReservationID, &raw, &o.Version, &o.planned, &o.method, &o.problem)
+		Scan(&o.OrderID, &o.MerchantID, &o.Number, &o.Status, &o.ReservationID, &raw, &o.Version, &o.planned, &o.Asked, &o.method, &o.problem)
 	if err != nil {
 		return o, err
 	}
@@ -120,7 +121,7 @@ func (s *Service) plan(ctx context.Context, tenantID string, o seenRow, correlat
 	if !ok {
 		return &problem{code: "inventory.lines_mismatch"}
 	}
-	method, held, err := s.method(ctx, call, o)
+	method, held, err := s.method(ctx, call, o, plans)
 	if err != nil {
 		return err
 	}
@@ -149,13 +150,18 @@ func (s *Service) plan(ctx context.Context, tenantID string, o seenRow, correlat
 const (
 	heldErased    = "method.contact_erased"
 	heldNoAddress = "method.no_address"
+	heldNoStore   = "method.no_pickup_store"
 )
 
-// method decides whether an order is shipped or collected, the only place that does. Orders do not say
-// [OPEN: a field on the order, which would replace this]. An address means shipping. No address means only
-// that no shipping was asked for, and an erased contact not even that; inventory does not tell services which
-// locations offer pickup [OPEN], so both are held for staff. No answer decides nothing and is tried again.
-func (s *Service) method(ctx context.Context, call clients.Call, o seenRow) (method, held string, err error) {
+func held(code string) bool {
+	return code == heldErased || code == heldNoAddress || code == heldNoStore
+}
+
+// method decides whether an order is shipped or collected, the only place that does. The shopper's choice on
+// the order decides. An order that does not say is shipped if it has an address. A pickup needs all its units
+// at one store that offers it: the shopper goes to one counter. Whatever does not fit is held for staff, and
+// no answer decides nothing and is tried again.
+func (s *Service) method(ctx context.Context, call clients.Call, o seenRow, plans []locationPlan) (method, held string, err error) {
 	if o.method != "" {
 		return o.method, "", nil
 	}
@@ -165,10 +171,24 @@ func (s *Service) method(ctx context.Context, call clients.Call, o seenRow) (met
 		return "", "", stuck("orders", err)
 	case to.Erased:
 		return "", heldErased, nil
-	case !to.HasAddress:
+	case to.HasAddress && o.Asked != methodPickup:
+		return methodShip, "", nil
+	case o.Asked == methodShip:
 		return "", heldNoAddress, nil
 	}
-	return methodShip, "", nil
+	store := len(plans) == 1
+	if store {
+		if store, err = s.Inventory.OffersPickup(ctx, call, plans[0].location); err != nil {
+			return "", "", stuck("inventory", err)
+		}
+	}
+	switch {
+	case store:
+		return methodPickup, "", nil
+	case o.Asked == methodPickup:
+		return "", heldNoStore, nil
+	}
+	return "", heldNoAddress, nil
 }
 
 // hold stops trying: the order waits in the problem list for a person, or for a newer version of itself.
@@ -211,7 +231,7 @@ func (s *Service) ConfirmPickup(ctx context.Context, tenantID string, p Principa
 		switch {
 		case o.method == methodPickup && (o.planned || o.Status == placed):
 			return nil // a repeat learns how far it is
-		case !o.toPlan() || o.problem != heldErased && o.problem != heldNoAddress:
+		case !o.toPlan() || !held(o.problem):
 			return conflict("not_held", "the order does not wait for this decision")
 		}
 		decided = true

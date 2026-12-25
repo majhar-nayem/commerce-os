@@ -20,7 +20,7 @@ const id = "00000000-0000-7000-8000-00000000000"
 
 func record(t *testing.T, change func(*eventsv1.Envelope, *ordersv1.Order)) []byte {
 	t.Helper()
-	o := &ordersv1.Order{OrderId: id + "1", OrderNumber: "1001", MerchantId: id + "2", OrderStatus: "placed", ReservationId: id + "3", Version: 4,
+	o := &ordersv1.Order{OrderId: id + "1", OrderNumber: "1001", MerchantId: id + "2", OrderStatus: "placed", ReservationId: id + "3", Version: 4, FulfilmentMethod: "pickup",
 		Lines: []*ordersv1.OrderLine{{LineNo: 1, VariantId: id + "4", Sku: "SKU", Title: "Shirt", Quantity: 3, CancelledQuantity: 1},
 			{LineNo: 2, VariantId: id + "5", Quantity: 1, CancelledQuantity: 1}}}
 	env := &eventsv1.Envelope{Id: id + "9", Source: "orders", Type: "commerceos.orders.order.placed.v1", TenantId: id + "a", MerchantId: id + "2"}
@@ -39,7 +39,7 @@ func record(t *testing.T, change func(*eventsv1.Envelope, *ordersv1.Order)) []by
 
 func TestDecode(t *testing.T) {
 	tenant, o, ok, err := Decode(record(t, nil))
-	want := fulfilment.Seen{OrderID: id + "1", MerchantID: id + "2", Number: "1001", Status: "placed", ReservationID: id + "3", Version: 4,
+	want := fulfilment.Seen{OrderID: id + "1", MerchantID: id + "2", Number: "1001", Status: "placed", ReservationID: id + "3", Version: 4, Asked: "pickup",
 		Lines: []fulfilment.SeenLine{{LineNo: 1, VariantID: id + "4", SKU: "SKU", Title: "Shirt", Quantity: 2}}} // cancelled units are left out
 	if err != nil || !ok || tenant != id+"a" || !reflect.DeepEqual(o, want) {
 		t.Fatalf("got %s %+v %v %v", tenant, o, ok, err)
@@ -55,6 +55,7 @@ func TestDecode(t *testing.T) {
 		"bad payload":      func(e *eventsv1.Envelope, _ *ordersv1.Order) { e.Data = []byte{0xff} },
 		"no reservation":   func(_ *eventsv1.Envelope, o *ordersv1.Order) { o.ReservationId = "" },
 		"unknown status":   func(_ *eventsv1.Envelope, o *ordersv1.Order) { o.OrderStatus = "lost" },
+		"unknown method":   func(_ *eventsv1.Envelope, o *ordersv1.Order) { o.FulfilmentMethod = "drone" },
 		"no version":       func(_ *eventsv1.Envelope, o *ordersv1.Order) { o.Version = 0 },
 		"a line twice":     func(_ *eventsv1.Envelope, o *ordersv1.Order) { o.Lines[1].LineNo = 1 },
 		"over-cancelled":   func(_ *eventsv1.Envelope, o *ordersv1.Order) { o.Lines[0].CancelledQuantity = 4 },

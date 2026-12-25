@@ -40,6 +40,9 @@ var types = []string{
 
 var statuses = []string{"placed", "cancellation_pending", "cancelled", "completed"}
 
+// What the shopper chose. Empty: the order does not say.
+var methods = []string{"", "ship", "pickup"}
+
 // ErrMalformed marks an event that can never apply.
 var ErrMalformed = errors.New("malformed order event")
 
@@ -73,7 +76,7 @@ func Decode(value []byte) (tenantID string, o fulfilment.Seen, ok bool, err erro
 		}
 		*id.to = u.String()
 	}
-	o.Number, o.Status, o.Version = m.GetOrderNumber(), m.GetOrderStatus(), m.GetVersion()
+	o.Number, o.Status, o.Version, o.Asked = m.GetOrderNumber(), m.GetOrderStatus(), m.GetVersion(), m.GetFulfilmentMethod()
 	switch {
 	case !strings.EqualFold(env.GetMerchantId(), o.MerchantID):
 		return bad("the order's merchant is not the envelope's")
@@ -81,6 +84,8 @@ func Decode(value []byte) (tenantID string, o fulfilment.Seen, ok bool, err erro
 		return bad("order number")
 	case !slices.Contains(statuses, o.Status):
 		return bad("unknown order status")
+	case !slices.Contains(methods, o.Asked):
+		return bad("unknown fulfilment method")
 	case o.Version < 1:
 		return bad("version below 1")
 	}

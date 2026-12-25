@@ -53,6 +53,7 @@ func conflict(code, format string, args ...any) *Error {
 // Inventory is what fulfilment asks of inventory.
 type Inventory interface {
 	Reservation(ctx context.Context, c clients.Call, id string) (clients.Reservation, error)
+	OffersPickup(ctx context.Context, c clients.Call, locationID string) (bool, error)
 	Ship(ctx context.Context, c clients.Call, reservationID, orderID, ref string, lines []clients.ShipLine) error
 }
 

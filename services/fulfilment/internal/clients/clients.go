@@ -115,6 +115,14 @@ type Reservation struct {
 	Lines      []ReservationLine `json:"lines"`
 }
 
+// Location is the part of inventory's stock location that fulfilment uses.
+type Location struct {
+	ID            string `json:"id"`
+	MerchantID    string `json:"merchant_id"`
+	PickupEnabled *bool  `json:"pickup_enabled"`
+	Status        string `json:"status"` // active or inactive
+}
+
 // ShipLine is stock leaving for a parcel or a collection.
 type ShipLine struct {
 	StockItemID string `json:"stock_item_id"`
@@ -134,6 +142,18 @@ func (i *Inventory) Reservation(ctx context.Context, c Call, id string) (Reserva
 		return r, fmt.Errorf("inventory: answered about another reservation")
 	}
 	return r, nil
+}
+
+// OffersPickup says whether shoppers of this merchant can collect goods at a location now.
+func (i *Inventory) OffersPickup(ctx context.Context, c Call, id string) (bool, error) {
+	var l Location
+	if err := i.do(ctx, c, http.MethodGet, "/internal/v1/locations/"+id, nil, &l); err != nil {
+		return false, err
+	}
+	if l.ID != id || l.MerchantID != c.MerchantID || l.PickupEnabled == nil {
+		return false, fmt.Errorf("inventory: unexpected answer about a location")
+	}
+	return *l.PickupEnabled && l.Status == "active", nil
 }
 
 // Ship takes units off the shelf, once per reference however often it is called.
