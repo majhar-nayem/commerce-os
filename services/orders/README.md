@@ -80,7 +80,8 @@ Storefront (`/v1/storefront`, signed-in shoppers): `GET orders`, `GET orders/{id
 Internal (`/internal/v1`, service token and `X-Caller-Service`): `POST orders` and
 `GET orders/by-checkout/{id}` (checkout), `GET orders/{id}` and `GET orders/{id}/contact` (fulfilment,
 dispatcher, support), `POST orders/{id}/shipments` (fulfilment). Support also sends `X-Merchant-Id`, and
-sees only that merchant's orders.
+sees only that merchant's orders, each with its refunds per tender, returns and
+cancellation, as codes, amounts and dates: nobody's typed reasons.
 
 Creating a return or a refund needs an `Idempotency-Key`.
 

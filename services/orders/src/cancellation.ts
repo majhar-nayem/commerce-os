@@ -70,6 +70,7 @@ export async function stockAnswered(tx: Tx, t: Trace, o: Order, out: "released" 
   if (out === "already_shipped" || fulfilled(o)) {
     await tx.query(`UPDATE order_cancellations SET status = 'refused', refusal_code = 'already_shipped', finished_at = now() WHERE order_id = $1::uuid`, [o.id]);
     await note(tx, o.id, "cancellation_refused", SYSTEM, { code: "already_shipped" });
+    await events.cancellationRefused(tx, t, o, "already_shipped");
     return;
   }
   await tx.query(`UPDATE order_cancellations SET status = 'settling' WHERE order_id = $1::uuid`, [o.id]);

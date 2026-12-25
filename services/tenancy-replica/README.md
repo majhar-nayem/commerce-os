@@ -29,7 +29,8 @@ per service is safe.
 - **An event the tables refuse waits.** It means this service's migrations are behind platform's, and
   skipping it could leave a suspended merchant active. The instance turns unhealthy and tries again until
   the migration has run. Meanwhile nothing else reaches this service either, other tenants' revocations
-  included, so run the services' migrations before platform sends new values. Only events that cannot be read at all are skipped, with an error in the log.
+  included, so run the services' migrations before platform sends new values. Only events that cannot be
+  read at all are skipped, with an error in the log.
 - **A topic created again is read from its start.** The position belongs to Kafka's topic ID. A broker that
   gives topics no ID cannot tell, so clear `replica_positions` after replacing the topic there.
 
@@ -46,8 +47,8 @@ there.
 | `TENANCY_REPLICA_HTTP_ADDR` | `/healthz` and `/readyz`; default `:8080` |
 
 `/readyz` fails when for 30 seconds nothing was applied and no check passed: the instance is a member of its
-group, and broker and database answer. The
-process is not ready before its first check, and must be restarted when it exits, as Kubernetes does.
+group, and broker and database answer. The process is not ready before its first check, and must be restarted
+when it exits, as Kubernetes does.
 
 ## Tests
 

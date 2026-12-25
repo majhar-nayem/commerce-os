@@ -108,6 +108,8 @@ export const orderPlaced = (tx: Tx, t: Trace, o: Order) => emit(tx, t, o.merchan
 export const orderUpdated = (tx: Tx, t: Trace, o: Order) => emit(tx, t, o.merchant_id, o.id, "order.updated", E.OrderUpdatedSchema, { order: orderMessage(o) });
 export const orderCancelled = (tx: Tx, t: Trace, o: Order, reasonCode: string) =>
   emit(tx, t, o.merchant_id, o.id, "order.cancelled", E.OrderCancelledSchema, { order: orderMessage(o), reasonCode });
+export const cancellationRefused = (tx: Tx, t: Trace, o: Order, reasonCode: string) =>
+  emit(tx, t, o.merchant_id, o.id, "cancellation.refused", E.CancellationRefusedSchema, { orderId: o.id, reasonCode });
 export const orderCompleted = (tx: Tx, t: Trace, o: Order) => emit(tx, t, o.merchant_id, o.id, "order.completed", E.OrderCompletedSchema, { order: orderMessage(o) });
 
 const RETURNS = {

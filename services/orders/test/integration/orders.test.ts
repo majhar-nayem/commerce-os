@@ -166,6 +166,7 @@ const EVENTS: Record<string, DescMessage> = {
   "commerceos.orders.order.placed.v1": OE.OrderPlacedSchema,
   "commerceos.orders.order.updated.v1": OE.OrderUpdatedSchema,
   "commerceos.orders.order.cancelled.v1": OE.OrderCancelledSchema,
+  "commerceos.orders.cancellation.refused.v1": OE.CancellationRefusedSchema,
   "commerceos.orders.order.completed.v1": OE.OrderCompletedSchema,
   "commerceos.orders.return.requested.v1": OE.ReturnRequestedSchema,
   "commerceos.orders.return.approved.v1": OE.ReturnApprovedSchema,
@@ -515,6 +516,8 @@ describe("cancellation (S5)", () => {
     Object.assign(fakes.reservations.get(p.reservation) ?? {}, { shipped: true });
     await work();
     expect(await detail(p.id)).toMatchObject({ order_status: "placed", cancellation: { status: "refused", refusal_code: "already_shipped" } });
+    // Whoever asked was told yes, so the later no is an event of its own.
+    expect(await outbox(p.id, "cancellation.refused.v1")).toHaveLength(1);
     expect((await ship(p.id, [[1, 2]])).status).toBe(200);
     expect((await shop(ALICE, "POST", `/v1/storefront/orders/${p.id}/cancel`)).body.code).toBe("already_shipped");
   });
@@ -612,6 +615,27 @@ describe("refunds (INV-O-3, INV-O-5)", () => {
     await consume(onPayment, done);
     expect(await detail(p.id)).toMatchObject({ refunds: [{ status: "succeeded" }], tenders: [{ refunded_minor: "1000" }] });
     expect(await outbox(p.id, "refund.completed.v1")).toHaveLength(1);
+  });
+
+  it("shows support what became of refunds, returns and a cancellation, without anyone's words", async () => {
+    const read = async (service: string, id: string) =>
+      (await call("GET", `/internal/v1/orders/${id}`, { authorization: `Bearer ${SERVICE}`, "x-tenant-id": T, "x-caller-service": service, "x-merchant-id": M })).body;
+    const p = await place({ captured: true });
+    await ask(AGENT, p.id, 1_000n);
+    await ship(p.id, [[1, 1]]);
+    await consume(onCommand, record("commerceos.orders.command.create_return.v1", "support", OC.CreateReturnSchema, { orderId: p.id, requestedBy: AGENT, lines: [{ lineNo: 1, quantity: 1 }], method: "drop_off", reason: "call me on 0170" }));
+    const seen = await read("support", p.id);
+    const own = await detail(p.id);
+    expect(Object.keys(seen.refunds[0]).sort()).toEqual(["allocations", "amount_minor", "created_at", "destination", "id", "requires_approval", "return_id", "source", "status"]);
+    expect(seen.refunds[0]).toMatchObject({ id: own.refunds[0].id, status: own.refunds[0].status, allocations: [{ tender_index: own.refunds[0].allocations[0].tender_index, amount_minor: "1000" }] });
+    expect(Object.keys(seen.returns[0]).sort()).toEqual(["closed_at", "id", "lines", "method", "requested_at", "resolution", "status"]);
+    expect(seen.returns[0]).toMatchObject({ id: own.returns[0].id, status: "requested", lines: [{ line_no: 1, quantity: 1, received_qty: 0 }] });
+    expect(JSON.stringify(seen)).not.toContain("call me on");
+    expect(await read("fulfilment", p.id)).not.toHaveProperty("refunds");
+
+    const q = await place();
+    await staff(MANAGER, "POST", `/v1/orders/${q.id}/cancel`);
+    expect((await read("support", q.id)).cancellation).toEqual({ status: "requested", reason_code: expect.any(String), refusal_code: null, requested_at: expect.any(String), finished_at: null });
   });
 
   it("only the payment that was asked can answer for a refund", async () => {

@@ -225,6 +225,11 @@ export function buildApi(d: ApiDeps) {
     return reply.send(await tx(p, (t) => wf.getException(t, p, req.params.id.toLowerCase())));
   });
 
+  app.get("/v1/exceptions/:id/summary", async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+    const p = who(req);
+    return reply.send(await tx(p, (t) => wf.getSummary(t, p, req.params.id.toLowerCase())));
+  });
+
   app.post("/v1/exceptions/:id/assign", { schema: { body: schemas.assign } }, async (req: Body<{ assignee_user_id: string; version: number }>, reply) => {
     const p = who(req);
     return reply.send(await tx(p, (t) => wf.assign(t, p, req.params.id.toLowerCase(), req.body)));

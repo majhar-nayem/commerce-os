@@ -62,6 +62,8 @@ export function isEngineKind(kind: ResolutionKind): kind is EngineKind {
 
 /** Roles, as recon names them; the role bindings come from the tenancy replica. */
 export const READ_ROLES = ["viewer", "reconciler", "rule_author", "approver", "integrator", "admin"];
+/** Who may read an exception's summary: support answers customers with it (SUP-1), and sees no more. */
+export const SUMMARY_ROLES = [...READ_ROLES, "support_agent", "support_lead"];
 export const WORK_ROLES = ["reconciler", "approver", "admin"];
 /** Who may approve, and who may record a directive in recon (its DirectiveRoles). */
 export const APPROVER_ROLES = ["approver", "admin"];

@@ -32,6 +32,7 @@ const RECONCILER = uuidv7();
 const APPROVER = uuidv7();
 const ADMIN = uuidv7();
 const VIEWER = uuidv7();
+const SUPPORT = uuidv7();
 const OUTSIDER = uuidv7();
 const API_KEY = uuidv7();
 const ACCOUNT = uuidv7();
@@ -247,6 +248,7 @@ beforeAll(async () => {
     ["user", APPROVER, "approver"],
     ["user", ADMIN, "admin"],
     ["user", VIEWER, "viewer"],
+    ["user", SUPPORT, "support_agent"],
     ["api_key", API_KEY, "integrator"],
   ]) {
     await admin.query(
@@ -341,6 +343,22 @@ describe("workflow API", () => {
     expect((await call("GET", `/v1/exceptions/${id}`, { type: "api_key", id: API_KEY })).status).toBe(200);
     expect((await call("GET", `/v1/exceptions/${id}`, user(OUTSIDER))).status).toBe(404);
     expect((await call("GET", `/v1/exceptions/${id}`, { ...user(APPROVER), tenant: OTHER_TENANT })).status).toBe(404);
+  });
+
+  it("support reads a summary, and nothing of the work on it", async () => {
+    const { id } = await exceptionOf(S, A);
+    const url = `/v1/exceptions/${id}`;
+    const full = (await call("GET", url, user(VIEWER))).body?.exception;
+    const res = await call("GET", `${url}/summary`, user(SUPPORT));
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body ?? {}).sort()).toEqual(["amount", "closed_at", "id", "merchant_id", "opened_at", "severity", "status", "type"]);
+    expect(res.body).toMatchObject({ id, merchant_id: M, status: full.status, amount: full.amount });
+    expect((await call("GET", `${url}/summary`, user(VIEWER))).status).toBe(200);
+    expect((await call("GET", url, user(SUPPORT))).status).toBe(404);
+    expect((await call("GET", `/v1/exceptions?merchant_id=${M}`, user(SUPPORT))).status).toBe(404);
+    expect((await call("POST", `${url}/start`, user(SUPPORT), { version: full.version })).status).toBe(404);
+    expect((await call("GET", `${url}/summary`, user(OUTSIDER))).status).toBe(404);
+    expect((await call("GET", `${url}/summary`, { ...user(SUPPORT), tenant: OTHER_TENANT })).status).toBe(404);
   });
 
   it("refuses callers that did not come through the gateway", async () => {
