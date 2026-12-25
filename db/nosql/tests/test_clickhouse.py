@@ -58,7 +58,9 @@ def test_every_table_and_view_is_created(ch):
     names = {r[0] for r in ch.query("SELECT name FROM system.tables WHERE database = currentDatabase()").result_rows}
     assert {"record_reconciliation_state", "payout_components_fact", "payout_components_monthly",
             "payout_components_monthly_refresh", "exceptions_state", "run_stats", "orders_state", "funnel_events",
-            "support_ticket_state", "stock_movement_fact", "sales_daily", "sales_daily_refresh"} <= names
+            "support_ticket_state", "stock_movement_fact", "sales_daily", "sales_daily_refresh", "exception_events",
+            "support_ticket_events", "recon_run_state", "merchant_zones", "role_bindings", "projector_parked",
+            "projector_progress"} <= names
 
 
 def test_an_order_settles_on_its_latest_version_whatever_the_delivery_order(ch, tenant):

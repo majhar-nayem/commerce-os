@@ -44,6 +44,10 @@ outbox ──► fulfilment.v1
 - **Click and collect.** `ready` sets the deadline and a code. Staff type the shopper's code or check an
   ID. A pickup whose deadline passes while it is being handed over is still collected.
 
+Merchants and roles come from platform through `services/tenancy-replica`: run one instance next to this
+service, with `TENANCY_REPLICA_SERVICE=fulfilment` and a `svc_maintenance` login to this database. Without it
+nobody has a role here, and no order can be planned.
+
 ## What protects what
 
 | Rule | Where |
@@ -135,7 +139,5 @@ real services' code. It has not run against a Kafka broker, the real neighbours 
   of labels need it, and an S3 adapter.
 - **A carrier that refuses to void a label of a cancelled order** means the goods may be travelling. It is
   logged as an error and stays in the problem list; tracking of such a parcel is kept but moves nothing.
-- **Nothing fills the tenancy replica yet**, as in payments: without a projector for platform's events
-  there are no merchants or roles, so the service cannot be deployed by itself.
 - **A returned parcel** (`returned_to_sender`) is only shown; restocking it is a person's job.
 - **One service token for all callers**, and HTTP instead of gRPC as Part 05 states.
