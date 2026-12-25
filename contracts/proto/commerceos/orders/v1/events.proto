@@ -210,6 +210,13 @@ message StoreCreditIssued {
   string currency = 5;
 }
 
+// commerceos.orders.cancellation.refused.v1: a cancellation that was accepted will not happen, because
+// inventory answered that something had left. An order has at most one cancellation, so order_id names it.
+message CancellationRefused {
+  string order_id = 1;
+  string reason_code = 2;
+}
+
 // commerceos.orders.command.refused.v1: a command from orders.commands.v1 changed nothing and never will.
 message CommandRefused {
   // The command's envelope ID.

@@ -1604,6 +1604,60 @@ func (x *StoreCreditIssued) GetCurrency() string {
 	return ""
 }
 
+// commerceos.orders.cancellation.refused.v1: a cancellation that was accepted will not happen, because
+// inventory answered that something had left. An order has at most one cancellation, so order_id names it.
+type CancellationRefused struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	ReasonCode    string                 `protobuf:"bytes,2,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancellationRefused) Reset() {
+	*x = CancellationRefused{}
+	mi := &file_commerceos_orders_v1_events_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancellationRefused) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancellationRefused) ProtoMessage() {}
+
+func (x *CancellationRefused) ProtoReflect() protoreflect.Message {
+	mi := &file_commerceos_orders_v1_events_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancellationRefused.ProtoReflect.Descriptor instead.
+func (*CancellationRefused) Descriptor() ([]byte, []int) {
+	return file_commerceos_orders_v1_events_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *CancellationRefused) GetOrderId() string {
+	if x != nil {
+		return x.OrderId
+	}
+	return ""
+}
+
+func (x *CancellationRefused) GetReasonCode() string {
+	if x != nil {
+		return x.ReasonCode
+	}
+	return ""
+}
+
 // commerceos.orders.command.refused.v1: a command from orders.commands.v1 changed nothing and never will.
 type CommandRefused struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1620,7 +1674,7 @@ type CommandRefused struct {
 
 func (x *CommandRefused) Reset() {
 	*x = CommandRefused{}
-	mi := &file_commerceos_orders_v1_events_proto_msgTypes[22]
+	mi := &file_commerceos_orders_v1_events_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1632,7 +1686,7 @@ func (x *CommandRefused) String() string {
 func (*CommandRefused) ProtoMessage() {}
 
 func (x *CommandRefused) ProtoReflect() protoreflect.Message {
-	mi := &file_commerceos_orders_v1_events_proto_msgTypes[22]
+	mi := &file_commerceos_orders_v1_events_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1645,7 +1699,7 @@ func (x *CommandRefused) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandRefused.ProtoReflect.Descriptor instead.
 func (*CommandRefused) Descriptor() ([]byte, []int) {
-	return file_commerceos_orders_v1_events_proto_rawDescGZIP(), []int{22}
+	return file_commerceos_orders_v1_events_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CommandRefused) GetCommandId() string {
@@ -1818,7 +1872,11 @@ const file_commerceos_orders_v1_events_proto_rawDesc = "" +
 	"\vcustomer_id\x18\x03 \x01(\tR\n" +
 	"customerId\x12!\n" +
 	"\famount_minor\x18\x04 \x01(\x03R\vamountMinor\x12\x1a\n" +
-	"\bcurrency\x18\x05 \x01(\tR\bcurrency\"\xab\x01\n" +
+	"\bcurrency\x18\x05 \x01(\tR\bcurrency\"Q\n" +
+	"\x13CancellationRefused\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x1f\n" +
+	"\vreason_code\x18\x02 \x01(\tR\n" +
+	"reasonCode\"\xab\x01\n" +
 	"\x0eCommandRefused\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12!\n" +
@@ -1840,7 +1898,7 @@ func file_commerceos_orders_v1_events_proto_rawDescGZIP() []byte {
 	return file_commerceos_orders_v1_events_proto_rawDescData
 }
 
-var file_commerceos_orders_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_commerceos_orders_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_commerceos_orders_v1_events_proto_goTypes = []any{
 	(*OrderLine)(nil),             // 0: commerceos.orders.v1.OrderLine
 	(*Tender)(nil),                // 1: commerceos.orders.v1.Tender
@@ -1864,13 +1922,14 @@ var file_commerceos_orders_v1_events_proto_goTypes = []any{
 	(*OrderRefundCompleted)(nil),  // 19: commerceos.orders.v1.OrderRefundCompleted
 	(*OrderRefundFailed)(nil),     // 20: commerceos.orders.v1.OrderRefundFailed
 	(*StoreCreditIssued)(nil),     // 21: commerceos.orders.v1.StoreCreditIssued
-	(*CommandRefused)(nil),        // 22: commerceos.orders.v1.CommandRefused
-	(*timestamppb.Timestamp)(nil), // 23: google.protobuf.Timestamp
+	(*CancellationRefused)(nil),   // 22: commerceos.orders.v1.CancellationRefused
+	(*CommandRefused)(nil),        // 23: commerceos.orders.v1.CommandRefused
+	(*timestamppb.Timestamp)(nil), // 24: google.protobuf.Timestamp
 }
 var file_commerceos_orders_v1_events_proto_depIdxs = []int32{
 	0,  // 0: commerceos.orders.v1.Order.lines:type_name -> commerceos.orders.v1.OrderLine
 	1,  // 1: commerceos.orders.v1.Order.tenders:type_name -> commerceos.orders.v1.Tender
-	23, // 2: commerceos.orders.v1.Order.placed_at:type_name -> google.protobuf.Timestamp
+	24, // 2: commerceos.orders.v1.Order.placed_at:type_name -> google.protobuf.Timestamp
 	2,  // 3: commerceos.orders.v1.OrderPlaced.order:type_name -> commerceos.orders.v1.Order
 	2,  // 4: commerceos.orders.v1.OrderUpdated.order:type_name -> commerceos.orders.v1.Order
 	2,  // 5: commerceos.orders.v1.OrderCancelled.order:type_name -> commerceos.orders.v1.Order
@@ -1905,7 +1964,7 @@ func file_commerceos_orders_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_commerceos_orders_v1_events_proto_rawDesc), len(file_commerceos_orders_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

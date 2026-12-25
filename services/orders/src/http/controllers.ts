@@ -19,7 +19,7 @@ import { approveRefund, refundable, rejectRefund, requestRefund, requireUser, re
 import { approveReturn, createReturn, inspectReturn, receiveReturn, rejectReturn, settleReturn, windowEnds } from "../returns.js";
 import * as S from "../schemas.js";
 import { recordShipment, retryCapture } from "../shipments.js";
-import { capturesOf, failedCaptures, loadOrder, lockOrder, pendingRefunds, refundsOf, returnsOf, type Order, type Return } from "../store.js";
+import { capturesOf, failedCaptures, loadOrder, lockOrder, pendingRefunds, refundsOf, returnsOf, type Order, type Refund, type Return } from "../store.js";
 import { Customer, Id, Service, Who, Zod, type SignedIn } from "./context.js";
 
 export const DEPS = Symbol("deps");
@@ -368,6 +368,30 @@ function only(s: ServiceCaller, ...allowed: string[]): void {
   }
 }
 
+// What support shows as evidence: codes, amounts and dates. Reasons are free text that a shopper or a
+// member of staff typed, may hold personal data, and are not cleared by an erasure, so they stay here.
+const evidenceRefund = (r: Refund) => ({
+  id: r.id,
+  source: r.source,
+  return_id: r.return_id,
+  destination: r.destination,
+  amount_minor: r.amount_minor,
+  requires_approval: r.requires_approval,
+  status: r.status,
+  created_at: r.created_at,
+  allocations: r.allocations.map(({ id, tender_index, amount_minor, status, failure_code, outcome_unknown_at }) => ({ id, tender_index, amount_minor, status, failure_code, outcome_unknown_at })),
+});
+
+const evidenceReturn = (r: Return) => ({
+  id: r.id,
+  status: r.status,
+  method: r.method,
+  resolution: r.resolution,
+  requested_at: r.requested_at,
+  closed_at: r.closed_at,
+  lines: r.lines.map(({ line_no, quantity, received_qty }) => ({ line_no, quantity, received_qty })),
+});
+
 @Controller("internal/v1")
 export class InternalController extends Base {
   @Post("orders")
@@ -387,7 +411,20 @@ export class InternalController extends Base {
   @Get("orders/:id")
   get(@Service() s: ServiceCaller, @Param("id", ORDER) id: string, @Headers("x-merchant-id") merchant: string | undefined) {
     only(s, "fulfilment", "dispatcher", "support");
-    return this.read(s, (tx) => this.seen(tx, s, id, merchant));
+    return this.read(s, async (tx) => {
+      const o = await this.seen(tx, s, id, merchant);
+      if (s.service !== "support") {
+        return o;
+      }
+      // The evidence panel shows what became of each refund, on each tender (WF-36).
+      const c = await loadCancellation(tx, id);
+      return {
+        ...o,
+        refunds: (await refundsOf(tx, id)).map(evidenceRefund),
+        returns: (await returnsOf(tx, id)).map(evidenceReturn),
+        cancellation: c === undefined ? null : { status: c.status, reason_code: c.reason_code, refusal_code: c.refusal_code, requested_at: c.requested_at, finished_at: c.finished_at },
+      };
+    });
   }
 
   /** Support acts for one merchant's staff, so it names the merchant; another merchant's order is not there. */

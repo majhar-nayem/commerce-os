@@ -16,7 +16,7 @@ import { toJSON as moneyJSON } from "@commerceos/money";
 import { constraintOf, sqlState, type Tx } from "@commerceos/runtime";
 import { appendOutbox, event, EventType, type Meta, type OutboxRow } from "./events.js";
 import type { SubjectRef } from "./findings.js";
-import { APPROVER_ROLES, isEngineKind, READ_ROLES, UUID_RE, WORK_ROLES, type Principal, type ResolutionKind } from "./model.js";
+import { APPROVER_ROLES, isEngineKind, READ_ROLES, SUMMARY_ROLES, UUID_RE, WORK_ROLES, type Principal, type ResolutionKind } from "./model.js";
 import { InvalidError, needsApproval, validateProposal, type ProposalInput } from "./proposal.js";
 import { hasRole, merchantPolicy, recordTransitions } from "./store.js";
 
@@ -152,16 +152,31 @@ async function requireWriter(tx: Tx, p: Principal, merchantID: string, roles: re
 }
 
 /** Loads an exception the caller may read (404 otherwise, so ids do not leak), optionally locked. */
-async function loadException(tx: Tx, p: Principal, id: string, lock: boolean): Promise<ExceptionRow> {
+async function loadException(tx: Tx, p: Principal, id: string, lock: boolean, roles: readonly string[] = READ_ROLES): Promise<ExceptionRow> {
   if (!UUID_RE.test(id)) {
     throw notFound("exception");
   }
   const res = await tx.query<ExceptionRow>(`SELECT ${EXC_COLS} FROM exceptions WHERE id = $1::uuid${lock ? " FOR UPDATE" : ""}`, [id]);
   const row = res.rows[0];
-  if (row === undefined || !(await hasRole(tx, p.type, p.id, row.merchant_id, READ_ROLES))) {
+  if (row === undefined || !(await hasRole(tx, p.type, p.id, row.merchant_id, roles))) {
     throw notFound("exception");
   }
   return row;
+}
+
+/** What became of a problem, without the work on it: no comments, notes, evidence or resolutions. */
+export async function getSummary(tx: Tx, p: Principal, id: string): Promise<Record<string, unknown>> {
+  const r = await loadException(tx, p, id, false, SUMMARY_ROLES);
+  return {
+    id: r.id,
+    merchant_id: r.merchant_id,
+    type: r.type,
+    severity: r.severity,
+    status: r.status,
+    amount: moneyJSON({ minor: r.amount_minor, currency: r.currency }),
+    opened_at: r.opened_at,
+    closed_at: r.closed_at,
+  };
 }
 
 function checkVersion(current: bigint, version: number, body: () => Record<string, unknown>): void {
