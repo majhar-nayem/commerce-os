@@ -58,7 +58,12 @@ func run(log *slog.Logger) error {
 			if err != nil {
 				return err
 			}
-			defer cons.Close()
+			defer func() {
+				// A failed start returns with the indexer still running: stop it before its client closes.
+				stop()
+				wg.Wait()
+				cons.CloseAllowingRebalance() // Close would wait forever for the last poll's rebalance block
+			}()
 			x := &indexer.Indexer{Client: allowRebalance{cons}, Index: osClient, Log: log}
 			// The indexer owns the index's setup and waits for the cluster instead of failing the pod;
 			// in "all" mode the API starts meanwhile (product pages do not need search).
