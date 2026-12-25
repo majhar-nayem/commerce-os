@@ -8,6 +8,7 @@ use (
 	./libs/go/recon
 	./libs/go/records
 	./services/catalog
+	./services/dispatcher
 	./services/ingestion
 	./services/inventory
 	./services/payments

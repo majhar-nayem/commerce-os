@@ -2,6 +2,7 @@
 -- superuser with a tenant context; privilege checks switch to the application role.
 SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
 SELECT ensure_monthly_partitions('customer_messages', 'timestamptz', '2026-12-01', 1);
+SELECT ensure_monthly_partitions('webhook_deliveries', 'timestamptz', '2026-12-01', 1);
 
 -- Templates: t1 shared order confirmation (email), t2 marketing win-back (email), t3 shipment SMS,
 -- t4 merchant a2's own confirmation.
@@ -212,4 +213,124 @@ SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
 SELECT pg_temp.expect_eq('tenant B sees no tenant A messages, templates or suppressions',
   (SELECT count(*) FROM customer_messages) + (SELECT count(*) FROM message_templates) + (SELECT count(*) FROM suppressions), 0);
 RESET app.tenant_id;
+RESET ROLE;
+
+-- ===========================================================================
+-- Runtime additions (0003): webhook deliveries, secret rotation, guests, unknown outcomes.
+-- ===========================================================================
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+-- w1: merchant a1's endpoint; w2: tenant-wide.
+INSERT INTO webhook_endpoints (tenant_id, id, merchant_id, url, event_types, secret_ciphertext, secret_key_id, created_by)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000801', '00000000-0000-7000-8000-0000000000a1',
+        'https://hooks.example.test/a1', '{commerceos.orders.order.placed.v1}', '\x01', 'k1', '00000000-0000-7000-8000-0000000000c2'),
+       ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000802', NULL,
+        'https://hooks.example.test/all', '{commerceos.orders.order.placed.v1}', '\x01', 'k1', '00000000-0000-7000-8000-0000000000c2');
+SELECT pg_temp.expect_fail('an endpoint is https only',
+  $q$INSERT INTO webhook_endpoints (tenant_id, url, event_types, secret_ciphertext, secret_key_id, created_by)
+     VALUES ('00000000-0000-7000-8000-00000000000a', 'http://hooks.example.test/', '{x}', '\x01', 'k1',
+       '00000000-0000-7000-8000-0000000000c2')$q$);
+SELECT pg_temp.expect_fail('an endpoint never changes merchant',
+  $q$UPDATE webhook_endpoints SET merchant_id = '00000000-0000-7000-8000-0000000000a2' WHERE id = '00000000-0000-7000-8000-000000000801'$q$);
+SELECT pg_temp.expect_fail('a rotated secret keeps its key and its end together',
+  $q$UPDATE webhook_endpoints SET previous_secret_ciphertext = '\x02' WHERE id = '00000000-0000-7000-8000-000000000801'$q$);
+SELECT pg_temp.expect_fail('a failure streak has a beginning',
+  $q$UPDATE webhook_endpoints SET failure_streak = 1 WHERE id = '00000000-0000-7000-8000-000000000801'$q$);
+
+INSERT INTO webhook_deliveries (tenant_id, id, event_occurred_at, endpoint_id, event_id, event_type, payload, merchant_id, status, attempt_count)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000811', '2026-12-10 10:00+00',
+        '00000000-0000-7000-8000-000000000801', '00000000-0000-7000-8000-0000000008e1', 'commerceos.orders.order.placed.v1', '{}',
+        '00000000-0000-7000-8000-0000000000a1', 'succeeded', 5);
+SELECT pg_temp.expect_eq('a delivery starts pending, whatever the caller sends',
+  (SELECT count(*) FROM webhook_deliveries WHERE id = '00000000-0000-7000-8000-000000000811' AND status = 'pending' AND attempt_count = 0), 1);
+SELECT pg_temp.expect_fail('INV-N-1 one delivery per endpoint and event',
+  $q$INSERT INTO webhook_deliveries (tenant_id, event_occurred_at, endpoint_id, event_id, event_type, payload, merchant_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '2026-12-10 10:00+00', '00000000-0000-7000-8000-000000000801',
+       '00000000-0000-7000-8000-0000000008e1', 'x', '{}', '00000000-0000-7000-8000-0000000000a1')$q$);
+SELECT pg_temp.expect_fail('an endpoint never receives another merchant''s event',
+  $q$INSERT INTO webhook_deliveries (tenant_id, event_occurred_at, endpoint_id, event_id, event_type, payload, merchant_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '2026-12-10 10:00+00', '00000000-0000-7000-8000-000000000801',
+       '00000000-0000-7000-8000-0000000008e2', 'x', '{}', '00000000-0000-7000-8000-0000000000a2')$q$);
+SELECT pg_temp.expect_fail('an event of no merchant goes to tenant-wide endpoints only',
+  $q$INSERT INTO webhook_deliveries (tenant_id, event_occurred_at, endpoint_id, event_id, event_type, payload)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '2026-12-10 10:00+00', '00000000-0000-7000-8000-000000000801',
+       '00000000-0000-7000-8000-0000000008e2', 'x', '{}')$q$);
+INSERT INTO webhook_deliveries (tenant_id, id, event_occurred_at, endpoint_id, event_id, event_type, payload)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000812', '2026-12-10 10:00+00', '00000000-0000-7000-8000-000000000802',
+        '00000000-0000-7000-8000-0000000008e2', 'x', '{}');
+
+SELECT pg_temp.expect_fail('a delivery is not done before it was claimed',
+  $q$UPDATE webhook_deliveries SET status = 'succeeded' WHERE id = '00000000-0000-7000-8000-000000000811'$q$);
+UPDATE webhook_deliveries SET status = 'delivering', next_attempt_at = now() + interval '1 minute'
+ WHERE id = '00000000-0000-7000-8000-000000000811';
+SELECT pg_temp.expect_fail('a delivery in progress is not claimed again',
+  $q$UPDATE webhook_deliveries SET status = 'delivering' WHERE id = '00000000-0000-7000-8000-000000000811'$q$);
+SELECT pg_temp.expect_fail('delivery attempts are counted only by claims',
+  $q$UPDATE webhook_deliveries SET status = 'failed', attempt_count = 0 WHERE id = '00000000-0000-7000-8000-000000000811'$q$);
+UPDATE webhook_deliveries SET status = 'delivering', next_attempt_at = now() - interval '1 second'
+ WHERE id = '00000000-0000-7000-8000-000000000812';
+UPDATE webhook_deliveries SET status = 'delivering', next_attempt_at = now() + interval '1 minute'
+ WHERE id = '00000000-0000-7000-8000-000000000812';
+SELECT pg_temp.expect_eq('a delivery whose worker died is taken over once its lease ends, and counted',
+  (SELECT attempt_count FROM webhook_deliveries WHERE id = '00000000-0000-7000-8000-000000000812'), 2);
+UPDATE webhook_deliveries SET status = 'dead', attempt_limit = 1 WHERE id = '00000000-0000-7000-8000-000000000811';
+SELECT pg_temp.expect_fail('a dead delivery is not retried by itself',
+  $q$UPDATE webhook_deliveries SET status = 'delivering' WHERE id = '00000000-0000-7000-8000-000000000811'$q$);
+UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = now() WHERE id = '00000000-0000-7000-8000-000000000811';
+SELECT pg_temp.expect_fail('attempts stay within the limit',
+  $q$UPDATE webhook_deliveries SET status = 'delivering' WHERE id = '00000000-0000-7000-8000-000000000811'$q$);
+SELECT pg_temp.expect_fail('what is delivered never changes',
+  $q$UPDATE webhook_deliveries SET payload = '{"a":1}' WHERE id = '00000000-0000-7000-8000-000000000811'$q$);
+
+-- Messages about an order: m8 for a guest, customer learned at the send.
+INSERT INTO customer_messages (tenant_id, id, event_occurred_at, event_id, event_type, merchant_id, order_id, template_id)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000006a8', '2026-12-12 09:00+00',
+        '00000000-0000-7000-8000-0000000006ea', 'OrderPlaced', '00000000-0000-7000-8000-0000000000a2',
+        '00000000-0000-7000-8000-0000000006f1', '00000000-0000-7000-8000-0000000007a1');
+SELECT pg_temp.expect_fail('a message has an order or a customer to read the recipient from',
+  $q$INSERT INTO customer_messages (tenant_id, event_occurred_at, event_id, event_type, merchant_id, template_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '2026-12-12 09:00+00', '00000000-0000-7000-8000-0000000006eb', 'OrderPlaced',
+       '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-0000000007a1')$q$);
+SELECT pg_temp.expect_fail('INV-N-4 a replay after the merchant replaced the template sends nothing more',
+  $q$INSERT INTO customer_messages (tenant_id, event_occurred_at, event_id, event_type, merchant_id, order_id, template_id)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '2026-12-12 09:00+00', '00000000-0000-7000-8000-0000000006ea', 'OrderPlaced',
+       '00000000-0000-7000-8000-0000000000a2', '00000000-0000-7000-8000-0000000006f1', '00000000-0000-7000-8000-0000000007a4')$q$);
+SELECT pg_temp.expect_fail('a guest who turns out to be the erased customer gets nothing',
+  $q$UPDATE customer_messages SET status = 'sending', recipient_hmac = sha256('g@example.test'),
+       customer_id = '00000000-0000-7000-8000-0000000005c3' WHERE id = '00000000-0000-7000-8000-0000000006a8'$q$);
+UPDATE customer_messages SET status = 'sending', recipient_hmac = sha256('g@example.test'), customer_id = '00000000-0000-7000-8000-0000000005c1'
+ WHERE id = '00000000-0000-7000-8000-0000000006a8';
+SELECT pg_temp.expect_fail('a message''s customer is written once',
+  $q$UPDATE customer_messages SET customer_id = NULL WHERE id = '00000000-0000-7000-8000-0000000006a8'$q$);
+UPDATE customer_messages SET status = 'outcome_unknown' WHERE id = '00000000-0000-7000-8000-0000000006a8';
+SELECT pg_temp.expect_fail('a send nobody knows the outcome of is not simply repeated',
+  $q$UPDATE customer_messages SET status = 'sending' WHERE id = '00000000-0000-7000-8000-0000000006a8'$q$);
+UPDATE customer_messages SET status = 'sent', provider = 'smtp', provider_message_id = 'late-1', rendered_sha256 = sha256('m8')
+ WHERE id = '00000000-0000-7000-8000-0000000006a8';
+SELECT pg_temp.expect_eq('a late answer settles an unknown outcome',
+  (SELECT count(*) FROM customer_messages WHERE id = '00000000-0000-7000-8000-0000000006a8' AND status = 'sent' AND sent_at IS NOT NULL), 1);
+SELECT pg_temp.expect_fail('marketing without a known customer has no consent to rely on',
+  $q$DO $d$ BEGIN
+       INSERT INTO customer_messages (tenant_id, event_occurred_at, event_id, event_type, merchant_id, order_id, template_id)
+       VALUES ('00000000-0000-7000-8000-00000000000a', '2026-12-12 09:00+00', '00000000-0000-7000-8000-0000000006ec', 'WinbackDue',
+         '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-0000000006f1', '00000000-0000-7000-8000-0000000007a2');
+       IF (SELECT status FROM customer_messages WHERE event_id = '00000000-0000-7000-8000-0000000006ec') = 'suppressed' THEN
+         RAISE EXCEPTION 'suppressed: no_consent';
+       END IF;
+     END $d$$q$);
+
+SET ROLE app_rw;
+SELECT pg_temp.expect_fail('the app cannot delete a delivery', $q$DELETE FROM webhook_deliveries WHERE true$q$);
+SELECT pg_temp.expect_fail('the attempt log is append-only', $q$UPDATE webhook_attempts SET status_code = 200 WHERE true$q$);
+SELECT pg_temp.expect_eq('the app keeps its own partitions', (SELECT ensure_dispatcher_partitions()), 0);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
+SELECT pg_temp.expect_eq('tenant B sees no tenant A endpoints or deliveries',
+  (SELECT count(*) FROM webhook_endpoints) + (SELECT count(*) FROM webhook_deliveries), 0);
+RESET app.tenant_id;
+RESET ROLE;
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_eq('the worker finds due deliveries across tenants',
+  (SELECT count(*) FROM webhook_deliveries WHERE status IN ('pending', 'failed', 'delivering')), 2);
+SELECT pg_temp.expect_fail('the worker''s lookup cannot read a payload', $q$SELECT payload FROM webhook_deliveries$q$);
+SELECT pg_temp.expect_fail('the worker''s lookup cannot read a secret', $q$SELECT secret_ciphertext FROM webhook_endpoints$q$);
+SELECT pg_temp.expect_fail('the worker''s lookup cannot read who a message is for', $q$SELECT customer_id FROM customer_messages$q$);
 RESET ROLE;
