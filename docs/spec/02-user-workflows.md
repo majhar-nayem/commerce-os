@@ -1037,7 +1037,7 @@ sequenceDiagram
 
 ## WF-33 Managing message templates
 
-- **Actors:** Store manager (P7) or admin **[OPEN: which role edits customer message templates; §5.4 proposes `merchandiser`]**; system (`dispatcher`).
+- **Actors:** Store manager (P7) or admin **[OPEN: which role edits customer message templates; §5.4 proposes `merchandiser`, and `services/dispatcher` accepts `merchandiser` and `admin`]**; system (`dispatcher`).
 - **Preconditions:** a merchant; the platform's shared templates (merchant scope empty) for each message key, for example `order.confirmation`; the event that drives the key is one `dispatcher` already consumes (WF-24).
 - **Main flow:**
 
