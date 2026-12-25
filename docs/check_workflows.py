@@ -9,7 +9,8 @@ Checks:
   3. Every test citation names a test that exists, exactly:
        [✓ db/tests/platform_test.sql: "INV-T-5 revoking the last admin"]   (an expect_… label in a SQL test,
                                                                             or a check "…" label in a .sh harness)
-       [✓ db/nosql/tests/test_opensearch.py::test_name]                    (a test function, found with ast)
+       [✓ db/nosql/tests/test_opensearch.py::test_name]                    (a test function, found with ast;
+                                                                            under db/ or services/)
      A line that says "validated" without a citation, and a "[✓" that is not a well-formed citation, are errors.
      Commented-out SQL tests are not labels. Not handled: labels inside shell heredocs, E'' strings.
   4. Every sequence-diagram participant is a Part 05 §5.2 service (optionally followed by one of ROLES), or an
@@ -53,7 +54,7 @@ PENDING_SAGAS: dict[str, str] = {}
 RELEASE = re.compile(r"(MVP|P1|Later|R[1-3])(?=$|\s|\()")
 
 CITE_FILE = re.compile(r'\[✓ (db/[^\]:"]+): "([^"]+)"\]')
-CITE_PY = re.compile(r"\[✓ (db/[^\]:]+\.py)::(test_\w+)\]")
+CITE_PY = re.compile(r"\[✓ ((?:db|services)/[^\]:]+\.py)::(test_\w+)\]")
 SQL_LABEL = re.compile(r"pg_temp\.expect_\w+\(\s*'((?:[^']|'')*)'")
 SH_LABEL = re.compile(r'^\s*check "((?:[^"\\]|\\.)*)"', re.M)
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)")
