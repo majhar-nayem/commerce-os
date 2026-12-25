@@ -66,6 +66,12 @@ export class Relay {
   private async ownShard(shard: number, signal: AbortSignal): Promise<void> {
     const conn = await this.o.pool.connect();
     let broken: Error | undefined;
+    // The pool stops listening once a client is checked out, and an "error" nobody hears (the database
+    // restarted while the shard slept) ends the process. The next query fails and the shard starts over.
+    const lost = (err: Error) => {
+      broken = err;
+    };
+    conn.on("error", lost);
     try {
       const lock = (LOCK_BASE + BigInt(shard)).toString();
       const got = await conn.query<{ ok: boolean }>(`SELECT pg_try_advisory_lock($1::bigint) AS ok`, [lock]);
@@ -91,6 +97,7 @@ export class Relay {
       broken = err instanceof Error ? err : new Error(String(err));
       throw err;
     } finally {
+      conn.off("error", lost);
       conn.release(broken);
     }
   }
