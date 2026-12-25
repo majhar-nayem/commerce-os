@@ -88,4 +88,4 @@ storefront searches through the tenant alias (including redelivery and cross-ten
 - OpenSearch credentials/TLS options and refusing plaintext connections outside development; per-merchant rate limits on category changes (today the gateway's job).
 - Re-announcing a category change loads each product separately (up to 1,000 in one transaction); batch the snapshot loads.
 - A stored idempotent answer is replayed to any caller who still holds a role in the tenant, not re-checked per merchant (the body is what that caller already received).
-- Audit events to `platform.audit.v1`; a dead-letter topic for events the index refuses; asynchronous re-announcement for category changes over 1,000 products; the tenancy replica projector (shared, not yet built).
+- Audit events to `platform.audit.v1`; a dead-letter topic for events the index refuses; asynchronous re-announcement for category changes over 1,000 products.

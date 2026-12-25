@@ -92,9 +92,6 @@ docker build -f services/ingestion/Dockerfile -t commerceos/ingestion .
 
 ## Open
 
-- **[OPEN] Tenancy replicas are not fed yet.** `replica_*` tables are projected from platform
-  events; the projector lands with the platform service. Until then they are seeded directly
-  (the integration test does this).
 - **[OPEN] Identity.** Gateway headers plus a shared token; a signed gateway assertion or mTLS
   replaces this when the gateway exists.
 - **[OPEN] Object storage.** Filesystem adapter only; the S3-compatible adapter with server-side

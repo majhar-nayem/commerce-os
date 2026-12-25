@@ -90,8 +90,7 @@ docker build -f services/platform/Dockerfile -t commerceos/platform .
 
 ## Open
 
-- Customers and erasure (S8) come in a later platform change; the tenancy replica projector that
-  other services run is not built yet.
+- Customers and erasure (S8) come in a later platform change.
 - Mapping identity-provider groups to roles, time-boxed grants and an auditor role (read the audit
   log without admin).
 - Invitations are returned to the caller; sending them by e-mail comes with dispatcher. Restricting

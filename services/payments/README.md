@@ -95,8 +95,7 @@ then lose the reply. **Nothing here has run against Stripe itself yet**, not eve
   here. Reconciliation finds both.
 - **Disputes** are recorded in the webhook inbox and nothing more (PAY-4).
 - **A refused void command** has no event to answer with; it is logged as an error.
-- **The capture method** sits in the accounts file until platform has the merchant setting. The tenancy
-  replica has no projector yet.
+- **The capture method** sits in the accounts file until platform has the merchant setting.
 - **The internal calls are HTTP**, not gRPC. The service token is shared, so `X-Caller-Service` is a claim
   between trusted services.
 - **Webhook bodies** go to a directory and are kept; retention and the S3 adapter are open.
