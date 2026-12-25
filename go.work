@@ -10,5 +10,6 @@ use (
 	./services/catalog
 	./services/ingestion
 	./services/inventory
+	./services/payments
 	./services/recon
 )
