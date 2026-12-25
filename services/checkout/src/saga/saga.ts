@@ -954,6 +954,9 @@ export class Checkouts {
             return true;
           }
           const c = await this.d.svc.payments.create(ctx, s.idempotency_key, { merchant_id: row.merchant_id, currency: row.currency, amount_minor: amount, checkout_id: dr.id });
+          if (c.kind === "refused" && c.status === 422) {
+            return true; // payments' definite "there is no payment": nothing to cancel
+          }
           if (c.kind !== "ok") {
             return false;
           }

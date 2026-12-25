@@ -459,6 +459,19 @@ describe("unknown outcomes and recovery", () => {
     expect(fakes.calls("GET /internal/v1/reservations").some((x) => x.path.includes(encodeURIComponent(`checkout:${res.body.id}`)))).toBe(true);
   });
 
+  it("ends a checkout whose payment turns out never to have been created", async () => {
+    fakes.script("POST /internal/v1/payment-intents", { status: 503 }, { status: 503 }, { status: 503 });
+    const { res, headers } = await start({ customer: ALICE });
+    expect((await pay(headers, res.body)).status).toBe(503);
+    expect((await steps(res.body.id)).create_payment_intent?.state).toBe("unknown");
+    // The replay that would learn the intent is refused for good: there is nothing to cancel.
+    fakes.script("POST /internal/v1/payment-intents", { status: 422, body: { code: "creation_expired", status: 422 } });
+    const a = await call("POST", `/v1/storefront/checkouts/${res.body.id}/abandon`, headers);
+    expect(a.body.status).toBe("abandoned");
+    expect(fakes.reservationOf(res.body.id)?.status).toBe("released");
+    expect(fakes.calls("POST /internal/v1/payment-intents/:id/cancel").filter((c) => c.path.includes(res.body.id))).toHaveLength(0);
+  });
+
   it("finishes a PlaceOrder whose replies were lost, from the sweeper, with one order", async () => {
     const { res, headers } = await start({ customer: ALICE });
     await pay(headers, res.body);

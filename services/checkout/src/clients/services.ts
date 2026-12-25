@@ -2,11 +2,12 @@
 // below before the saga acts on it (src/clients/http.ts): a reply checkout cannot read is an unknown
 // outcome, never a guess.
 //
-// pricing and inventory are built (services/pricing, services/inventory) and these match their routes.
-// payments and orders are not built yet: their routes here are the contract checkout needs from them,
-// and the integration suite pins it with fakes. In short:
+// pricing, inventory and payments are built (services/pricing, services/inventory, services/payments) and
+// these match their routes. orders is not built yet: its routes here are the contract checkout needs from
+// it, and the integration suite pins them with fakes. In short:
 //
-//   payments  POST /internal/v1/payment-intents            create, idempotent per Idempotency-Key (INV-PAY-2)
+//   payments  POST /internal/v1/payment-intents            create, idempotent per Idempotency-Key (INV-PAY-2);
+//                                                          422 means there is no payment, now or later
 //             GET  /internal/v1/payment-intents/{id}       retrieve: the authoritative status (PAY-1)
 //             POST /internal/v1/payment-intents/{id}/cancel  void an authorisation, refund a capture through
 //                                                          S9, or cancel an unpaid intent: all one call
