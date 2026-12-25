@@ -750,7 +750,7 @@ Design notes:
 
 ### 8.24.9 `support` database
 
-Source: [`db/support/0001_init.sql`](../../db/support/0001_init.sql). Tests: [`db/tests/support_test.sql`](../../db/tests/support_test.sql).
+Source: [`db/support`](../../db/support). Tests: [`db/tests/support_test.sql`](../../db/tests/support_test.sql).
 
 | Table | Purpose | Notable constraints / invariants |
 |---|---|---|
@@ -769,9 +769,23 @@ Design notes:
 
 - **Merchant scope in the database (INV-SUP-5).** The service sets `app.principal_type` and `app.principal_id` next to `app.tenant_id`. Every support table has, on top of the tenant policy, `RESTRICTIVE` policies that admit a row only when the principal holds a live `support_agent`, `support_lead` or `admin` binding (from `replica_role_bindings`) covering its merchant; a binding with no merchant covers them all. Configuration rows with no merchant are shared: every support principal reads them, only a tenant-wide lead or admin writes them. Child configuration tables follow their parent's policy. No principal, a revoked binding or a non-support role sees nothing (tested), so a bug in the API's authorisation cannot leak another merchant's tickets.
 - **Policy cost.** The scope functions sit in scalar subqueries, so the planner evaluates them once per statement (an InitPlan) and the row test is a plain `merchant_id = ANY (array)`. The subquery needs a `::uuid[]` cast: `= ANY ((SELECT …))` on its own parses as the subquery form of `ANY` and compares a `uuid` with a `uuid[]`, which is how the first version failed to migrate.
-- **Workers are principals too.** The SLA timer and the inbound-mail worker use API keys with their own role bindings, so they pass through the same policies, and INV-SUP-3 refuses any reply they try to send.
+- **Workers are principals too.** The SLA timer, inbound mail, the storefront and the consumer of `orders.v1` run as the `service` principal, which names the one merchant it works for (`app.service_merchant`) and passes through the same policies. It needs no API key per tenant, and INV-SUP-3 refuses any reply it tries to send.
 - **Erasure is key destruction.** Subjects, bodies, requester emails and CSAT comments are ciphertext under the customer's key (CU-1); destroying the key at erasure leaves the ticket's shape (counts, SLA history) for reporting without personal data.
 - **What the database cannot see.** INV-SUP-4 (no card-number-shaped string after redaction) cannot be checked on ciphertext; the schema requires the redactor version on every message, and the redactor's own tests and a periodic scan cover the rest.
+- **Runtime additions** ([`0002_runtime.sql`](../../db/support/0002_runtime.sql), with the service `services/support`):
+  - `tickets` gain `team` (where a routing rule's team lands), `follow_up_of_id` (a reply after the reopen window starts a new ticket that names the old one; it never changes) and `timer_at` (when a pending ticket is solved, or a solved one closed, by itself).
+  - `sla_clocks` gain `warn_at`, `warned_at` and `remaining_ms`. A paused clock keeps the business time it had left and resumes with exactly that, so a pause over a weekend is not counted as working time. A clock that ran out is `breached` whatever happens next; it cannot be met, paused or cancelled first.
+  - `message_deliveries`: the sending of a reply (SUP-5). Only a message a person wrote can have one. It is leased, asked for again under the message's own ID while the outcome is unknown, and final once `sent`, `simulated`, `failed` or `skipped`.
+  - `support_mailboxes`, `inbound_emails`: the address says which merchant an email is for; a keyed hash of its Message-ID makes a repeated delivery harmless.
+  - `order_refs`: SUP-1's projection of `orders.v1` for linking and search. Numbers, status and dates, no amount; the highest order version wins.
+  - `ticket_actions`: what a person asked `orders` to do and what it answered (SUP-2). It names the command, never an amount. A cancellation that was accepted can still end `refused` (`commerceos.orders.cancellation.refused.v1`).
+  - `sla_targets` may be deleted, by whoever may change the policy: saving a policy replaces its targets.
+  - Help-centre search builds its `tsvector` in the query. A GIN index would not be used: `@@` is not leakproof, so under RLS it cannot run before the policy **[OPEN: OpenSearch]**.
+  - `ticket_events`: the timeline, append-only, identifiers and codes only.
+  - `team_members`, `team_turns`, `support_next_in_team`: round robin takes turns under a row lock per team, so tickets that arrive together are still dealt evenly (raced in `db/concurrency.sh`); least loaded counts open tickets.
+  - `body_sha256` is the hash of the ciphertext: a hash of the text would let a short message be guessed.
+  - `svc_maintenance` reads only the columns that locate a mailbox, a due clock, a due timer or a queued reply.
+  - Keys belong to the service, named by `key_ref` **[OPEN: a key per customer (CU-1) needs platform's customer keys]**.
 
 ### 8.24.10 `dispatcher` database — customer messages (migration 0002)
 

@@ -443,6 +443,24 @@ check "INV-SUP-2 $WORKERS tickets merged around a ring at once: no merge cycle" 
 check "INV-SUP-2 at least one ticket in the ring stays live" \
   "$(sql support "SELECT (count(*) FILTER (WHERE status <> 'merged') > 0)::text FROM tickets WHERE tenant_id = '$T'")" true
 
+# 40 tickets arrive at once for a team of 4: each member gets exactly 10. Without the turn's lock, tickets
+# that arrive together all read the same last turn and go to the same member.
+sql support "
+  INSERT INTO replica_role_bindings (tenant_id, id, principal_type, principal_id, role, merchant_id, source_version, source_event_id)
+    SELECT '$T', uuidv7(), 'user', ('00000000-0000-7000-8000-00000000ce1' || n)::uuid, 'support_agent', '$M', 1, uuidv7() FROM generate_series(1, 4) n;
+  INSERT INTO team_members (tenant_id, merchant_id, team, user_id)
+    SELECT '$T', '$M', 'race', ('00000000-0000-7000-8000-00000000ce1' || n)::uuid FROM generate_series(1, 4) n;
+  INSERT INTO tickets (tenant_id, id, merchant_id, channel, requester_customer_id, pii_key_ref, subject_ciphertext)
+  SELECT '$T', ('00000000-0000-7000-8000-' || lpad(to_hex(7680 + n), 12, '0'))::uuid, '$M', 'email',
+         '$(uid 00000000ce01)', 'kms://race/customer', '\\x00'::bytea
+    FROM generate_series(1, $WORKERS) n;" >/dev/null
+race support "
+  UPDATE tickets SET assignee_user_id = support_next_in_team('$M', 'race', 'round_robin')
+   WHERE id = ('00000000-0000-7000-8000-' || lpad(to_hex(7680 + {i}), 12, '0'))::uuid" >/dev/null
+check "round robin: $WORKERS tickets at once over 4 members, $((WORKERS / 4)) each" \
+  "$(sql support "SELECT string_agg(n::text, ',') FROM (SELECT count(*) n FROM tickets WHERE tenant_id = '$T' AND assignee_user_id IS NOT NULL
+                  GROUP BY assignee_user_id) x")" "$((WORKERS / 4)),$((WORKERS / 4)),$((WORKERS / 4)),$((WORKERS / 4))"
+
 # ---------------------------------------------------------------------------
 # dispatcher: a replayed event never sends twice (INV-N-4), and a send is claimed once
 # ---------------------------------------------------------------------------
