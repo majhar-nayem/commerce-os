@@ -51,6 +51,7 @@ RFC 9457 errors.
 |---|---|---|
 | `GET /v1/exceptions?merchant_id=&status=&type=&assignee=&limit=&cursor=` | open work: severity, then age; keyset cursor; `limit` 1–200 | any read role |
 | `GET /v1/exceptions/{id}` | the exception, occurrences, comments, resolutions with transitions | any read role |
+| `GET /v1/exceptions/{id}/summary` | type, severity, status, amount and dates only, for the ticket view (SUP-1) | any read role, support_agent, support_lead |
 | `POST /v1/exceptions/{id}/assign` `{assignee_user_id, version}` | | reconciler, approver, admin |
 | `POST /v1/exceptions/{id}/start` `{version}` | open/assigned/reopened → investigating | reconciler, approver, admin |
 | `POST /v1/exceptions/{id}/comments` `{body}` | | reconciler, approver, admin |
