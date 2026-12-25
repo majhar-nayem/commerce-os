@@ -19,7 +19,7 @@ from ai_service import http, store
 from ai_service.consumer import PROPOSED, handle_until_done
 from ai_service.engine import Limits
 from ai_service.fake_provider import Rules, Scripted, answer, ask
-from ai_service.provider import ModelProvider, Reply, Request
+from ai_service.provider import ModelProvider, ProviderError, Reply, Request
 from ai_service.service import Service
 from evals import world as w
 
@@ -413,6 +413,25 @@ async def test_help_with_a_ticket_leaves_no_text_behind(shop: Shop) -> None:
     assert (await shop.assist("summarise")).json()["status"] == "completed"
     assert (await shop.assist("classify")).json()["result"]["category"] == "refund"
     assert (await shop.call("GET", f"/v1/investigations/{r['id']}", shop.reconciler)).status_code == 404
+
+
+async def test_what_support_requires_of_every_answer(shop: Shop) -> None:
+    """support refuses an answer without these fields, so they are there however the work ended."""
+    await shop.turn_on()
+    always = {"id", "task", "drafted_by", "status", "missing_evidence", "older_messages_left_out"}
+    texts = {"classify": {"reason"}, "summarise": {"summary"}, "draft": {"body"}}
+    for task, names in texts.items():
+        r = (await shop.assist(task)).json()
+        assert r["status"] == "completed"
+        assert set(r) == always | {"result"}
+        assert isinstance(r["result"]["citations"], list)
+        assert all(set(r["result"][n]) == {"text", "template"} for n in names)
+    withheld = answer({"claims": [], "body": "It is 5.", "check_before_sending": []})
+    for step, status in ((withheld, "refused"), (ProviderError("provider_unavailable", billed=False), "failed")):
+        shop.provider = Scripted([step])
+        r = (await shop.assist("draft")).json()
+        assert r["status"] == status
+        assert set(r) == always | {"failure_code", "evidence_summary"}
 
 
 async def test_a_payment_needs_the_order_and_a_gap_stays_visible(shop: Shop) -> None:

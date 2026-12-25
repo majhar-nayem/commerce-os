@@ -159,8 +159,8 @@ reviewers: not measured.
 
 - **A ticket linked only to a payment** gives no payment evidence: it needs the order too.
 - **No limit per person.** One person can use up the tenant's daily budget.
-- **Not run together with support.** The thread read was compared with support's code while that was being built;
-  the `assist` answer still has to be matched there.
+- **Not run together with support.** Both sides were compared by reading each other's code, and each was tested
+  against a fake of the other.
 - **Customers' names and addresses reach the model provider** when they typed them in a ticket. Decide on that
   before live use.
 - **Missing reads:** recon has no route for a decision trace, and ingestion none for a single record, so the
