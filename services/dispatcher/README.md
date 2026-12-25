@@ -129,7 +129,6 @@ real neighbours.
 - **Payments that ended without an order** (S9) get no message: there is no contact to read.
 - **Marketing** is not built. `platform.customers.v1` does not exist yet, so nothing fills the consent and
   erasure replicas. Until then erasure rests on what orders answers.
-- **The tenancy replica** (merchants, roles) has no projector here yet.
 - **Bounces and complaints** that arrive later are not received. Only an address the mail server refuses
   outright is suppressed.
 - **SMS and push** templates can be written, but nothing carries them, so they cannot be activated.

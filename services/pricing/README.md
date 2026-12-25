@@ -128,4 +128,4 @@ the catalog replica's version ordering and poison handling, and tenant isolation
 - Per-customer promotion limits do not apply to guests (no customer id); issuance caps and approval for
   large gift cards; a boot check that every `code_key_ref` in use is still configured (a dropped key
   makes its cards unknown); rate limits on storefront quotes are the edge's.
-- The tenancy replica projector (shared, not yet built); audit events to `platform.audit.v1`.
+- Audit events to `platform.audit.v1`.
