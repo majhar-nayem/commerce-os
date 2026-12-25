@@ -35,6 +35,9 @@ type Line struct {
 	Outcome     string        `json:"outcome"` // created | unchanged | revised
 	ContentHash string        `json:"content_hash"`
 	Record      *parse.Record `json:"record"`
+	// TenderIDs are the stored identities of the order's tenders, in their order. A tender keeps its
+	// identity in every revision of its order; the content hash does not cover it.
+	TenderIDs []string `json:"tender_ids,omitempty"`
 }
 
 // MaxLineBytes bounds one line when reading; a record is at most a few KiB.
@@ -54,6 +57,9 @@ func Read(r io.Reader, fn func(Line) error) error {
 		}
 		if l.V != Version || l.Record == nil || l.RecordID == "" || l.Revision < 1 {
 			return fmt.Errorf("snapshot line %d: unsupported or incomplete line", n)
+		}
+		if o := l.Record.Order; o != nil && len(o.Tenders) != len(l.TenderIDs) || o == nil && len(l.TenderIDs) > 0 {
+			return fmt.Errorf("snapshot line %d: tenders and their ids do not match", n)
 		}
 		want, err := hex.DecodeString(l.ContentHash)
 		if err != nil || len(want) != 32 {

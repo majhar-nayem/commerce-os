@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
@@ -58,5 +60,37 @@ func TestRoundTripKeepsContentHashes(t *testing.T) {
 	tampered := strings.Replace(buf.String(), `"amount_minor":125050`, `"amount_minor":125051`, 1)
 	if err := Read(strings.NewReader(tampered), func(Line) error { return nil }); !errors.Is(err, ErrContentMismatch) {
 		t.Fatalf("tampered snapshot: %v", err)
+	}
+}
+
+// A first-party order carries its tenders and their stored identities; the hash covers the tenders, and a
+// line that names more or fewer identities than tenders is refused.
+func TestRoundTripKeepsTenders(t *testing.T) {
+	rec := &parse.Record{Kind: parse.KindOrder, ExternalID: "COS-1", Identity: "provider", Currency: "BDT", Order: &parse.Order{
+		OrderedAt: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC), Amount: 7000, MerchantStatus: "placed", Tenders: []parse.Tender{
+			{Index: 1, Kind: parse.TenderProvider, ProviderAccountID: "psp", PaymentIntentID: "pi", Amount: 7000, Captured: 4000, Refunded: 500}}}}
+	if err := rec.Rehash(); err != nil {
+		t.Fatal(err)
+	}
+	line := Line{V: Version, Row: 1, AccountID: "a", RecordID: "r", Revision: 4, Outcome: "revised",
+		ContentHash: hex.EncodeToString(rec.ContentHash[:]), Record: rec, TenderIDs: []string{"t1"}}
+	encode := func(l Line) string {
+		b, err := json.Marshal(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
+	var got Line
+	keep := func(l Line) error { got = l; return nil }
+	if err := Read(strings.NewReader(encode(line)), keep); err != nil || !reflect.DeepEqual(got, line) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if err := Read(strings.NewReader(strings.Replace(encode(line), `"captured_minor":4000`, `"captured_minor":4001`, 1)), keep); !errors.Is(err, ErrContentMismatch) {
+		t.Errorf("an altered tender: %v", err)
+	}
+	line.TenderIDs = nil
+	if err := Read(strings.NewReader(encode(line)), keep); err == nil {
+		t.Error("a tender without its identity was accepted")
 	}
 }
