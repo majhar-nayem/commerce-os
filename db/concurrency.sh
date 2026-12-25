@@ -201,7 +201,7 @@ check "INV-PAY-1 refunds in flight after the race (never above 6,000)" \
 # ---------------------------------------------------------------------------
 # platform: the last admin cannot be revoked (INV-T-5) — WORKERS admins, each session revokes a different one
 # ---------------------------------------------------------------------------
-C=00000000-0000-7000-8000-00000000000c
+C=00000000-0000-7000-8000-0000000000cc  # not a tenant platform_test.sql creates
 sql platform "
   INSERT INTO tenants (id, slug, name) VALUES ('$C', 'tenant-race', 'Race tenant');
   INSERT INTO users (tenant_id, id, oidc_issuer, oidc_subject, email, display_name)
