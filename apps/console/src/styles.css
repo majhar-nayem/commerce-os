@@ -127,7 +127,14 @@ pre {
   font-weight: 650;
 }
 .merchant {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
   color: var(--quiet);
+  min-width: 0;
+}
+.merchant select {
+  max-width: min(14rem, 100%);
 }
 .top nav {
   display: flex;
@@ -317,7 +324,9 @@ textarea {
   font-size: 0.85rem;
   color: var(--quiet);
 }
-.filters select {
+.filters select,
+.find input,
+.find select {
   color: var(--ink);
   font-size: 0.95rem;
 }
@@ -336,6 +345,61 @@ textarea {
   border-radius: 4px;
   padding: 0.8rem 1rem;
   cursor: pointer;
+}
+
+.find {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+.find label {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.85rem;
+  color: var(--quiet);
+  min-width: 0;
+}
+.find input,
+.find select {
+  max-width: 100%;
+}
+.find .hint {
+  flex-basis: 100%;
+}
+.check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: start;
+}
+.check input,
+.either input {
+  min-height: 1.4rem;
+  accent-color: var(--accent);
+}
+.either {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.either label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 1.75rem;
+}
+.narrow {
+  max-width: 28rem;
+}
+.stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem;
+  justify-items: start;
 }
 
 /* ---- notes and tags */
@@ -621,6 +685,111 @@ dt {
   justify-items: start;
   border-top: 1px solid var(--rule);
   padding-top: 0.6rem;
+}
+
+/* ---- an order, a ticket */
+.cards {
+  list-style: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+.cards .record {
+  gap: 0.6rem;
+}
+.cards .record > .button {
+  justify-self: start;
+}
+.side-column .record {
+  padding: 0.7rem 0.8rem;
+  gap: 0.5rem;
+}
+.plain-list {
+  list-style: none;
+  display: grid;
+  gap: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.bullets {
+  padding-left: 1.2rem;
+}
+address {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+/* The figures of a receipt, under the column they add up. */
+.sums {
+  justify-self: end;
+  width: min(20rem, 100%);
+}
+.sums > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.25rem 0.75rem;
+}
+.sums .total {
+  border-top: 2px solid var(--rule-strong);
+  font-weight: 650;
+}
+.sums .total dt {
+  color: inherit;
+}
+.timeline summary {
+  cursor: pointer;
+}
+.timeline summary h2 {
+  display: inline;
+}
+.timeline ol {
+  margin-top: 0.75rem;
+}
+.subject {
+  min-width: 14rem;
+  overflow-wrap: anywhere;
+}
+/* Who said it is told by the side the rule is on, by its colour and in words. */
+.thread {
+  list-style: none;
+  display: grid;
+  gap: 1rem;
+}
+.thread > li {
+  display: grid;
+  gap: 0.35rem;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--rule-strong);
+  padding: 0.75rem 1rem;
+}
+.thread > .outbound {
+  border-left-color: var(--accent);
+  margin-left: clamp(0rem, 5vw, 2.5rem);
+}
+.thread > .internal_note {
+  background: var(--warn-bg);
+  border-left-color: var(--warn);
+  margin-left: clamp(0rem, 5vw, 2.5rem);
+}
+.thread > .internal_note .hint,
+.thread > .internal_note .meta {
+  color: var(--ink);
+}
+.thread .hint:empty {
+  display: none;
+}
+textarea.note {
+  background: var(--warn-bg);
+  display: block;
+  border-left: 1px solid var(--rule-strong);
+}
+.facts > div {
+  display: contents;
+}
+caption {
+  text-align: left;
+  font-weight: 600;
+  padding: 0.5rem 0.75rem;
 }
 
 /* ---- a run */

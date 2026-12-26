@@ -6,6 +6,7 @@ import { useLocation } from "react-router";
 import { api, Problem, tenant } from "./api.js";
 import type { Me, Merchant, Member } from "./types.js";
 import { ActionError, Button, Center, ErrorNote, Loading, useAction } from "./ui.js";
+import { plain } from "./words.js";
 
 export interface Session {
   me: Me;
@@ -25,6 +26,15 @@ export function useSession(): Session {
 
 export const WORKERS = ["reconciler", "approver", "admin"];
 export const APPROVERS = ["approver", "admin"];
+/** May read what reconciliation found. */
+export const RECON_READERS = ["viewer", "reconciler", "rule_author", "approver", "integrator", "admin"];
+export const ORDER_MANAGERS = ["order_manager", "admin"];
+export const REFUNDERS = ["order_manager", "support_agent", "support_lead", "admin"];
+export const RECEIVERS = ["order_manager", "fulfilment_operator", "inventory_manager", "admin"];
+/** May see who a shopper is. */
+export const CONTACT_READERS = ["order_manager", "fulfilment_operator", "support_agent", "support_lead", "admin"];
+export const AGENTS = ["support_agent", "support_lead", "admin"];
+export const LEADS = ["support_lead", "admin"];
 
 export const canWith = (me: Me) => (roles: readonly string[], merchantID?: string) =>
   me.roles.some((r) => roles.includes(r.role) && (r.merchant_id === null || r.merchant_id === merchantID));
@@ -146,23 +156,29 @@ function NotAMember({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/** Whoever acted and is not one of the staff, as the services write them: "system", "service:checkout", "customer:<id>". */
+function otherActor(label: string): string {
+  const [kind = "", id = ""] = label.split(":");
+  return kind === "customer" ? "The customer" : kind === "system" || kind === "service" ? plain(id === "" ? kind : id) : label.replace(":", " ");
+}
+
 /** The people of a merchant, by id: what turns ids into names on every screen. */
-export function useMembers(merchantID: string): { members: Member[]; name: (id: string | null) => string } {
+export function useMembers(merchantID: string): { members: Member[]; name: (id: string | null, unknown?: string) => string } {
   const { me } = useSession();
   const q = useQuery({ queryKey: ["members", merchantID], queryFn: ({ signal }) => api<{ members: Member[] }>(`merchants/${merchantID}/members`, { signal }), staleTime: 60_000 });
   const members = q.data?.members ?? [];
   return {
     members,
-    name: (id) => {
+    name: (id, unknown = "Somebody no longer here") => {
       if (id === null) {
         return "Nobody";
       }
-      const bare = id.replace(/^user:/, "");
+      const bare = id.replace(/^(user|staff):/, ""); // as support and orders write a person in their timelines
       const who = members.find((m) => m.id === bare)?.display_name;
       if (bare === me.principal.id) {
         return `${who ?? "You"} (you)`;
       }
-      return who ?? (id.includes(":") && !id.startsWith("user:") ? id.replace(":", " ") : "Somebody no longer here");
+      return who ?? (bare === id && !/^[0-9a-f]{8}-/.test(id) ? otherActor(id) : unknown);
     },
   };
 }

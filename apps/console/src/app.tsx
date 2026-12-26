@@ -6,10 +6,15 @@ import { ExceptionPage } from "./pages/exception.js";
 import { Exceptions } from "./pages/exceptions.js";
 import { Invite } from "./pages/invite.js";
 import { RunPage } from "./pages/run.js";
+import { OrderPage } from "./pages/order.js";
+import { Orders, PendingRefunds, UnpaidParcels } from "./pages/orders.js";
 import { Runs } from "./pages/runs.js";
 import { Settings } from "./pages/settings.js";
+import { SupportSetup } from "./pages/support-setup.js";
+import { TicketPage } from "./pages/ticket.js";
+import { Tickets } from "./pages/tickets.js";
 import type { Merchant } from "./types.js";
-import { SessionGate, signOut, useSession } from "./session.js";
+import { AGENTS, RECON_READERS, SessionGate, signOut, useSession } from "./session.js";
 import { ActionError, Button, Center, Empty, useAction, useTitle } from "./ui.js";
 
 export function App() {
@@ -26,11 +31,18 @@ export function App() {
         >
           <Route path="/" element={<Home />} />
           <Route path="/m/:merchant" element={<MerchantPages />}>
-            <Route index element={<Navigate to="exceptions" replace />} />
+            <Route index element={<Landing />} />
             <Route path="exceptions" element={<Exceptions />} />
             <Route path="exceptions/:id" element={<ExceptionPage />} />
             <Route path="reconciliation" element={<Runs />} />
             <Route path="runs/:id" element={<RunPage />} />
+            <Route path="orders" element={<Orders />} />
+            <Route path="orders/refunds" element={<PendingRefunds />} />
+            <Route path="orders/unpaid" element={<UnpaidParcels />} />
+            <Route path="orders/:id" element={<ByID page={OrderPage} />} />
+            <Route path="tickets" element={<Tickets />} />
+            <Route path="tickets/setup" element={<SupportSetup />} />
+            <Route path="tickets/:id" element={<ByID page={TicketPage} />} />
             <Route path="*" element={<NotFound />} />
           </Route>
           <Route path="/settings/*" element={<Settings />} />
@@ -48,7 +60,7 @@ function Home() {
   const last = localStorage.getItem(LAST);
   const m = merchants.find((x) => x.id === last) ?? merchants[0];
   if (m !== undefined) {
-    return <Navigate to={`/m/${m.id}/exceptions`} replace />;
+    return <Navigate to={`/m/${m.id}`} replace />;
   }
   return (
     <main>
@@ -57,6 +69,18 @@ function Home() {
       </Empty>
     </main>
   );
+}
+
+/** Nothing that was typed or looked up on one record's page is there on the next one's. */
+function ByID({ page: Page }: { page: () => ReactNode }) {
+  return <Page key={useParams().id} />;
+}
+
+/** Where somebody's work is, by what they may do here. */
+function Landing() {
+  const { can } = useSession();
+  const { merchant } = useParams();
+  return <Navigate to={can(RECON_READERS, merchant) ? "exceptions" : can(AGENTS, merchant) ? "tickets" : "orders"} replace />;
 }
 
 function MerchantPages() {
@@ -96,7 +120,7 @@ function MerchantSwitch({ merchants, current }: { merchants: Merchant[]; current
       className="merchant"
       onSubmit={(e) => {
         e.preventDefault();
-        void navigate(`/m/${chosen}/exceptions`);
+        void navigate(`/m/${chosen}`);
       }}
     >
       <label>
@@ -115,7 +139,7 @@ function MerchantSwitch({ merchants, current }: { merchants: Merchant[]; current
 }
 
 function Shell() {
-  const { me, merchants } = useSession();
+  const { me, merchants, can } = useSession();
   const { pathname } = useLocation();
   const out = useAction(signOut);
   const inURL = /^\/m\/([^/]+)/.exec(pathname)?.[1];
@@ -146,10 +170,16 @@ function Shell() {
         <nav aria-label="Main">
           {current !== undefined && (
             <>
-              <NavLink to={`/m/${current.id}/exceptions`}>Exceptions</NavLink>
-              <NavLink to={`/m/${current.id}/reconciliation`} className={({ isActive }) => (isActive || pathname.includes("/runs/") ? "active" : "")}>
-                Reconciliation
-              </NavLink>
+              {can(RECON_READERS, current.id) && (
+                <>
+                  <NavLink to={`/m/${current.id}/exceptions`}>Exceptions</NavLink>
+                  <NavLink to={`/m/${current.id}/reconciliation`} className={({ isActive }) => (isActive || pathname.includes("/runs/") ? "active" : "")}>
+                    Reconciliation
+                  </NavLink>
+                </>
+              )}
+              <NavLink to={`/m/${current.id}/orders`}>Orders</NavLink>
+              {can(AGENTS, current.id) && <NavLink to={`/m/${current.id}/tickets`}>Tickets</NavLink>}
             </>
           )}
           <NavLink to="/settings">Settings</NavLink>

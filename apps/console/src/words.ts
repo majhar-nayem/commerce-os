@@ -141,6 +141,12 @@ export const ROLES: Record<string, string> = {
   rule_author: "Writes and activates matching rules",
   approver: "Approves other people's decisions",
   integrator: "Manages accounts, imports and API keys",
+  order_manager: "Cancels orders, runs returns and asks for refunds",
+  fulfilment_operator: "Packs and ships, and receives returned goods",
+  inventory_manager: "Receives and adjusts stock, and returned goods",
+  merchandiser: "Manages the catalog, prices and promotions",
+  support_agent: "Answers shoppers and asks for refunds and returns",
+  support_lead: "Runs the support queue: macros, teams, merging tickets",
   admin: "Everything, including people and roles",
 };
 
@@ -152,3 +158,84 @@ export const failure = lookup({
 
 /** What a record of a kind can belong with. */
 export const COUNTERPART: Record<string, string> = { order: "provider_transaction", order_tender: "provider_transaction", provider_transaction: "order", payout: "bank_statement_line", bank_statement_line: "payout" };
+
+// ---------------------------------------------------------------------------- orders
+
+export const orderStatus = lookup({ placed: "Placed", cancellation_pending: "Being cancelled", cancelled: "Cancelled", completed: "Completed" });
+export const ORDER_STATUSES = ["placed", "cancellation_pending", "cancelled", "completed"];
+export const paymentStatus = lookup({ pending: "Not paid yet", authorised: "Payment held", partially_captured: "Partly paid", captured: "Paid", partially_refunded: "Partly refunded", refunded: "Refunded", voided: "Payment released" });
+export const fulfilmentStatus = lookup({ unfulfilled: "Not shipped", partially_fulfilled: "Partly shipped", fulfilled: "Shipped", returned_partially: "Partly returned", returned: "Returned" });
+export const tenderKind = lookup({ provider: "Card or wallet", stored_value: "Gift card or store credit" });
+export const refundSource = lookup({ return: "For a return", cancellation: "For the cancellation", support: "Refund", goodwill: "Goodwill", exception: "From reconciliation" });
+export const refundStatus = lookup({ pending_approval: "Waiting for approval", approved: "Approved", rejected: "Rejected", processing: "On its way", succeeded: "Refunded", failed: "Did not go through" });
+export const returnStatus = lookup({ requested: "Asked for", approved: "Approved, waiting for the goods", in_transit: "On its way back", received: "Arrived, to be inspected", inspected: "Inspected, to be settled", settling: "Being settled", closed: "Closed", rejected: "Refused" });
+export const returnMethod = lookup({ ship_back: "Sent back by courier", drop_off: "Brought back by hand" });
+export const resolution = lookup({ refund: "Refund", store_credit: "Store credit", exchange: "Exchange" });
+/** Why, as a code that may travel in events. The first is the likeliest. */
+export const reasonCode = lookup({ customer_request: "The customer asked", customer_changed_mind: "The customer changed their mind", arrived_damaged: "It arrived damaged", wrong_item: "The wrong item came", not_as_described: "It is not as described", late_delivery: "It came late, or not at all", fraud_suspected: "We suspect fraud", out_of_stock: "We cannot deliver it" });
+export const CANCEL_REASONS = ["customer_request", "out_of_stock", "fraud_suspected"];
+export const REFUND_REASONS = ["arrived_damaged", "wrong_item", "not_as_described", "late_delivery", "customer_request"];
+export const RETURN_REASONS = ["customer_changed_mind", "arrived_damaged", "wrong_item", "not_as_described"];
+export const orderEvent = lookup({
+  placed: "Order placed",
+  shipped: "Parcel shipped",
+  completed: "Order completed",
+  cancelled: "Order cancelled",
+  contact_viewed: "Looked at who ordered",
+  cancellation_requested: "Cancellation asked for",
+  cancellation_refused: "Cancellation refused: something had shipped",
+  capture_failed: "A parcel's payment did not go through",
+  capture_retried: "Asked for a parcel's payment again",
+  refund_requested: "Refund asked for",
+  refund_approved: "Refund approved",
+  refund_rejected: "Refund rejected",
+  refund_retried: "Refund tried again",
+  refund_completed: "Refund done",
+  refund_failed: "Refund did not go through",
+  return_requested: "Return asked for",
+  return_approved: "Return approved",
+  return_rejected: "Return refused",
+  return_received: "Returned goods arrived",
+  return_inspected: "Returned goods inspected",
+  return_settling: "Return being settled",
+  return_closed: "Return closed",
+  restock_failed: "Returned goods could not go back into stock",
+});
+
+// ---------------------------------------------------------------------------- support
+
+export const ticketStatus = lookup({ new: "New", open: "Open", pending: "Waiting for the customer", on_hold: "On hold", solved: "Solved", closed: "Closed", merged: "Merged" });
+export const TICKET_STATUSES = ["new", "open", "pending", "on_hold", "solved", "closed", "merged"];
+/** Where a person may put a ticket. */
+export const SETTABLE = ["open", "pending", "on_hold", "solved"];
+export const PRIORITIES = ["urgent", "high", "normal", "low"];
+export const channel = lookup({ web_form: "From the shop", phone: "By phone", api: "From another system" });
+export const metric = lookup({ first_response: "First answer", next_response: "Next answer", resolution: "Solved" });
+export const actionKind = lookup({ refund: "Refund", return: "Return", cancel: "Cancellation" });
+export const actionStatus = lookup({ requested: "Sent to orders", pending_approval: "Waiting for approval", processing: "Under way", done: "Done", failed: "Did not go through", rejected: "Rejected", refused: "Refused" });
+export const delivery = lookup({ queued: "To be sent", simulated: "Recorded, not sent: this installation has no mail provider for support", sent: "Sent", skipped: "Shown in the customer's account only", failed: "Not delivered" });
+export const linkKind = lookup({ order: "Order", payment_intent: "Payment", order_refund: "Refund", return: "Return", shipment: "Parcel", exception: "Exception" });
+export const ticketEvent = lookup({
+  created: "Ticket opened",
+  message_received: "The customer wrote",
+  replied: "Answered",
+  note_added: "Note added",
+  status_changed: "Status changed",
+  assigned: "Assigned",
+  triaged: "Priority, tags or language changed",
+  linked: "Record linked",
+  unlinked: "Link removed",
+  order_not_linked: "The order named is not known to be the customer's, so it was not linked",
+  requester_viewed: "Looked at who asked",
+  macro_applied: "Macro used",
+  action_requested: "Asked orders for something",
+  action_updated: "Orders answered",
+  sla_warning: "A time limit is close",
+  sla_breached: "A time limit passed",
+  merged: "Merged into another ticket",
+  merged_in: "Another ticket was merged into this one",
+  csat_received: "The customer rated the help",
+  reply_from_other_sender: "Seems to answer another ticket, but from another address: make sure who this is",
+  reply_not_delivered: "A reply was not delivered",
+  reply_never_confirmed: "Nobody knows whether a reply arrived",
+});

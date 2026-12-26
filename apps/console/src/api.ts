@@ -42,9 +42,11 @@ export const tenant = {
 };
 
 export interface Send {
-  method?: "GET" | "POST" | "PUT" | "PATCH";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   idempotencyKey?: string;
+  /** A POST that changes nothing, such as a search: a lost answer leaves no doubt. */
+  reads?: true;
   signal?: AbortSignal;
 }
 
@@ -77,7 +79,7 @@ export async function api<T>(path: string, o: Send = {}): Promise<T> {
       throw err;
     }
     // A write whose answer was lost may have been done.
-    throw method === "GET"
+    throw method === "GET" || o.reads === true
       ? new Problem(0, "offline", "The console could not reach the server. Check your connection and try again.")
       : new Problem(0, "outcome_unknown", "The connection broke before the answer arrived, so this may have been done. Reload before trying again.");
   }
