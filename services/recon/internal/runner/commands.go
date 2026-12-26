@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/libs/go/recon"
+	"github.com/majhar-nayem/commerce-os/services/recon/internal/events"
 	"github.com/majhar-nayem/commerce-os/services/recon/internal/store"
 )
 
@@ -21,6 +24,9 @@ type Principal struct {
 	TenantID string
 	Type     string // user | api_key
 	ID       string
+	// For the audit log: the request it came with, and from where (empty when not known).
+	CorrelationID string
+	ClientIP      string
 }
 
 func (p Principal) by() string { return p.Type + ":" + p.ID }
@@ -80,6 +86,16 @@ func authorize(ctx context.Context, tx store.Tx, p Principal, merchantID string,
 	return ErrForbidden
 }
 
+// audit records what a person or a key did, in the transaction that does it (WF-15).
+func audit(ctx context.Context, tx store.Tx, p Principal, merchantID, action, subject, id string, details map[string]any) error {
+	row, err := outbox.AuditEvent(events.Source, outbox.Meta{TenantID: tx.TenantID, MerchantID: merchantID, CorrelationID: p.CorrelationID},
+		outbox.Audit{ActorType: p.Type, ActorID: p.ID, ClientIP: p.ClientIP, Action: action, Subject: subject, SubjectID: id, Details: details})
+	if err != nil {
+		return err
+	}
+	return tx.AppendOutbox(ctx, row)
+}
+
 var namePattern = regexp.MustCompile(`^[\p{L}\p{N} _.\-]{1,100}$`)
 
 // CreateScope creates a scope over provider accounts of one merchant.
@@ -111,8 +127,10 @@ func (s *Service) CreateScope(ctx context.Context, p Principal, merchantID, name
 			return err
 		}
 		var err error
-		sc, err = tx.CreateScope(ctx, merchantID, name, norm, p.by())
-		return err
+		if sc, err = tx.CreateScope(ctx, merchantID, name, norm, p.by()); err != nil {
+			return err
+		}
+		return audit(ctx, tx, p, sc.MerchantID, "scope.created", "scope", sc.ID, map[string]any{"account_ids": norm})
 	})
 	return sc, mapStore(err)
 }
@@ -179,8 +197,11 @@ func (s *Service) DraftRuleSet(ctx context.Context, p Principal, scopeID, name s
 		if err := checkStoreScope(ctx, tx, sc, rs); err != nil {
 			return err
 		}
-		out, err = tx.CreateRuleSetVersion(ctx, sc.ID, name, rs, canon, hash, p.by())
-		return err
+		if out, err = tx.CreateRuleSetVersion(ctx, sc.ID, name, rs, canon, hash, p.by()); err != nil {
+			return err
+		}
+		return audit(ctx, tx, p, sc.MerchantID, "rule_set_version.drafted", "rule_set_version", out.ID,
+			map[string]any{"scope_id": sc.ID, "hash": hex.EncodeToString(out.Hash)})
 	})
 	return out, err
 }
@@ -243,6 +264,10 @@ func (s *Service) ActivateRuleSet(ctx context.Context, p Principal, versionID st
 		if _, _, err := tx.RequestRun(ctx, v.ScopeID, s.requestOptions(p.by(), 0)); err != nil {
 			return err
 		}
+		if err := audit(ctx, tx, p, sc.MerchantID, "rule_set_version.activated", "rule_set_version", v.ID, map[string]any{
+			"scope_id": sc.ID, "hash": hex.EncodeToString(v.Hash), "previous_version_id": sc.ActiveRuleSetVersion}); err != nil {
+			return err
+		}
 		out, err = tx.GetRuleSetVersion(ctx, versionID, false)
 		return err
 	})
@@ -252,14 +277,18 @@ func (s *Service) ActivateRuleSet(ctx context.Context, p Principal, versionID st
 // RequestRun is a manual run (WF-09 A1): no debounce.
 func (s *Service) RequestRun(ctx context.Context, p Principal, scopeID string) (string, string, error) {
 	var id, outcome string
-	err := s.withScope(ctx, p, scopeID, RunRoles, false, func(tx store.Tx, _ store.Scope) error {
+	err := s.withScope(ctx, p, scopeID, RunRoles, false, func(tx store.Tx, sc store.Scope) error {
 		var err error
 		id, outcome, err = tx.RequestRun(ctx, scopeID, store.RequestOptions{By: p.by()})
-		return err
+		if err != nil {
+			return err
+		}
+		if outcome == store.RequestInactive { // refused, so nothing of it stays: not the mark for a later run either
+			return &ConflictError{"the scope is not active or has no active rule set"}
+		}
+		// On the scope: a request can join a run that waits, or follow one that has started.
+		return audit(ctx, tx, p, sc.MerchantID, "run.requested", "scope", sc.ID, map[string]any{"run_id": id, "outcome": outcome})
 	})
-	if err == nil && outcome == store.RequestInactive {
-		return "", outcome, &ConflictError{"the scope is not active or has no active rule set"}
-	}
 	return id, outcome, err
 }
 
@@ -309,7 +338,14 @@ func (s *Service) CancelRun(ctx context.Context, p Principal, id string) error {
 		if err := tx.CancelRun(ctx, r.ID); err != nil {
 			return err
 		}
-		return tx.FollowUp(ctx, r.ScopeID, s.requestOptions("system:follow_up", 0))
+		if err := tx.FollowUp(ctx, r.ScopeID, s.requestOptions("system:follow_up", 0)); err != nil {
+			return err
+		}
+		merchant, err := tx.MerchantOf(ctx, r.ScopeID)
+		if err != nil {
+			return err
+		}
+		return audit(ctx, tx, p, merchant, "run.cancelled", "run", r.ID, map[string]any{"scope_id": r.ScopeID})
 	})
 }
 
@@ -537,8 +573,9 @@ func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID stri
 	}
 	var out store.Directive
 	var created bool
+	var undone *string // the resolution whose directive a revoke ends
 	// The scope lock orders directives against run requests: see store.RequestRun on as_of.
-	err := s.withScope(ctx, p, scopeID, DirectiveRoles, true, func(tx store.Tx, _ store.Scope) error {
+	err := s.withScope(ctx, p, scopeID, DirectiveRoles, true, func(tx store.Tx, sc store.Scope) error {
 		if d.Kind == "revoke" {
 			if _, err := uuid.Parse(d.Revokes); err != nil {
 				return &InvalidError{"invalid_revoke", "revokes_directive_id must be a directive of this scope"}
@@ -550,7 +587,7 @@ func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID stri
 			if err != nil {
 				return err
 			}
-			in.Revokes = &target.ID
+			in.Revokes, undone = &target.ID, target.ResolutionID
 		}
 		var err error
 		if out, created, err = tx.RecordDirective(ctx, in); err != nil {
@@ -568,8 +605,15 @@ func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID stri
 				return &ConflictError{"resolution_id was already used for a different directive"}
 			}
 		}
-		_, _, err = tx.RequestRun(ctx, scopeID, store.RequestOptions{By: p.by()})
-		return err
+		if _, _, err = tx.RequestRun(ctx, scopeID, store.RequestOptions{By: p.by()}); err != nil {
+			return err
+		}
+		if out.Kind == "revoke" { // on the directive it ends, so that one's history is in one place
+			return audit(ctx, tx, p, sc.MerchantID, "directive.revoked", "directive", *out.Revokes,
+				map[string]any{"scope_id": sc.ID, "revoke_directive_id": out.ID, "resolution_id": undone})
+		}
+		return audit(ctx, tx, p, sc.MerchantID, "directive.recorded", "directive", out.ID, map[string]any{"scope_id": sc.ID,
+			"kind": out.Kind, "record_ids": out.Subjects, "record_revisions": out.Revisions, "resolution_id": out.ResolutionID})
 	})
 	return out, created, err
 }

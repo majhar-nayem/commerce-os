@@ -2,12 +2,10 @@
 // every service's replicas on platform.tenancy.v1, and audit entries on platform.audit.v1 for the
 // audit writer. Every state change records its events in the same transaction as the change.
 import type { DescMessage, MessageInitShape } from "@bufbuild/protobuf";
-import { AuditRecordedSchema } from "@commerceos/contracts/platform/v1/events";
-import { appendOutbox, envelope, type OutboxRow, type Producer, type Tx } from "@commerceos/runtime";
+import { appendOutbox, AUDIT_EVENT, auditRow, envelope, type OutboxRow, type Producer, type Tx } from "@commerceos/runtime";
 
 export const SOURCE = "platform";
 export const TENANCY: Producer = { source: SOURCE, topic: "platform.tenancy.v1" };
-export const AUDIT: Producer = { source: SOURCE, topic: "platform.audit.v1" };
 
 export const EventType = {
   tenantCreated: "commerceos.platform.tenant.created.v1",
@@ -15,7 +13,7 @@ export const EventType = {
   merchant: "commerceos.platform.merchant.changed.v1",
   providerAccount: "commerceos.platform.provider_account.changed.v1",
   roleBinding: "commerceos.platform.role_binding.changed.v1",
-  audit: "commerceos.platform.audit.recorded.v1",
+  audit: AUDIT_EVENT,
 } as const;
 
 /** Who acts and on whose behalf: the source of every event and audit entry of one request. */
@@ -42,18 +40,7 @@ export class Changes {
 
   /** One audit entry (INV-A-1): `action` is platform.<subject>.<verb>. */
   audit(action: string, subjectType: string, subjectID: string, details: Record<string, unknown> = {}, merchantID = ""): this {
-    this.rows.push(
-      envelope(AUDIT, this.meta(merchantID), this.actor.tenantID, EventType.audit, AuditRecordedSchema, {
-        actorType: this.actor.type,
-        actorId: this.actor.id,
-        action: `platform.${action}`,
-        subjectType,
-        subjectId: subjectID,
-        requestId: this.actor.requestID,
-        clientIp: this.actor.clientIP,
-        detailsJson: JSON.stringify(details),
-      }),
-    );
+    this.rows.push(auditRow(SOURCE, this.meta(merchantID), this.actor, { action, subjectType, subjectID, details }));
     return this;
   }
 

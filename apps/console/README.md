@@ -46,6 +46,5 @@ apps/console/scripts/e2e.sh              # browser tests; they need the stack fr
 - Workspaces for orders, support and the catalog; analytics reports; uploading files and CSV
   profiles (the API is there); writing rule sets; bulk actions (WF-12 A1) and the export (A2).
 - Closed exceptions have no list in the API, so they are reached by link only.
-- exceptions, recon and ingestion do not send audit entries to platform yet. The audit page says
-  what it covers; an exception's own page has who proposed and approved.
+- The audit log cannot be filtered by person, merchant or action yet; the API can.
 - One language. The words are in one file (`src/words.ts`) for the codes, but not for the pages.

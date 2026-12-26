@@ -13,8 +13,8 @@ import {
   ResolutionRejectedSchema,
 } from "@commerceos/contracts/exceptions/v1/events";
 import { toJSON as moneyJSON } from "@commerceos/money";
-import { constraintOf, sqlState, type Tx } from "@commerceos/runtime";
-import { appendOutbox, event, EventType, type Meta, type OutboxRow } from "./events.js";
+import { auditRow, constraintOf, sqlState, type AuditEntry, type Tx } from "@commerceos/runtime";
+import { appendOutbox, event, EventType, SOURCE, type Meta, type OutboxRow } from "./events.js";
 import type { SubjectRef } from "./findings.js";
 import { APPROVER_ROLES, isEngineKind, READ_ROLES, SUMMARY_ROLES, UUID_RE, WORK_ROLES, type Principal, type ResolutionKind } from "./model.js";
 import { InvalidError, needsApproval, validateProposal, type ProposalInput } from "./proposal.js";
@@ -140,6 +140,19 @@ export function resolutionJSON(r: ResolutionRow): Record<string, unknown> {
 function meta(p: Principal, merchantID: string): Meta {
   return { tenantID: p.tenantID, merchantID, correlationID: p.correlationID, causationID: "" };
 }
+
+/** The audit entry of a command (WF-15): one each, in its transaction. */
+const audit = (p: Principal, merchantID: string, e: AuditEntry): OutboxRow => auditRow(SOURCE, meta(p, merchantID), p, e);
+
+/** What the audit log says of every step of a decision, so that each entry can be read alone. */
+const decision = (e: ExceptionRow, r: ResolutionRow, status: string): Record<string, unknown> => ({
+  exception_id: e.id,
+  kind: r.kind,
+  reason_code: r.reason_code,
+  amount_minor: e.amount_minor,
+  currency: e.currency,
+  status,
+});
 
 /** A user who may act on the merchant; API keys never write. */
 async function requireWriter(tx: Tx, p: Principal, merchantID: string, roles: readonly string[]): Promise<void> {
@@ -343,6 +356,12 @@ export async function assign(tx: Tx, p: Principal, id: string, body: { assignee_
   );
   await appendOutbox(tx, [
     event(meta(p, e.merchant_id), EventType.assigned, ExceptionAssignedSchema, { exceptionId: id, merchantId: e.merchant_id, assigneeUserId: assignee }),
+    audit(p, e.merchant_id, {
+      action: "exception.assigned",
+      subjectType: "exception",
+      subjectID: id,
+      details: { assignee_user_id: assignee, previous_assignee_user_id: e.assignee_user_id },
+    }),
   ]);
   return exceptionJSON(res.rows[0] as ExceptionRow);
 }
@@ -361,7 +380,11 @@ export async function start(tx: Tx, p: Principal, id: string, body: { version: n
       WHERE id = $1::uuid RETURNING ${EXC_COLS}`,
     [id, p.id],
   );
-  return exceptionJSON(res.rows[0] as ExceptionRow);
+  const row = res.rows[0] as ExceptionRow;
+  await appendOutbox(tx, [
+    audit(p, e.merchant_id, { action: "exception.started", subjectType: "exception", subjectID: id, details: { assignee_user_id: row.assignee_user_id } }),
+  ]);
+  return exceptionJSON(row);
 }
 
 export async function comment(tx: Tx, p: Principal, id: string, body: { body: string }): Promise<Record<string, unknown>> {
@@ -376,7 +399,9 @@ export async function comment(tx: Tx, p: Principal, id: string, body: { body: st
      VALUES (app_current_tenant(), $1::uuid, $2::uuid, $3) RETURNING id::text, author_id::text, body, created_at`,
     [id, p.id, text],
   );
-  return res.rows[0] as Record<string, unknown>;
+  const row = res.rows[0] as Record<string, unknown>;
+  await appendOutbox(tx, [audit(p, e.merchant_id, { action: "exception.commented", subjectType: "exception", subjectID: id, details: { comment_id: row.id } })]);
+  return row;
 }
 
 /** Reopen: a person brings a closed exception back; a dismissal's suppression ends with it. */
@@ -422,6 +447,12 @@ export async function reopen(tx: Tx, p: Principal, id: string, body: { version: 
       amountMinor: e.amount_minor,
       currency: e.currency,
       severity: e.severity,
+    }),
+    audit(p, e.merchant_id, {
+      action: "exception.reopened",
+      subjectType: "exception",
+      subjectID: id,
+      details: { closed_reason: e.closed_reason, resolution_id: e.current_resolution_id, amount_minor: e.amount_minor, currency: e.currency },
     }),
   ]);
   return exceptionJSON(res.rows[0] as ExceptionRow);
@@ -570,6 +601,17 @@ async function proposeOnce(tx: Tx, p: Principal, id: string, body: ProposeBody, 
       proposedBy: p.id,
       suggestedBy: proposal.suggestedBy ?? "",
     }),
+    audit(p, e.merchant_id, {
+      action: "resolution.proposed",
+      subjectType: "resolution",
+      subjectID: r.id,
+      details: {
+        ...decision(e, r, approval ? "pending_approval" : effectOf(r)),
+        requires_approval: approval,
+        record_ids: proposal.parameters.record_ids ?? [],
+        suggested_by: proposal.suggestedBy,
+      },
+    }),
   ];
   if (approval) {
     await tx.query(`UPDATE exceptions SET status = 'pending_approval' WHERE id = $1::uuid`, [id]);
@@ -579,6 +621,9 @@ async function proposeOnce(tx: Tx, p: Principal, id: string, body: ProposeBody, 
   await appendOutbox(tx, out);
   return { status: 201, body: await resolutionReply(tx, p, id, r.id) };
 }
+
+/** What an authorised resolution becomes at once. */
+const effectOf = (r: ResolutionRow): string => (isEngineKind(r.kind) ? "applying" : "applied");
 
 /**
  * Starts the effect of an authorised resolution: an engine-effect kind goes to `applying` and the
@@ -698,6 +743,12 @@ export async function approve(tx: Tx, p: Principal, resolutionID: string, body: 
       merchantId: e.merchant_id,
       approvedBy: p.id,
     }),
+    audit(p, e.merchant_id, {
+      action: "resolution.approved",
+      subjectType: "resolution",
+      subjectID: r.id,
+      details: { ...decision(e, r, effectOf(r)), proposed_by: r.proposed_by },
+    }),
   ];
   try {
     await authorise(tx, p, e, r, p.id, out);
@@ -760,6 +811,12 @@ export async function reject(
       merchantId: e.merchant_id,
       rejectedBy: p.id,
       withdrawn: withdraw,
+    }),
+    audit(p, e.merchant_id, {
+      action: withdraw ? "resolution.withdrawn" : "resolution.rejected",
+      subjectType: "resolution",
+      subjectID: r.id,
+      details: { ...decision(e, r, "rejected"), proposed_by: r.proposed_by },
     }),
   ]);
   return resolutionReply(tx, p, e.id, r.id);

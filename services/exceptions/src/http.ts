@@ -6,7 +6,7 @@ import { timingSafeEqual, createHash } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { Logger } from "pino";
 import { v4 as uuidv4 } from "uuid";
-import { inTenant, sqlState, type Pool, type Tx } from "@commerceos/runtime";
+import { auditIP, inTenant, sqlState, type Pool, type Tx } from "@commerceos/runtime";
 import { UUID_RE, type Principal } from "./model.js";
 import * as wf from "./workflow.js";
 
@@ -149,7 +149,9 @@ export function buildApi(d: ApiDeps) {
       corr = req.id;
     }
     void reply.header("X-Correlation-Id", corr);
-    return { tenantID: tenant, type, id, correlationID: corr };
+    // Only the gateway can say where a request came from.
+    const clientIP = d.gatewayToken === "" ? "" : auditIP(String(req.headers["x-client-ip"] ?? ""));
+    return { tenantID: tenant, type, id, correlationID: corr, clientIP };
   };
 
   // Identity first, before the body is parsed or validated: an unauthenticated caller learns nothing

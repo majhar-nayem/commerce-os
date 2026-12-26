@@ -4,16 +4,14 @@
 import type { DescMessage, MessageInitShape } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import * as O from "@commerceos/contracts/orders/v1/commands";
-import { AuditRecordedSchema } from "@commerceos/contracts/platform/v1/events";
 import * as E from "@commerceos/contracts/support/v1/events";
-import { appendOutbox, envelope, type Meta, type OutboxRow, type Producer, type Tx } from "@commerceos/runtime";
+import { appendOutbox, auditRow, envelope, type Meta, type OutboxRow, type Producer, type Tx } from "@commerceos/runtime";
 import type { Actor } from "./model.js";
 import type { Clock } from "./sla.js";
 import type { Ticket } from "./store.js";
 
 export const SUPPORT: Producer = { source: "support", topic: "support.tickets.v1" };
 export const ORDER_COMMANDS: Producer = { source: "support", topic: "orders.commands.v1" };
-export const AUDIT: Producer = { source: "support", topic: "platform.audit.v1" };
 
 /** What one request or message carries into everything it causes. */
 export interface Trace {
@@ -129,16 +127,8 @@ export async function audit(
   actor: Actor,
   a: { action: string; subjectType: string; subjectID: string; details?: Record<string, unknown> },
 ): Promise<void> {
-  await appendOutbox(tx, [
-    envelope(AUDIT, meta(tr, merchantID ?? ""), a.subjectID, "commerceos.platform.audit.recorded.v1", AuditRecordedSchema, {
-      actorType: actor.type,
-      actorId: actor.id,
-      action: `support.${a.action}`,
-      subjectType: a.subjectType,
-      subjectId: a.subjectID,
-      requestId: tr.causationID,
-      clientIp: "",
-      detailsJson: JSON.stringify(a.details ?? {}, (_, v: unknown) => (typeof v === "bigint" ? v.toString() : v)),
-    }),
-  ]);
+  if (actor.type === "customer") {
+    throw new Error("the audit log is about staff, keys and services");
+  }
+  await appendOutbox(tx, [auditRow("support", meta(tr, merchantID ?? ""), { type: actor.type, id: actor.id }, a)]);
 }

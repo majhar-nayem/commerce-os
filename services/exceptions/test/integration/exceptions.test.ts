@@ -2,6 +2,7 @@
 // sync, the workflow through the HTTP API, and saga S2 against a fake recon directive API.
 import { fromBinary } from "@bufbuild/protobuf";
 import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
+import { AuditRecordedSchema } from "@commerceos/contracts/platform/v1/events";
 import { ExceptionReopenedSchema } from "@commerceos/contracts/exceptions/v1/events";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
@@ -656,5 +657,127 @@ describe("resolutions", () => {
     for (let i = 0; i < 2000; i++) deep = [deep];
     const nested = await propose(S, A, RECONCILER, { kind: "manual_match", parameters: { record_ids: deep } });
     expect(nested.status).toBe(400);
+  });
+});
+
+describe("WF-15 every write leaves one audit entry", () => {
+  /** The audit entries about an exception and its resolutions, oldest first. */
+  async function entries(id: string) {
+    const r = await admin.query<{ payload: Buffer }>(
+      `SELECT payload FROM outbox_events WHERE tenant_id = $1::uuid AND topic = 'platform.audit.v1' AND partition_key = $1::text ORDER BY id`,
+      [T],
+    );
+    return r.rows
+      .map((x) => fromBinary(EnvelopeSchema, x.payload))
+      .map((e) => ({ env: e, rec: fromBinary(AuditRecordedSchema, e.data) }))
+      .map(({ env, rec }) => ({ ...rec, merchant: env.merchantId, details: JSON.parse(rec.detailsJson) as Json }))
+      .filter((x) => x.subjectId === id || x.details.exception_id === id);
+  }
+  const actions = async (id: string) => (await entries(id)).map((x) => `${x.action.replace("exceptions.", "")} ${x.actorType}`);
+
+  it("names who did what, from where, in order; refused and repeated requests leave nothing", async () => {
+    const S = uuidv7();
+    const A = fpOf("audit");
+    const P = fpOf("audit-partner");
+    await run(S, [{ fp: A, amount: 100n }, { fp: P }]);
+    const { id } = await exceptionOf(S, A);
+    const from = { "x-client-ip": "203.0.113.9", "x-correlation-id": uuidv7() };
+    const post = async (who: string, path: string, body: Json = {}, headers = {}) =>
+      call("POST", `/v1/${path}`, user(who), { version: await version(id), ...body }, { ...from, ...headers });
+    expect((await post(VIEWER, `exceptions/${id}/assign`, { assignee_user_id: RECONCILER })).status).toBe(403);
+    expect((await post(RECONCILER, `exceptions/${id}/assign`, { assignee_user_id: RECONCILER })).status).toBe(200);
+    expect((await post(RECONCILER, `exceptions/${id}/start`)).status).toBe(200);
+    expect((await post(RECONCILER, `exceptions/${id}/start`)).status).toBe(409);
+    expect((await call("POST", `/v1/exceptions/${id}/comments`, user(RECONCILER), { body: "called the shop" }, from)).status).toBe(201);
+
+    const what = { reason_code: "matched_manually", note: "the shop agreed by phone", evidence: [{ kind: "record", id: recordOf(A) }], ...match(A, P) };
+    const key = { "idempotency-key": uuidv7() };
+    const body = { version: await version(id), ...what };
+    const send = () => call("POST", `/v1/exceptions/${id}/resolutions`, user(RECONCILER), body, { ...from, ...key });
+    const first = (await send()).body?.resolution as Json;
+    expect((await send()).body?.resolution.id).toBe(first.id); // a replay
+    const act = (who: string, verb: string, r: Json, more: Json = {}) => call("POST", `/v1/resolutions/${r.id}/${verb}`, user(who), { version: r.version, ...more }, from);
+    expect((await act(RECONCILER, "approve", first)).status).toBe(403);
+    expect((await act(APPROVER, "reject", first, { reason: "ask them in writing" })).status).toBe(200);
+    const second = (await propose(S, A, RECONCILER, what)).body?.resolution as Json;
+    expect((await act(RECONCILER, "withdraw", second)).status).toBe(200);
+    const third = (await propose(S, A, RECONCILER, what)).body?.resolution as Json;
+    expect((await act(APPROVER, "approve", third)).status).toBe(200);
+    recon.mode = "ok";
+    await saga().tick();
+    await run(S, [{ fp: P }]);
+    expect((await post(RECONCILER, `exceptions/${id}/reopen`)).status).toBe(200);
+
+    const got = await entries(id);
+    expect(got.map((x) => `${x.action} ${x.actorType}`)).toEqual([
+      "exceptions.exception.assigned user",
+      "exceptions.exception.started user",
+      "exceptions.exception.commented user",
+      "exceptions.resolution.proposed user",
+      "exceptions.resolution.rejected user",
+      "exceptions.resolution.proposed user",
+      "exceptions.resolution.withdrawn user",
+      "exceptions.resolution.proposed user",
+      "exceptions.resolution.approved user",
+      "exceptions.resolution.applied system",
+      "exceptions.exception.reopened user",
+    ]);
+    expect(got[3]).toMatchObject({ actorId: RECONCILER, subjectId: first.id, merchant: M, clientIp: "203.0.113.9", requestId: from["x-correlation-id"] });
+    expect(got[3]?.details).toEqual({
+      exception_id: id,
+      kind: "manual_match",
+      reason_code: "matched_manually",
+      amount_minor: "100",
+      currency: "USD",
+      status: "pending_approval",
+      requires_approval: true,
+      record_ids: [recordOf(A), recordOf(P)],
+      suggested_by: null,
+    });
+    expect(got[8]).toMatchObject({ actorId: APPROVER, subjectId: third.id, details: { proposed_by: RECONCILER, status: "applying" } });
+    expect(got[9]?.actorId).toBe("exceptions");
+    // What people wrote stays where it can be erased.
+    expect(JSON.stringify(got.map((x) => x.details))).not.toMatch(/shop|phone|writing/);
+  });
+
+  it("says when a decision failed, was undone or lapsed", async () => {
+    const S = uuidv7();
+    const [A, B, P] = [fpOf("audit-failed"), fpOf("audit-lapsed"), fpOf("audit-failed-partner")];
+    await run(S, [{ fp: A }, { fp: B }, { fp: P }]);
+    const a = (await exceptionOf(S, A)).id;
+    const b = (await exceptionOf(S, B)).id;
+    await propose(S, A, APPROVER, match(A, P));
+    await propose(S, B, RECONCILER, match(B, P));
+    recon.mode = "ok";
+    await saga().tick();
+    await run(S, [{ fp: A }, { fp: P }]);
+    await saga().tick();
+    expect(await actions(a)).toEqual(["exception.started user", "resolution.proposed user", "resolution.failed system", "resolution.compensated system"]);
+    expect(await actions(b)).toEqual(["exception.started user", "resolution.proposed user", "resolution.revoked system"]);
+  });
+
+  it("does nothing it cannot record", async () => {
+    const S = uuidv7();
+    const A = fpOf("audit-refused");
+    const [W, L, P] = [fpOf("audit-refused-waiting"), fpOf("audit-refused-applying"), fpOf("audit-refused-partner")];
+    await run(S, [{ fp: A }, { fp: W }, { fp: L }, { fp: P }]);
+    const { id } = await exceptionOf(S, A);
+    const waiting = (await propose(S, W, RECONCILER, match(W, P))).body?.resolution as Json;
+    const applying = (await propose(S, L, APPROVER, match(L, P))).body?.resolution as Json;
+    recon.mode = "ok";
+    await saga().tick();
+    await admin.query(`CREATE FUNCTION refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit'; END $$`);
+    await admin.query(`CREATE TRIGGER refuse_audit BEFORE INSERT ON outbox_events FOR EACH ROW WHEN (NEW.topic = 'platform.audit.v1') EXECUTE FUNCTION refuse_audit()`);
+    try {
+      expect((await call("POST", `/v1/exceptions/${id}/start`, user(RECONCILER), { version: await version(id) })).status).toBe(500);
+      expect((await call("POST", `/v1/resolutions/${waiting.id}/approve`, user(APPROVER), { version: waiting.version })).status).toBe(500);
+      await expect(run(S, [{ fp: A }, { fp: W }, { fp: P }])).rejects.toThrow(/no audit/); // it would settle one
+      await expect(run(S, [{ fp: A }, { fp: W }, { fp: L }, { fp: P }])).rejects.toThrow(/no audit/); // or fail it
+    } finally {
+      await admin.query(`DROP FUNCTION refuse_audit() CASCADE`);
+    }
+    expect((await exceptionOf(S, A)).status).toBe("open");
+    expect((await resolution(waiting.id)).status).toBe("pending_approval");
+    expect((await resolution(applying.id)).status).toBe("applying");
   });
 });

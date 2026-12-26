@@ -264,6 +264,6 @@ export interface AuditEntry {
   merchant_id: string | null;
   source_service: string;
   client_ip: string | null;
-  details: unknown;
+  details: Record<string, unknown>;
   hash: string;
 }

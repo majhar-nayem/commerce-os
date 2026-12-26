@@ -2,7 +2,7 @@
 // caller's tenant transaction. Lock order everywhere: an exception row first, then its resolutions.
 import { ResolutionFailedSchema } from "@commerceos/contracts/exceptions/v1/events";
 import type { Tx } from "@commerceos/runtime";
-import { appendOutbox, event, EventType, type Meta } from "./events.js";
+import { appendOutbox, event, EventType, systemAudit, type Meta } from "./events.js";
 import type { ResolutionStatus } from "./model.js";
 
 export interface Transition {
@@ -75,14 +75,20 @@ export async function failResolutions(
   );
   await appendOutbox(
     tx,
-    done.map((r) =>
+    done.flatMap((r) => [
       event({ ...meta, merchantID: r.merchantID }, EventType.failed, ResolutionFailedSchema, {
         resolutionId: r.resolutionID,
         exceptionId: r.exceptionID,
         merchantId: r.merchantID,
         failureCode: code,
       }),
-    ),
+      systemAudit({ ...meta, merchantID: r.merchantID }, {
+        action: "resolution.failed",
+        subjectType: "resolution",
+        subjectID: r.resolutionID,
+        details: { exception_id: r.exceptionID, failure_code: code },
+      }),
+    ]),
   );
   return done;
 }

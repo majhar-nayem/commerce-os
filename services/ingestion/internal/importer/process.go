@@ -93,10 +93,27 @@ func retry(ctx context.Context, fn func() error) error {
 	return err
 }
 
+// request is what a caller asked for when an import is processed.
+type request string
+
+const (
+	uploaded  request = "" // audited when the import was stored
+	confirmed request = "import.confirmed"
+	retried   request = "import.retried"
+)
+
+// audited records a request about a stored import, once it is known where it left the import.
+func (r request) audited(ctx context.Context, tx store.Tx, p Principal, imp store.Import) error {
+	if r == uploaded {
+		return nil
+	}
+	return auditImport(ctx, tx, p, string(r), imp)
+}
+
 // process takes a stored import from received (or awaiting_confirmation, when confirmed) to its
 // next status. Everything an import writes (records, key moves, errors, status, events) commits in
 // one transaction, so a failure leaves the import as it was and it can be retried.
-func (s *Service) process(ctx context.Context, p Principal, importID string, l loaded, confirmed bool, correlationID string) (Result, error) {
+func (s *Service) process(ctx context.Context, p Principal, importID string, l loaded, by request, correlationID string) (Result, error) {
 	var imp store.Import
 	if err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
 		var err error
@@ -114,7 +131,7 @@ func (s *Service) process(ctx context.Context, p Principal, importID string, l l
 		return Result{}, err
 	}
 	if sc.fileErr != nil {
-		return s.finishFailed(ctx, p, importID, sc.fileErr.Code, store.Counts{}, correlationID, sc.fileErr)
+		return s.finishFailed(ctx, p, importID, sc.fileErr.Code, store.Counts{}, by, correlationID, sc.fileErr)
 	}
 	table, partitioned := store.PartitionedTable[recordKinds[l.def.SourceKind]]
 	if !partitioned {
@@ -123,11 +140,15 @@ func (s *Service) process(ctx context.Context, p Principal, importID string, l l
 	if err := retry(ctx, func() error { return s.Store.EnsurePartitions(ctx, p.TenantID, table, sc.months) }); err != nil {
 		if store.IsCheckViolation(err) { // a month outside 2000-01 .. one year ahead
 			counts := store.Counts{Rows: sc.summary.Rows, Errors: sc.summary.Errors}
-			return s.finishFailed(ctx, p, importID, "dates_out_of_range", counts, correlationID, nil)
+			return s.finishFailed(ctx, p, importID, "dates_out_of_range", counts, by, correlationID, nil)
 		}
 		return Result{}, err
 	}
-	waiting := !confirmed && overThreshold(sc.summary.Errors, sc.summary.Rows, l.def.MaxErrorRateBps)
+	want := "received"
+	if by == confirmed {
+		want = "awaiting_confirmation"
+	}
+	waiting := by != confirmed && overThreshold(sc.summary.Errors, sc.summary.Rows, l.def.MaxErrorRateBps)
 
 	var out store.Import
 	var duplicate bool
@@ -137,10 +158,6 @@ func (s *Service) process(ctx context.Context, p Principal, importID string, l l
 			cur, err := tx.GetImport(ctx, importID, true)
 			if err != nil {
 				return err
-			}
-			want := "received"
-			if confirmed {
-				want = "awaiting_confirmation"
 			}
 			if cur.Status != want { // a concurrent request moved it first
 				return &ConflictError{Status: cur.Status}
@@ -157,17 +174,28 @@ func (s *Service) process(ctx context.Context, p Principal, importID string, l l
 				duplicate = errors.Is(err, store.ErrDuplicateCommit)
 				return err
 			}
-			out, err = tx.GetImport(ctx, importID, false)
-			return err
+			if out, err = tx.GetImport(ctx, importID, false); err != nil {
+				return err
+			}
+			return by.audited(ctx, tx, p, out)
 		})
 	})
 	if duplicate { // another import of the same file committed between upload and commit
 		err = s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
+			cur, err := tx.GetImport(ctx, importID, true)
+			if err != nil {
+				return err
+			}
+			if cur.Status != want { // decided by somebody else since the attempt rolled back
+				return &ConflictError{Status: cur.Status}
+			}
 			if err := tx.SetStatus(ctx, importID, "rejected_duplicate", "", store.Counts{}); err != nil {
 				return err
 			}
-			out, err = tx.GetImport(ctx, importID, false)
-			return err
+			if out, err = tx.GetImport(ctx, importID, false); err != nil {
+				return err
+			}
+			return by.audited(ctx, tx, p, out)
 		})
 	}
 	if err != nil {
@@ -206,7 +234,7 @@ func (s *Service) writeErrors(ctx context.Context, tx store.Tx, imp store.Import
 //
 // Locks, in order: the account (so overlapping imports cannot deadlock on record_keys), then the
 // commit tail (so sequence numbers and ImportCommitted events become visible in commit order).
-// The tail lock covers only the last two statements.
+// The tail lock covers only the statements after it: the commit, its event, and the audit entry of a confirm or retry.
 func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opts parse.Options, correlationID string) error {
 	if err := tx.LockAccount(ctx, imp.AccountID); err != nil {
 		return err
@@ -348,7 +376,7 @@ func (s *Service) fail(ctx context.Context, tx store.Tx, imp store.Import, code 
 }
 
 // finishFailed fails a received import in its own transaction.
-func (s *Service) finishFailed(ctx context.Context, p Principal, importID, code string, counts store.Counts, correlationID string, fe *parse.FileError) (Result, error) {
+func (s *Service) finishFailed(ctx context.Context, p Principal, importID, code string, counts store.Counts, by request, correlationID string, fe *parse.FileError) (Result, error) {
 	var out store.Import
 	err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
 		cur, err := tx.GetImport(ctx, importID, true)
@@ -361,8 +389,10 @@ func (s *Service) finishFailed(ctx context.Context, p Principal, importID, code 
 		if err := s.fail(ctx, tx, cur, code, counts, correlationID); err != nil {
 			return err
 		}
-		out, err = tx.GetImport(ctx, importID, false)
-		return err
+		if out, err = tx.GetImport(ctx, importID, false); err != nil {
+			return err
+		}
+		return by.audited(ctx, tx, p, out)
 	})
 	if err != nil {
 		return Result{}, err
