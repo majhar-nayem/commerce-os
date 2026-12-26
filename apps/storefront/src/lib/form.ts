@@ -22,17 +22,30 @@ export const Form = z.object({
 });
 export type Form = z.infer<typeof Form>;
 export type Field = keyof Form;
-export const FIELDS = Object.keys(Form.shape) as Field[];
 
-/** What was typed, for showing it again. */
-export function typed(f: FormData): Record<Field, string> {
-  return Object.fromEntries(FIELDS.map((k) => [k, typeof f.get(k) === "string" ? (f.get(k) as string).slice(0, 400) : ""])) as Record<Field, string>;
+export const AddressForm = Form.pick({ name: true, phone: true, line1: true, line2: true, city: true, region: true, postal_code: true, country: true });
+export const ProfileForm = z.object({ name: text(200, "Enter your name."), phone: Form.shape.phone });
+/** One password is long enough or it is not; how it is made up is nobody's business. */
+export const newPassword = z.string().min(10, "Use at least 10 characters.").max(200, "Use at most 200 characters.");
+
+type Values<K extends string> = Record<K, string>;
+type Errors<K extends string> = Partial<Record<K, string>>;
+/** What a form answers when it could not be taken: what was typed, and what is wrong with it. */
+export interface Typed<K extends string> {
+  values: Values<K>;
+  errors: Errors<K>;
+  problem?: string;
 }
 
-export function check(values: Record<Field, string>): { ok: Form } | { errors: Partial<Record<Field, string>> } {
-  const r = Form.safeParse(values);
+/** What was typed, for showing it again. */
+export function typed<S extends z.ZodRawShape>(schema: z.ZodObject<S>, f: FormData): Values<keyof S & string> {
+  return Object.fromEntries(Object.keys(schema.shape).map((k) => [k, typeof f.get(k) === "string" ? (f.get(k) as string).slice(0, 400) : ""])) as Values<keyof S & string>;
+}
+
+export function check<S extends z.ZodRawShape>(schema: z.ZodObject<S>, values: Values<keyof S & string>): { ok: z.infer<z.ZodObject<S>> } | { errors: Errors<keyof S & string> } {
+  const r = schema.safeParse(values);
   if (r.success) return { ok: r.data };
-  const errors: Partial<Record<Field, string>> = {};
-  for (const i of r.error.issues) errors[i.path[0] as Field] ??= i.message;
-  return { errors };
+  const errors: Errors<string> = {};
+  for (const i of r.error.issues) errors[String(i.path[0])] ??= i.message;
+  return { errors: errors as Errors<keyof S & string> };
 }

@@ -1,0 +1,35 @@
+// Facts about shoppers, published by the platform service (Part 05 §5.14.1, WF-20) on topic
+// platform.customers.v1. Every message travels inside commerceos.events.v1.Envelope, whose merchant is the
+// customer's, keyed by the customer (a link: by the link), so one customer's changes stay in order.
+//
+// CU-1: identifiers, codes and field names only. Never a name, an e-mail address, a phone number, a postal
+// address, or anything that opens an account. Who needs those asks platform at the moment of use.
+syntax = "proto3";
+
+package commerceos.platform.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/platform/v1;platformv1";
+
+// type commerceos.platform.customer.registered.v1: a shopper has an account.
+message CustomerRegistered {
+  string customer_id = 1;
+}
+
+// type commerceos.platform.customer.updated.v1: which fields changed, never to what.
+message CustomerUpdated {
+  string customer_id = 1;
+  // "name", "phone", "password", "addresses".
+  repeated string fields = 2;
+}
+
+// type commerceos.platform.customer.link_requested.v1: somebody gave an e-mail address and wants to open an
+// account with it. dispatcher sends the link there: it asks platform for the address and the link when it
+// sends, because this message must hold neither.
+message CustomerLinkRequested {
+  string link_id = 1;
+  // "register": the address has no account yet. "reset": it has one, and its owner may set a new password.
+  string purpose = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}

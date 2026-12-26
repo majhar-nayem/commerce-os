@@ -6,6 +6,8 @@ import { appendOutbox, AUDIT_EVENT, auditRow, envelope, type OutboxRow, type Pro
 
 export const SOURCE = "platform";
 export const TENANCY: Producer = { source: SOURCE, topic: "platform.tenancy.v1" };
+/** Shoppers (WF-20): ids and field names only (CU-1). */
+export const CUSTOMERS: Producer = { source: SOURCE, topic: "platform.customers.v1" };
 
 export const EventType = {
   tenantCreated: "commerceos.platform.tenant.created.v1",
@@ -13,6 +15,9 @@ export const EventType = {
   merchant: "commerceos.platform.merchant.changed.v1",
   providerAccount: "commerceos.platform.provider_account.changed.v1",
   roleBinding: "commerceos.platform.role_binding.changed.v1",
+  customerRegistered: "commerceos.platform.customer.registered.v1",
+  customerUpdated: "commerceos.platform.customer.updated.v1",
+  customerLink: "commerceos.platform.customer.link_requested.v1",
   audit: AUDIT_EVENT,
 } as const;
 
@@ -35,6 +40,12 @@ export class Changes {
   /** A tenancy fact for the replicas; merchantID is "" for tenant-wide facts. */
   tenancy<D extends DescMessage>(eventType: string, schema: D, data: MessageInitShape<D>, merchantID = ""): this {
     this.rows.push(envelope(TENANCY, this.meta(merchantID), this.actor.tenantID, eventType, schema, data));
+    return this;
+  }
+
+  /** A fact about one shopper; `key` keeps what concerns the same one in order. */
+  customer<D extends DescMessage>(eventType: string, schema: D, data: MessageInitShape<D>, key: string, merchantID: string): this {
+    this.rows.push(envelope(CUSTOMERS, this.meta(merchantID), key, eventType, schema, data));
     return this;
   }
 

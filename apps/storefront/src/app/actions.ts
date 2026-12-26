@@ -2,19 +2,17 @@
 // Everything a shopper can do. Each is reachable by anybody with any arguments, so each checks its own.
 import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
-import { api, ApiError, type Cart, type Held } from "@/lib/api";
+import { joinBags } from "@/lib/account";
+import { api, ApiError, type Held } from "@/lib/api";
 import { checkoutOf, letGo, over, paidFor, priceOrder, start, type Priced } from "@/lib/checkout";
 import { config } from "@/lib/config";
-import { check, typed, type Field } from "@/lib/form";
+import { AddressForm, check, Form, typed, type Field, type Typed } from "@/lib/form";
 import { drop, held, hold, type CheckoutRef } from "@/lib/session";
-import { bagView, cartOf, optional, shop } from "@/lib/shop";
+import { bagView, cartOf, keepBag, myBag, optional, shop } from "@/lib/shop";
 import { UNREACHABLE, why } from "@/lib/words";
 
 const ID = z.string().regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const QUANTITY = z.coerce.number().int().min(0).max(99);
-
-const count = (c: Cart): number => c.lines.reduce((n, l) => n + l.quantity, 0);
-const keep = (h: Held, c: Cart) => hold("bag", { id: h.id, token: h.token, count: count(c) });
 
 /** The shopper's words for a refusal; anything that is not one is a fault, and stays one. */
 function said(err: unknown): string {
@@ -33,10 +31,11 @@ export async function addToBag(_: Told | null, f: FormData): Promise<Told> {
   const quantity = QUANTITY.min(1).safeParse(f.get("quantity"));
   if (!variant.success || !quantity.success) return { ok: false, message: "Choose how many, from 1 to 99." };
   try {
-    let h: Held | undefined = await held("bag");
-    if ((await cartOf(h)) === null) h = undefined; // there is none yet, or it expired
-    h ??= (await api.newCart((await shop()).currency)).held;
-    await keep(h, await api.changeLine(h, variant.data, quantity.data));
+    // One that could not join the customer's when they signed in has another chance now.
+    if ((await held("customer")) !== undefined && (await held("bag"))?.token !== undefined && (await held("checkout")) === undefined) await joinBags();
+    // Without one, or when it expired, a new one.
+    const h: Held = (await myBag())?.held ?? (await api.newCart((await shop()).currency)).held;
+    await keepBag(h, await api.changeLine(h, variant.data, quantity.data));
     return { ok: true, message: quantity.data === 1 ? "In your bag." : `${String(quantity.data)} in your bag.` };
   } catch (err) {
     return { ok: false, message: said(err) };
@@ -49,18 +48,18 @@ export async function setQuantity(_: Told | null, f: FormData): Promise<Told> {
   const quantity = QUANTITY.safeParse(f.get("quantity"));
   if (!variant.success || !quantity.success) return { ok: false, message: "Choose how many, up to 99." };
   try {
-    const h = await held("bag");
     // Another tab may change the bag between reading and writing it: then read it again.
-    for (let tries = 0; h !== undefined && tries < 3; tries++) {
-      const cart = await cartOf(h);
-      if (cart === null) break;
+    for (let tries = 0; tries < 3; tries++) {
+      const bag = await myBag();
+      if (bag === null) break;
+      const { held: h, cart } = bag;
       const delta = quantity.data - (cart.lines.find((l) => l.variant_id === variant.data)?.quantity ?? 0);
       if (delta === 0) {
-        await keep(h, cart);
+        await keepBag(h, cart);
         return { ok: true, message: "Your bag is up to date." };
       }
       try {
-        await keep(h, await api.changeLine(h, variant.data, delta, cart.version));
+        await keepBag(h, await api.changeLine(h, variant.data, delta, cart.version));
         return { ok: true, message: quantity.data === 0 ? "Taken out of your bag." : "Your bag is up to date." };
       } catch (err) {
         if (!(err instanceof ApiError && err.code === "version_mismatch")) throw err;
@@ -82,34 +81,30 @@ export async function reckon(country: string, rate: string, code: string): Promi
   const ask = z.object({ country: z.enum(config().countries), rate: z.string().max(40), code: z.string().max(64) }).safeParse({ country, rate, code });
   if (!ask.success) return { problem: "Choose a country from the list." };
   try {
-    const cart = await cartOf(await held("bag"));
-    if (cart === null) return { problem: why("cart_empty") };
-    return { priced: await priceOrder(await bagView(cart), ask.data.country, ask.data.rate, ask.data.code) };
+    const bag = await myBag();
+    if (bag === null) return { problem: why("cart_empty") };
+    return { priced: await priceOrder(await bagView(bag.cart), ask.data.country, ask.data.rate, ask.data.code) };
   } catch (err) {
     return { problem: said(err) };
   }
 }
 
-export interface Placing {
-  values: Record<Field, string>;
-  errors: Partial<Record<Field, string>>;
-  problem?: string;
-}
+export type Placing = Typed<Field>;
 
 /**
  * Starts the checkout and, when it comes to the amount the shopper was looking at, accepts it and puts
  * the goods aside. When it does not, nothing is held: the next page shows the new amount and asks.
  */
 export async function placeOrder(_: Placing | null, f: FormData): Promise<Placing> {
-  const values = typed(f);
-  const c = check(values);
+  const values = typed(Form, f);
+  const c = check(Form, values);
   if ("errors" in c) return { values, errors: c.errors };
   if (!config().countries.includes(c.ok.country)) return { values, errors: { country: "Choose a country from the list." } };
   let next: string;
   try {
-    const bag = await held("bag");
-    const cart = await cartOf(bag);
-    if (bag === undefined || cart === null || cart.lines.length === 0) return { values, errors: {}, problem: why("cart_empty") };
+    const mine = await myBag();
+    if (mine === null || mine.cart.lines.length === 0) return { values, errors: {}, problem: why("cart_empty") };
+    const { held: bag, cart } = mine;
     if (String(cart.version) !== f.get("version")) return { values, errors: {}, problem: why("cart_changed") };
 
     const before = await held("checkout");
@@ -121,10 +116,13 @@ export async function placeOrder(_: Placing | null, f: FormData): Promise<Placin
       redirect("/checkout/return");
     }
     if (over(checkout)) return { values, errors: {}, problem: why(checkout.failure_reason) };
-    const ref: CheckoutRef = { ...h, bag: { id: bag.id, token: bag.token }, country: c.ok.country, rate: c.ok.rate, codes: c.ok.code === "" ? [] : [c.ok.code] };
+    const ref: CheckoutRef = { ...h, bag, country: c.ok.country, rate: c.ok.rate, codes: c.ok.code === "" ? [] : [c.ok.code] };
     await hold("checkout", ref);
     if (checkout.status === "open" && checkout.quote !== null && checkout.quote.total_minor === f.get("seen_total")) {
       await api.pay(h, checkout.quote.id);
+    }
+    if (f.get("save") === "yes" && (await held("customer")) !== undefined) {
+      await optional(api.saveAddress(undefined, { ...AddressForm.parse(c.ok), is_default: false })); // the order goes on without it
     }
     next = "/checkout/pay";
   } catch (err) {
@@ -193,9 +191,11 @@ export async function settle(): Promise<Settled> {
   if (c.status === "completed") {
     await hold("order", ref);
     await drop("checkout");
-    // The bag is an order now, unless something was put in it since.
+    // The bag is an order now, unless something was put in it since. A customer's is one either way: they start a new one.
     const bag = await held("bag");
-    if (bag?.id === ref.bag.id) {
+    if (bag?.id === ref.bag.id && bag.token === undefined) {
+      await drop("bag");
+    } else if (bag?.id === ref.bag.id) {
       const cart = await optional(cartOf(bag));
       if (cart === undefined || cart === null || String(cart.version) === c.cart_version) await drop("bag");
     }

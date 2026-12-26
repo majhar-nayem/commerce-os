@@ -269,6 +269,11 @@ export class Checkouts {
     return view(await this.visible(s, id));
   }
 
+  /** Whether a cart became an order, or is becoming one. */
+  async bought(tenantID: string, cartID: string): Promise<boolean> {
+    return inTenant(this.d.pool, tenantID, async (tx) => (await tx.query(`SELECT 1 FROM checkouts WHERE cart_ref = $1 AND status IN ('placing_order', 'completed') LIMIT 1`, [cartID])).rowCount === 1);
+  }
+
   // ------------------------------------------------------------------ start
 
   /**

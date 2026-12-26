@@ -2,6 +2,7 @@
 import "server-only";
 import { api, ApiError, type Cart, type Held, type Product, type Quote, type Search, type VariantInfo } from "./api";
 import { Memo } from "./memo";
+import { held, hold } from "./session";
 
 const shops = new Memo(30_000);
 const products = new Memo(30_000);
@@ -94,16 +95,39 @@ export interface BagView {
   ready: boolean;
 }
 
-/** The bag, or null when there is none behind the cookie (carts expire). */
+/** The bag, or null when there is none behind the cookie: carts expire, and one that joined a customer's is closed. */
 export async function cartOf(h: Held | undefined): Promise<Cart | null> {
   if (h === undefined) return null;
   try {
-    return await api.cart(h);
+    const cart = await api.cart(h);
+    return (cart.merged_into ?? null) === null ? cart : null;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
   }
 }
+
+/**
+ * The bag of whoever is here. A customer's is the one the shop keeps for them, whichever device filled
+ * it; one with a token is still a guest's, also after signing in, when it could not join theirs.
+ */
+export async function myBag(): Promise<{ held: Held; cart: Cart } | null> {
+  const [h, customer] = [await held("bag"), await held("customer")];
+  if (h?.token !== undefined || customer === undefined) {
+    const cart = await cartOf(h);
+    if (h !== undefined && cart !== null) return { held: { id: h.id, token: h.token }, cart };
+    if (customer === undefined) return null;
+  }
+  try {
+    const cart = await api.currentCart();
+    return { held: { id: cart.id }, cart };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+export const keepBag = (h: Held, c: Cart): Promise<void> => hold("bag", { id: h.id, token: h.token, count: c.lines.reduce((n, l) => n + l.quantity, 0) });
 
 /** With `holding`, a checkout of this bag has goods put aside: that they are gone from the shelf says nothing. */
 export async function bagView(cart: Cart, holding = false): Promise<BagView> {

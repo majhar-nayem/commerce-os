@@ -10,7 +10,7 @@ import { cartOf, optional } from "@/lib/shop";
 export const metadata = { title: "Your order", robots: { index: false } };
 
 export default async function OrderPage() {
-  const ref = await held("order");
+  const [ref, customer] = [await held("order"), await held("customer")];
   const c = await checkoutOf(ref);
   if (ref === undefined || c === null || c.status !== "completed") redirect("/");
   // The bag it was made from, as long as the shop remembers it: the page stands without it.
@@ -45,7 +45,13 @@ export default async function OrderPage() {
           })}
         </ul>
       )}
-      <p>Write the order number down: it is what the shop will ask for.</p>
+      {customer === undefined ? (
+        <p>Write the order number down: it is what the shop will ask for.</p>
+      ) : (
+        <p>
+          You can follow it in <Link href="/account">your account</Link>.
+        </p>
+      )}
       <p>
         <Link href="/" className="button quiet">
           Back to the shop

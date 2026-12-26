@@ -50,7 +50,16 @@ const cartView = (c: Cart) => ({
 
 @Controller("v1/storefront/carts")
 export class CartController {
-  constructor(@Inject(CARTS) private readonly carts: CartStore) {}
+  constructor(
+    @Inject(CARTS) private readonly carts: CartStore,
+    @Inject(CHECKOUTS) private readonly checkouts: Checkouts,
+  ) {}
+
+  /** The customer's newest cart, unless they bought it: then it is an order, and they have no cart. */
+  private async currentOf(tenantID: string, customerID: string): Promise<string | null> {
+    const id = await this.carts.current(tenantID, customerID);
+    return id === null || (await this.checkouts.bought(tenantID, id)) ? null : id;
+  }
 
   private async mine(s: Shopper, id: string): Promise<Cart> {
     const c = await this.carts.read(s.tenantID, id);
@@ -79,7 +88,7 @@ export class CartController {
     if (s.customerID === null) {
       throw notFound("cart");
     }
-    const id = await this.carts.current(s.tenantID, s.customerID);
+    const id = await this.currentOf(s.tenantID, s.customerID);
     if (id === null) {
       throw notFound("cart");
     }
@@ -112,8 +121,11 @@ export class CartController {
       throw new ApiError(401, "sign_in_required", "merging needs a signed-in shopper");
     }
     const anon = await this.mine({ ...s, customerID: null }, id);
+    if (await this.checkouts.bought(s.tenantID, id)) {
+      throw new ApiError(409, "cart_closed", "the cart was bought: it is an order, and nothing to buy again");
+    }
     try {
-      let into = await this.carts.current(s.tenantID, s.customerID);
+      let into = await this.currentOf(s.tenantID, s.customerID);
       if (into === null) {
         into = (await this.carts.create(s.tenantID, { id: uuidv4(), merchantID: anon.merchantID, currency: anon.currency, customerID: s.customerID, tokenHash: null })).id;
       }

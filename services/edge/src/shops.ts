@@ -1,6 +1,7 @@
 // The door for shoppers. A storefront names its shop (X-Shop), platform says whose shop that is, and
-// the request goes on with that tenant and nobody signed in: no principal and no customer. What a
-// shopper may see of a cart or a checkout is decided by the token they were given with it.
+// the request goes on with that tenant and no principal: nobody of the staff is ever signed in here. A
+// shopper who signed in shows their session (X-Customer-Token), and platform says which customer that is.
+// What everybody else may see of a cart or a checkout is decided by the token they were given with it.
 import type { Forwarder } from "./forward.js";
 import type { Upstream } from "./config.js";
 import { Problem } from "./problem.js";
@@ -26,6 +27,8 @@ export interface ShopRoute {
   merchant?: "query" | "body";
   /** What one address may do only so often. */
   limit?: Kind;
+  /** It matters who is asking: a session that is shown is looked up, and one that is over is refused. */
+  customer?: true;
 }
 
 export const SHOP_ROUTES: readonly ShopRoute[] = [
@@ -34,15 +37,31 @@ export const SHOP_ROUTES: readonly ShopRoute[] = [
   { service: "catalog", method: "GET", path: "/v1/storefront/variants", merchant: "query" },
   { service: "inventory", method: "GET", path: "/v1/storefront/availability", merchant: "query" },
   { service: "pricing", method: "GET", path: "/v1/storefront/shipping-options", to: "/v1/storefront/merchants/:merchant/shipping-options" },
-  { service: "pricing", method: "POST", path: "/v1/storefront/quotes", merchant: "body", limit: "asks" },
-  { service: "checkout", method: "POST", path: "/v1/storefront/carts", merchant: "body", limit: "starts" },
-  { service: "checkout", method: "GET", path: "/v1/storefront/carts/:id" },
-  { service: "checkout", method: "POST", path: "/v1/storefront/carts/:id/lines", limit: "asks" },
-  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts", limit: "starts" },
-  { service: "checkout", method: "GET", path: "/v1/storefront/checkouts/:id" },
-  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts/:id/pay", limit: "asks" },
-  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts/:id/payment-return" },
-  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts/:id/abandon" },
+  { service: "pricing", method: "POST", path: "/v1/storefront/quotes", merchant: "body", limit: "asks", customer: true },
+  { service: "checkout", method: "POST", path: "/v1/storefront/carts", merchant: "body", limit: "starts", customer: true },
+  { service: "checkout", method: "GET", path: "/v1/storefront/carts/current", customer: true },
+  { service: "checkout", method: "GET", path: "/v1/storefront/carts/:id", customer: true },
+  { service: "checkout", method: "POST", path: "/v1/storefront/carts/:id/lines", limit: "asks", customer: true },
+  { service: "checkout", method: "POST", path: "/v1/storefront/carts/:id/merge", limit: "starts", customer: true },
+  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts", limit: "starts", customer: true },
+  { service: "checkout", method: "GET", path: "/v1/storefront/checkouts/:id", customer: true },
+  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts/:id/pay", limit: "asks", customer: true },
+  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts/:id/payment-return", customer: true },
+  { service: "checkout", method: "POST", path: "/v1/storefront/checkouts/:id/abandon", customer: true },
+  { service: "orders", method: "GET", path: "/v1/storefront/orders", customer: true },
+  { service: "orders", method: "GET", path: "/v1/storefront/orders/:id", customer: true },
+  { service: "orders", method: "POST", path: "/v1/storefront/orders/:id/cancel", limit: "asks", customer: true },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/links", merchant: "body", limit: "signs" },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/links/look", merchant: "body", limit: "asks" },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/links/use", merchant: "body", limit: "signs" },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/sessions", merchant: "body", limit: "signs" },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/sign-out", merchant: "body" },
+  { service: "platform", method: "GET", path: "/v1/storefront/account", customer: true },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/profile", limit: "asks", customer: true },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/password", limit: "signs", customer: true },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/addresses", limit: "asks", customer: true },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/addresses/:id", limit: "asks", customer: true },
+  { service: "platform", method: "POST", path: "/v1/storefront/account/addresses/:id/remove", limit: "asks", customer: true },
 ];
 
 const HANDLE = /^[a-z0-9][a-z0-9-]{1,62}$/;

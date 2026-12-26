@@ -102,7 +102,7 @@ the edge signed the shopper in; a guest sends `X-Cart-Token` / `X-Checkout-Token
 
 | | |
 |---|---|
-| `POST carts`, `GET carts/{id}`, `GET carts/current` | carts; an anonymous cart's token is shown once |
+| `POST carts`, `GET carts/{id}`, `GET carts/current` | carts; an anonymous cart's token is shown once. One that was bought is nobody's current cart |
 | `POST carts/{id}/lines` `{variant_id, delta, expected_version?}` | add or remove (optimistic with `expected_version`) |
 | `POST carts/{id}/merge` | at sign-in: the anonymous cart joins the customer's |
 | `POST checkouts` (`Idempotency-Key` required) `{cart_id, cart_version, contact, ship_to?, shipping_rate_id?, fulfilment_method?, codes?, gift_cards?}` | StartCheckout: copy the cart, price a binding quote |

@@ -1,24 +1,27 @@
 // The platform API (WF-02, WF-03, WF-04, WF-15). Controllers are thin: they validate, open the
 // caller's tenant transaction and hand over to the domain functions, which check authority against
 // platform's own role bindings and write state, replica events and audit entries together.
-import { Body, Controller, Get, Head, HttpCode, Inject, Param, Patch, Post, Query, Res } from "@nestjs/common";
+import { Body, Controller, Get, Head, Header, Headers, HttpCode, Inject, Param, Patch, Post, Query, Res } from "@nestjs/common";
 import { inTenant, type Pool, type Tx } from "@commerceos/runtime";
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import * as audit from "../audit.js";
 import type { Authenticator } from "../authn.js";
+import { Accounts, type Shopper, type SignedIn } from "../customers/accounts.js";
+import * as C from "../customers/schemas.js";
 import type { Config } from "../config.js";
-import type { Operator, Principal } from "../model.js";
+import { ApiError, notFound, UUID_RE, type Operator, type Principal } from "../model.js";
 import { createTenant, type Authority } from "../operator.js";
 import * as people from "../people.js";
 import * as S from "../schemas.js";
 import * as tenancy from "../tenancy.js";
-import { Info, OperatorOf, Who, Zod, type RequestInfo } from "./context.js";
+import { CustomerOf, Info, OperatorOf, ServiceOf, ShopperOf, Who, Zod, type RequestInfo } from "./context.js";
 
 export const POOL = Symbol("pool");
 export const CONFIG = Symbol("config");
 export const AUTHN = Symbol("authenticator");
 export const READY = Symbol("ready");
+export const ACCOUNTS = Symbol("accounts");
 
 abstract class TenantController {
   constructor(@Inject(POOL) protected readonly pool: Pool) {}
@@ -278,6 +281,125 @@ export class AuditController extends TenantController {
   }
 }
 
+const addressID = (id: string): string => {
+  if (!UUID_RE.test(id)) {
+    throw notFound("address");
+  }
+  return id;
+};
+
+/** Shoppers' accounts (WF-20). What it answers opens an account or names a person: nobody keeps a copy. */
+@Controller("v1/storefront")
+export class ShopperController {
+  constructor(@Inject(ACCOUNTS) private readonly found: Accounts | undefined) {}
+
+  private get accounts(): Accounts {
+    if (this.found === undefined) {
+      throw new ApiError(503, "accounts_unavailable", "this installation keeps no shoppers' accounts");
+    }
+    return this.found;
+  }
+
+  /** For the edge: whose session a token is. */
+  @Get("authn")
+  @HttpCode(204)
+  @Header("Cache-Control", "no-store")
+  async authn(@ShopperOf() s: Shopper, @Headers("x-customer-token") token: string | undefined, @Query(new Zod(C.Shop)) q: { merchant_id: string }, @Res({ passthrough: true }) reply: FastifyReply): Promise<void> {
+    void reply.header("X-Customer-Id", await this.accounts.whose(s, q.merchant_id, token));
+  }
+
+  @Post("account/links")
+  @HttpCode(202)
+  async askLink(@ShopperOf() s: Shopper, @Body(new Zod(C.AskLink)) b: C.AskLink) {
+    await this.accounts.askLink(s, b);
+    return { sent: true };
+  }
+
+  @Post("account/links/look")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  lookLink(@ShopperOf() s: Shopper, @Body(new Zod(C.LookLink)) b: C.LookLink) {
+    return this.accounts.lookLink(s, b);
+  }
+
+  @Post("account/links/use")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  useLink(@ShopperOf() s: Shopper, @Body(new Zod(C.UseLink)) b: C.UseLink) {
+    return this.accounts.useLink(s, b);
+  }
+
+  @Post("account/sessions")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  signIn(@ShopperOf() s: Shopper, @Body(new Zod(C.SignIn)) b: C.SignIn) {
+    return this.accounts.signIn(s, b);
+  }
+
+  @Post("account/sign-out")
+  @HttpCode(200)
+  async signOut(@ShopperOf() s: Shopper, @Body(new Zod(C.SignOut)) b: C.SignOut) {
+    await this.accounts.signOut(s, b);
+    return { signed_out: true };
+  }
+
+  @Get("account")
+  @Header("Cache-Control", "no-store")
+  get(@CustomerOf() s: SignedIn) {
+    return this.accounts.profile(s);
+  }
+
+  @Post("account/profile")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  update(@CustomerOf() s: SignedIn, @Body(new Zod(C.Profile)) b: C.Profile) {
+    return this.accounts.updateProfile(s, b);
+  }
+
+  @Post("account/password")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  password(@CustomerOf() s: SignedIn, @Body(new Zod(C.Password)) b: C.Password) {
+    return this.accounts.changePassword(s, b);
+  }
+
+  @Post("account/addresses")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  add(@CustomerOf() s: SignedIn, @Body(new Zod(C.Address)) b: C.Address) {
+    return this.accounts.saveAddress(s, b);
+  }
+
+  @Post("account/addresses/:id")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  replace(@CustomerOf() s: SignedIn, @Param("id") id: string, @Body(new Zod(C.Address)) b: C.Address) {
+    return this.accounts.saveAddress(s, b, addressID(id));
+  }
+
+  @Post("account/addresses/:id/remove")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  remove(@CustomerOf() s: SignedIn, @Param("id") id: string) {
+    return this.accounts.removeAddress(s, addressID(id));
+  }
+}
+
+/** For dispatcher, at the moment it sends (CU-1): the event it heard of holds no address and no link. */
+@Controller("internal/v1/customer-links")
+export class LinkController {
+  constructor(@Inject(ACCOUNTS) private readonly accounts: Accounts | undefined) {}
+
+  @Get(":id")
+  @Header("Cache-Control", "no-store")
+  get(@ServiceOf() c: { tenantID: string; merchantID: string }, @Param("id") id: string) {
+    if (this.accounts === undefined || !UUID_RE.test(id)) {
+      throw notFound("link");
+    }
+    return this.accounts.letter(c.tenantID, c.merchantID, id);
+  }
+}
+
 export const CONTROLLERS = [
   ProbeController,
   OperatorController,
@@ -291,4 +413,6 @@ export const CONTROLLERS = [
   RoleBindingController,
   ApiKeyController,
   AuditController,
+  ShopperController,
+  LinkController,
 ];

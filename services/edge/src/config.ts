@@ -31,7 +31,7 @@ export interface Config {
   /** A storefront that shows it is believed about its shoppers' addresses; empty believes none. */
   storefrontToken: string;
   /** What one shopper's address may do in a minute. */
-  shopperLimits: { starts: number; asks: number };
+  shopperLimits: { starts: number; asks: number; signs: number };
 }
 
 type Env = Record<string, string | undefined>;
@@ -147,6 +147,6 @@ export function loadConfig(env: Env = process.env): Config {
     trustedProxies: int("EDGE_TRUSTED_PROXIES", 0, 0, 10),
     maxUploadBytes: int("EDGE_MAX_UPLOAD_BYTES", 257 << 20, 1, 2 ** 40),
     storefrontToken,
-    shopperLimits: { starts: int("EDGE_SHOPPER_STARTS_PER_MINUTE", 30, 1, 1_000_000), asks: int("EDGE_SHOPPER_ASKS_PER_MINUTE", 300, 1, 1_000_000) },
+    shopperLimits: { starts: int("EDGE_SHOPPER_STARTS_PER_MINUTE", 30, 1, 1_000_000), asks: int("EDGE_SHOPPER_ASKS_PER_MINUTE", 300, 1, 1_000_000), signs: int("EDGE_SHOPPER_SIGN_INS_PER_MINUTE", 20, 1, 1_000_000) },
   };
 }

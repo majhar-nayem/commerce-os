@@ -199,6 +199,7 @@ input[type="radio"] {
 .bag-page,
 .checkout,
 .narrow,
+.account,
 footer,
 .rail h1 {
   width: min(100% - 2rem, 76rem);
@@ -244,6 +245,13 @@ footer,
   min-height: 2.75rem;
   font-weight: 600;
   text-decoration: none;
+}
+.me {
+  line-height: 2.75rem;
+  text-decoration: none;
+}
+.me:hover {
+  text-decoration: underline;
 }
 .count {
   min-width: 1.6rem;
@@ -505,7 +513,8 @@ footer {
 /* The bag, and paying for it. */
 .bag-page,
 .checkout,
-.narrow {
+.narrow,
+.account {
   padding-top: 2.2rem;
 }
 .narrow {
@@ -513,7 +522,7 @@ footer {
   display: grid;
   gap: 1.2rem;
 }
-.narrow > form {
+.narrow > form:not(.fields) {
   justify-self: start;
 }
 .lines {
@@ -705,7 +714,7 @@ legend {
     flex-basis: 100%;
     max-width: none;
   }
-  .bag {
+  .me {
     margin-left: auto;
   }
   .sort {
@@ -752,4 +761,118 @@ legend {
 }
 .notice p {
   margin: 0;
+}
+
+/* The account. */
+.account {
+  max-width: 46rem;
+  display: grid;
+  gap: 1.2rem;
+}
+.who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 1.5rem;
+}
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.6rem;
+  border-bottom: 1px solid var(--rule);
+}
+.tabs a {
+  line-height: 2.75rem;
+  text-decoration: none;
+  border-bottom: 4px solid transparent;
+}
+.tabs a:hover {
+  border-color: var(--rule);
+}
+.tabs a[aria-current] {
+  border-color: var(--rail);
+  font-weight: 600;
+}
+.account .fields,
+.narrow .fields {
+  gap: 1.1rem;
+  max-width: 30rem;
+}
+.fields > .button {
+  justify-self: start;
+}
+.tickbox {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 2.75rem;
+}
+.orders,
+.summary-lines {
+  border-top: 1px solid var(--rule);
+}
+.orders li {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(8rem, 1fr) minmax(7rem, 1fr) auto;
+  gap: 0 1.3rem;
+  align-items: center;
+  border-bottom: 1px solid var(--rule);
+}
+.orders a {
+  font-weight: 600;
+  line-height: 3.2rem;
+}
+.summary-lines li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.7rem;
+  border-bottom: 1px solid var(--rule);
+}
+.addresses {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 1.4rem;
+}
+.addresses li {
+  display: grid;
+  align-content: start;
+  gap: 0.4rem;
+  padding: 1rem 1.2rem;
+  background: var(--sheet);
+  border-top: 5px solid var(--rail);
+  overflow-wrap: anywhere;
+}
+.addresses address {
+  display: grid;
+  font-style: normal;
+}
+.acts {
+  display: flex;
+  align-items: center;
+  gap: 1.4rem;
+  line-height: 2.75rem;
+}
+.sure summary {
+  line-height: 2.75rem;
+  cursor: pointer;
+}
+.sure p {
+  margin-bottom: 0.8rem;
+}
+
+@media (max-width: 34rem) {
+  .orders li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 0.4rem;
+  }
+  .orders a {
+    line-height: 2.75rem;
+  }
+  .orders .which,
+  .orders .sum {
+    grid-area: auto;
+    text-align: right;
+  }
 }

@@ -35,6 +35,8 @@ type Config struct {
 	GatewayToken     string   // console routes
 	OrdersURL        string   // orders' internal API: the order and its contact at send time
 	OrdersToken      string
+	PlatformURL      string // platform's internal API: the address and the link of a letter about an account
+	PlatformToken    string
 	SecretKeys       seal.Keys // seals webhook secrets, the current key first
 	AddressKey       []byte    // HMAC key for recipient addresses (suppression list)
 	SMTP             *SMTP     // nil: the sandbox, which sends nothing
@@ -66,6 +68,8 @@ func Load(getenv func(string) string) (Config, error) {
 		GatewayToken:     get("GATEWAY_TOKEN", ""),
 		OrdersURL:        strings.TrimRight(get("ORDERS_URL", ""), "/"),
 		OrdersToken:      get("ORDERS_TOKEN", ""),
+		PlatformURL:      strings.TrimRight(get("PLATFORM_URL", ""), "/"),
+		PlatformToken:    get("PLATFORM_TOKEN", ""),
 		Locale:           get("LOCALE", "en"),
 	}
 	var errs []error
@@ -88,7 +92,7 @@ func Load(getenv func(string) string) (Config, error) {
 	case insecure && !local:
 		fail("INSECURE_NO_TOKENS needs DISPATCHER_ENV=development or test")
 	case insecure:
-		c.GatewayToken, c.OrdersToken = "", ""
+		c.GatewayToken, c.OrdersToken = "", "" // platform asks for its token everywhere
 	default:
 		if !strong(c.GatewayToken) {
 			fail("GATEWAY_TOKEN must be at least 32 characters with at least 10 distinct")
@@ -96,12 +100,19 @@ func Load(getenv func(string) string) (Config, error) {
 		if !strong(c.OrdersToken) {
 			fail("ORDERS_TOKEN must be at least 32 characters with at least 10 distinct")
 		}
-		if c.GatewayToken != "" && subtle.ConstantTimeCompare([]byte(c.GatewayToken), []byte(c.OrdersToken)) == 1 {
-			fail("ORDERS_TOKEN must differ from DISPATCHER_GATEWAY_TOKEN")
+		if !strong(c.PlatformToken) {
+			fail("PLATFORM_TOKEN must be at least 32 characters with at least 10 distinct")
+		}
+		same := func(a, b string) bool { return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+		if same(c.GatewayToken, c.OrdersToken) || same(c.GatewayToken, c.PlatformToken) || same(c.OrdersToken, c.PlatformToken) {
+			fail("GATEWAY_TOKEN, DISPATCHER_ORDERS_TOKEN and DISPATCHER_PLATFORM_TOKEN must differ")
 		}
 	}
 	if !plainURL(c.OrdersURL) {
 		fail("ORDERS_URL must be an http(s) URL without credentials, query or fragment")
+	}
+	if !plainURL(c.PlatformURL) {
+		fail("PLATFORM_URL must be an http(s) URL without credentials, query or fragment")
 	}
 	var err error
 	if c.SecretKeys, err = seal.Parse(get("SECRET_KEYS", "")); err != nil {

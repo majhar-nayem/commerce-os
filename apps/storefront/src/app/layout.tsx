@@ -16,7 +16,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function Layout({ children }: { children: ReactNode }) {
-  const bag = await held("bag");
+  const [bag, customer] = [await held("bag"), await held("customer")];
   const [s, shelves] = await Promise.all([optional(shop()), optional(categories())]);
   const count = bag?.count ?? 0;
   return (
@@ -34,6 +34,9 @@ export default async function Layout({ children }: { children: ReactNode }) {
               <input type="search" name="q" placeholder="Search the shop" aria-label="Search the shop" maxLength={200} />
               <button type="submit">Search</button>
             </form>
+            <Link href={customer === undefined ? "/sign-in" : "/account"} className="me" prefetch={false}>
+              {customer === undefined ? "Sign in" : "Account"}
+            </Link>
             <Link href="/bag" className="bag" prefetch={false}>
               Bag <span className="count">{count}</span>
               <span className="unseen">{count === 1 ? " item" : " items"}</span>

@@ -11,11 +11,15 @@ umask 077
 touch .env
 keep() { grep -q "^$1=" .env || echo "$1=$2" >> .env; }
 random() { openssl rand -hex 32; }
-services=({PLATFORM,INGESTION,RECON,EXCEPTIONS,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS,PAYMENTS})
-for name in POSTGRES_PASSWORD "${services[@]/%/_DATABASE_PASSWORD}" {PLATFORM,INGESTION,RECON,EXCEPTIONS,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS}_GATEWAY_TOKEN \
-  {PRICING,INVENTORY,CHECKOUT,ORDERS,PAYMENTS}_SERVICE_TOKEN PLATFORM_BOOTSTRAP_TOKEN PLATFORM_API_KEY_PEPPER INGESTION_HASH_KEY EDGE_SESSION_KEY \
+services=({PLATFORM,INGESTION,RECON,EXCEPTIONS,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS,PAYMENTS,DISPATCHER})
+for name in POSTGRES_PASSWORD "${services[@]/%/_DATABASE_PASSWORD}" {PLATFORM,INGESTION,RECON,EXCEPTIONS,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS,DISPATCHER}_GATEWAY_TOKEN \
+  {PRICING,INVENTORY,CHECKOUT,ORDERS,PAYMENTS}_SERVICE_TOKEN PLATFORM_BOOTSTRAP_TOKEN PLATFORM_API_KEY_PEPPER \
+  PLATFORM_CUSTOMER_KEY PLATFORM_CUSTOMER_LINK_KEY PLATFORM_DISPATCHER_TOKEN INGESTION_HASH_KEY EDGE_SESSION_KEY \
   PRICING_GIFT_CARD_KEY CHECKOUT_PII_KEY CHECKOUT_ACCESS_KEY ORDERS_PII_KEY CONSOLE_CLIENT_SECRET DEMO_PASSWORD; do
   keep "$name" "$(random)"
+done
+for name in DISPATCHER_SECRET_KEY DISPATCHER_ADDRESS_KEY; do
+  keep "$name" "$(openssl rand -base64 32)"
 done
 # In Stripe's shape, for the payment sandbox of this stack: they open nothing anywhere else.
 keep STOREFRONT_TOKEN "$(random)"
@@ -29,6 +33,7 @@ docker compose logs --no-color --no-log-prefix --tail 20 seed
 
 echo
 echo "The shop is at http://localhost:3001 (code WELCOME10 takes 10% off)."
+echo "Its letters, account links among them, arrive at http://localhost:8025 and go nowhere else."
 echo "The console is at http://localhost:3000"
 echo "Sign in as amina (admin), rahim (reconciler) or farida (approver)."
 echo "Their password is DEMO_PASSWORD in $PWD/.env"

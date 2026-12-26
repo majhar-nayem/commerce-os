@@ -18,6 +18,7 @@ import (
 	"github.com/majhar-nayem/commerce-os/libs/go/money"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/core"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/orders"
+	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/platform"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/provider"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/store"
 )
@@ -37,10 +38,16 @@ type Orders interface {
 	Contact(ctx context.Context, tenantID, merchantID, id string) (orders.Contact, error)
 }
 
+// Accounts is where a letter about an account gets its address and its link from.
+type Accounts interface {
+	Letter(ctx context.Context, tenantID, merchantID, linkID string) (platform.Letter, error)
+}
+
 // Worker sends what is due.
 type Worker struct {
 	Store      *store.Store
 	Orders     Orders
+	Accounts   Accounts
 	Providers  map[string]provider.MessageProvider // by channel
 	AddressKey []byte
 	Log        *slog.Logger
@@ -142,13 +149,72 @@ func (w *Worker) start(ctx context.Context) int {
 
 // job is a message this worker holds.
 type job struct {
-	tenantID, id, merchantID, orderID, customerID string
-	channel, category, key                        string
-	occurredAt                                    time.Time
-	attempts                                      int
-	content                                       Content
-	facts                                         map[string]string
-	lease                                         time.Time
+	tenantID, id, merchantID, orderID, linkID, customerID string
+	channel, category, key                                string
+	occurredAt                                            time.Time
+	attempts                                              int
+	content                                               Content
+	facts                                                 map[string]string
+	lease                                                 time.Time
+}
+
+// recipient is whom a message goes to and what only the send may know. Personal data: never logged or stored.
+type recipient struct {
+	address string
+	values  map[string]string
+	erased  bool
+}
+
+// notNow and never are why a recipient could not be read: to be asked again, or not.
+type (
+	notNow struct{ code string }
+	never  struct{ code string }
+)
+
+func (e notNow) Error() string { return e.code }
+func (e never) Error() string  { return e.code }
+
+// whom reads the recipient from the service that knows them.
+func (w *Worker) whom(ctx context.Context, j *job) (recipient, error) {
+	if j.linkID != "" {
+		l, err := w.Accounts.Letter(ctx, j.tenantID, j.merchantID, j.linkID)
+		switch {
+		case errors.Is(err, platform.ErrOver):
+			return recipient{}, never{"link_over"}
+		case err != nil:
+			w.Log.Warn("platform could not be read for a message", "message_id", j.id, "error", err)
+			return recipient{}, notNow{"platform_unavailable"}
+		}
+		return recipient{address: l.Email, values: map[string]string{"shop_name": l.ShopName, "link": l.URL,
+			"valid_until": l.ExpiresAt.UTC().Format("15:04 UTC on 2 January 2006")}}, nil
+	}
+	order, err := w.Orders.Order(ctx, j.tenantID, j.merchantID, j.orderID)
+	var contact orders.Contact
+	if err == nil {
+		contact, err = w.Orders.Contact(ctx, j.tenantID, j.merchantID, j.orderID)
+	}
+	if err != nil {
+		// Not there is no more an answer than no answer: only `erased` says that nobody may be written to.
+		// Both are asked again until the message is too late.
+		if errors.Is(err, orders.ErrNotFound) {
+			return recipient{}, notNow{"order_not_found"}
+		}
+		w.Log.Warn("orders could not be read for a message", "message_id", j.id, "error", err)
+		return recipient{}, notNow{"orders_unavailable"}
+	}
+	if j.customerID == "" {
+		j.customerID = order.CustomerID
+	}
+	if contact.Erased {
+		return recipient{erased: true}, nil
+	}
+	total, err := money.New(order.TotalMinor, money.Code(order.Currency))
+	if err != nil {
+		w.Log.Error("an order's currency is not known", "message_id", j.id, "key", j.key)
+		return recipient{}, never{"render_failed"}
+	}
+	return recipient{address: contact.Email, values: map[string]string{"customer_name": greeting(contact.Name),
+		"order_number": order.Number, "order_total": Amount(total)}}, nil
 }
 
 // send takes one message as far as it goes. Everything that can fail without consequences comes first;
@@ -163,34 +229,25 @@ func (w *Worker) send(ctx context.Context, d store.Work) error {
 	if p == nil {
 		return w.finish(ctx, j, "dead", "channel_unavailable", "")
 	}
-	order, err := w.Orders.Order(ctx, j.tenantID, j.merchantID, j.orderID)
-	var contact orders.Contact
-	if err == nil {
-		contact, err = w.Orders.Contact(ctx, j.tenantID, j.merchantID, j.orderID)
-	}
+	to, err := w.whom(ctx, j)
 	if err != nil {
 		if ctx.Err() != nil {
 			return err
 		}
-		// Not there is no more an answer than no answer: only `erased` says that nobody may be written to.
-		// Both are asked again until the message is too late.
-		if errors.Is(err, orders.ErrNotFound) {
-			return w.later(ctx, j, "order_not_found")
+		var over never
+		if errors.As(err, &over) {
+			return w.finish(ctx, j, "dead", over.code, "")
 		}
-		w.Log.Warn("orders could not be read for a message", "message_id", j.id, "error", err)
-		return w.later(ctx, j, "orders_unavailable")
+		return w.later(ctx, j, err.Error())
 	}
-	if j.customerID == "" {
-		j.customerID = order.CustomerID
-	}
-	if contact.Erased {
+	if to.erased {
 		return w.finish(ctx, j, "suppressed", "", "erased")
 	}
-	address := strings.TrimSpace(contact.Email)
+	address := strings.TrimSpace(to.address)
 	if a, err := mail.ParseAddress(address); j.channel != "email" || err != nil || a.Address != address {
 		return w.finish(ctx, j, "suppressed", "", "no_address")
 	}
-	text, err := w.render(j, order, contact)
+	text, err := w.render(j, to.values)
 	if err != nil {
 		w.Log.Error("a message cannot be rendered", "message_id", j.id, "key", j.key, "error", err)
 		return w.finish(ctx, j, "dead", "render_failed", "")
@@ -219,12 +276,12 @@ func (w *Worker) take(ctx context.Context, d store.Work) (*job, error) {
 		var subject *string
 		var since time.Time
 		err := tx.QueryRow(ctx, `
-			SELECT m.status, m.merchant_id::text, coalesce(m.order_id::text, ''), coalesce(m.customer_id::text, ''), m.channel, m.category,
+			SELECT m.status, m.merchant_id::text, coalesce(m.order_id::text, ''), coalesce(m.link_id::text, ''), coalesce(m.customer_id::text, ''), m.channel, m.category,
 			       m.template_key, m.event_occurred_at, m.attempt_count, coalesce(m.retried_at, m.event_occurred_at), v.subject_template, v.body_template, m.facts
 			  FROM customer_messages m
 			  JOIN message_template_versions v ON v.tenant_id = m.tenant_id AND v.template_id = m.template_id AND v.version = m.template_version
 			 WHERE m.tenant_id = $1 AND m.id = $2 AND m.status IN ('pending', 'failed', 'sending') AND m.next_attempt_at <= now()
-			   FOR NO KEY UPDATE OF m SKIP LOCKED`, tx.TenantID, d.ID).Scan(&status, &j.merchantID, &j.orderID, &j.customerID,
+			   FOR NO KEY UPDATE OF m SKIP LOCKED`, tx.TenantID, d.ID).Scan(&status, &j.merchantID, &j.orderID, &j.linkID, &j.customerID,
 			&j.channel, &j.category, &j.key, &j.occurredAt, &j.attempts, &since, &subject, &j.content.Body, &j.facts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -259,22 +316,16 @@ func (w *Worker) take(ctx context.Context, d store.Work) (*job, error) {
 	return out, nil
 }
 
-func (w *Worker) render(j *job, o orders.Order, c orders.Contact) (Content, error) {
+func (w *Worker) render(j *job, known map[string]string) (Content, error) {
 	k, ok := Find(j.key)
 	if !ok {
 		return Content{}, errors.New("the key is no longer known")
-	}
-	total, err := money.New(o.TotalMinor, money.Code(o.Currency))
-	if err != nil {
-		return Content{}, errors.New("the order's currency is not known")
 	}
 	values := maps.Clone(j.facts)
 	if values == nil {
 		values = map[string]string{}
 	}
-	values["customer_name"] = greeting(c.Name)
-	values["order_number"] = o.Number
-	values["order_total"] = Amount(total)
+	maps.Copy(values, known)
 	t, err := compile(j.channel, j.content, k.Variables)
 	if err != nil {
 		return Content{}, err

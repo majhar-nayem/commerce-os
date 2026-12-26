@@ -2,7 +2,7 @@
 // that is not here does not exist from outside, so a new internal route is private until it is listed.
 // Platform's operator API is left out on purpose, and /v1/authn is the edge's own question. What a shopper
 // can reach without signing in is in shops.ts.
-export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai", "catalog", "pricing", "inventory", "checkout"] as const;
+export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai", "catalog", "pricing", "inventory", "checkout", "orders", "dispatcher"] as const;
 export type ServiceName = (typeof SERVICES)[number];
 
 export interface PublicRoute {
@@ -147,6 +147,8 @@ const TABLE: Partial<Record<ServiceName, string>> = {
     GET   /v1/stock-items/:id/movements
     POST  /v1/stock-items/:id/movements
     POST  /v1/merchants/:id/transfers`,
+  dispatcher: `
+    POST  /v1/message-templates/install-defaults`,
 };
 
 export const ROUTES: readonly PublicRoute[] = [

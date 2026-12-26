@@ -30,3 +30,17 @@ export async function pay(page: Page, answer: Answer): Promise<void> {
 
 /** "৳1,250.00" → 125000. */
 export const minor = (text: string | null): number => Number((text ?? "").replaceAll(/[^0-9]/g, ""));
+
+const MAIL = process.env.MAIL_URL ?? "http://localhost:8025";
+/** The link in the newest letter to somebody, once they have had this many. */
+export async function letter(to: string, count = 1): Promise<string> {
+  let link = "";
+  await expect(async () => {
+    const found = (await (await fetch(`${MAIL}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`)).json()) as { messages: { ID: string }[] };
+    expect(found.messages).toHaveLength(count);
+    const { Text } = (await (await fetch(`${MAIL}/api/v1/message/${found.messages[0]?.ID ?? ""}`)).json()) as { Text: string };
+    link = /https?:\/\/\S+\/account\/link\?t=\S+/.exec(Text)?.[0] ?? "";
+    expect(link).not.toBe("");
+  }).toPass({ timeout: 30_000 });
+  return link;
+}

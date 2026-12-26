@@ -22,7 +22,8 @@ type Planned struct {
 	OccurredAt         time.Time
 	MerchantID         string
 	Key                string
-	OrderID            string
+	OrderID            string // or LinkID: what the message is about, and where its recipient is read
+	LinkID             string
 	CustomerID         string            // when the event names one
 	Facts              map[string]string // what the event said, ready to show; never personal data
 }
@@ -35,14 +36,14 @@ func (s *Service) Queue(ctx context.Context, tx store.Tx, m Planned) (int64, err
 		facts = map[string]string{}
 	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO customer_messages (tenant_id, event_occurred_at, event_id, event_type, merchant_id, customer_id, order_id, template_id, facts)
-		SELECT $1, $2, $3, $4, $5, nullif($6, '')::uuid, $7, t.id, $8
+		INSERT INTO customer_messages (tenant_id, event_occurred_at, event_id, event_type, merchant_id, customer_id, order_id, link_id, template_id, facts)
+		SELECT $1, $2, $3, $4, $5, nullif($6, '')::uuid, nullif($7, '')::uuid, nullif($12, '')::uuid, t.id, $8
 		  FROM (SELECT DISTINCT ON (channel) id FROM message_templates
 		         WHERE tenant_id = $1 AND key = $9 AND locale = $10 AND channel = ANY($11) AND status = 'active'
 		           AND (merchant_id IS NULL OR merchant_id = $5)
 		         ORDER BY channel, merchant_id NULLS LAST) t
 		ON CONFLICT DO NOTHING`, tx.TenantID, m.OccurredAt, m.EventID, m.EventType, m.MerchantID, m.CustomerID, m.OrderID, facts,
-		m.Key, s.Locale, s.Channels)
+		m.Key, s.Locale, s.Channels, m.LinkID)
 	return tag.RowsAffected(), err
 }
 

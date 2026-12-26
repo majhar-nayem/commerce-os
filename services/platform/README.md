@@ -27,6 +27,10 @@ any change ──one tx──▶ state + outbox: platform.tenancy.v1 (full state
                                        platform.audit.v1  (AuditRecorded)
 every service ──AuditRecorded──▶ platform.audit.v1 ──▶ audit writer: inbox, chain head lock, seq+1,
                                                         hash = SHA-256(prev ‖ canonical entry)
+shopper ──asks for a link──▶ platform ──CustomerLinkRequested (an id)──▶ dispatcher ──whose, and what link?──▶ platform
+        ◀─────────────────────────────── the letter ──────────────────────────┘
+        ──the link and a password──▶ account + session ──▶ every request: edge ──/v1/storefront/authn──▶ platform
+
 GET /v1/audit/verify ──recompute every hash, links, sequence and the head──▶ ok, or the first break
 ```
 
@@ -43,6 +47,11 @@ GET /v1/audit/verify ──recompute every hash, links, sequence and the head─
 | Every action is recorded (INV-A-1) | Every state change writes its audit request in the same transaction as the change, through the outbox (`auditRow` in `libs/ts/runtime`, `outbox.AuditEvent` in `libs/go/outbox`), and what the writer would skip is refused there, with the change. Services publish on their own, so entries are chained as they arrive: `occurred_at` says when each thing happened. An identity refused because it is already bound is recorded too. Entries name people and keys by id: no e-mail address enters the chain. |
 | Changes to the record are detected (INV-A-2) | `app_rw` may only insert audit rows, and triggers make the database refuse any entry that is not the head's next one (`seq = last_seq + 1`, linked to the head's hash) and any head that skips, rewinds or points at a hash that was not appended. Each entry's hash covers the previous one and a canonical form of every field (times in microsecond UTC text, addresses and JSON exactly as PostgreSQL stores them, read back before hashing). The verifier recomputes every hash in the process, checks each link and the sequence, and compares the end of the chain with its head, so an edited, deleted, inserted or reordered entry, or a removed tail, is found; tests tamper as a superuser and see each one. Verification runs in one read-only snapshot, so entries appended meanwhile are not mistaken for tampering, and one at a time per tenant (429 otherwise). A superuser who rewrites a whole chain and its head consistently is not detected yet (see Open). |
 | A service records only its own actions (INV-A-3) | The writer accepts an entry only when its action's first segment is the service that published it (`exceptions.*` from `exceptions`). The publishing service is what the envelope says, so this rests on the broker letting each service produce only as itself (per-service ACLs on `platform.audit.v1`; see Open). A NUL in the details, which jsonb cannot hold, is replaced rather than dropping the entry. Anything malformed (unknown actor type, non-IP address, details over 16 KiB or not a JSON object, a time outside 2000–2099) is logged and skipped as poison; any other failure is retried, holding the partition, because a lost entry would be a silent gap. |
+| Shoppers are apart from staff | A shopper's session opens the shopper routes only; staff routes know no customer. Customers belong to one merchant: the same address at two shops is two accounts. |
+| An account belongs to whoever reads its mail | It exists once somebody opened the link sent to its address. Asking for a link answers the same whether or not the address has an account; so does a wrong password, in the same time (an argon2id hash is computed either way). |
+| A link works once | It is an id with an HMAC, for 30 minutes. Looking at it changes nothing, since mail scanners do; using it deletes it, sets the password and ends every session. Events carry its id, so nothing on Kafka opens an account. |
+| Passwords are hard to try | argon2id (19 MiB, 2 passes), a bounded number at once. Ten attempts per address in 15 minutes, three links; counted in the database, so for all instances together. 10 to 200 characters, no other rule. |
+| What is known of a shopper is unreadable in the database | Name, phone and addresses are sealed under a key of that customer's own, itself wrapped by `PLATFORM_CUSTOMER_KEYS`. The e-mail address and the country stay readable. |
 | Exactly-once entries | Inbox per consumer in the same transaction as the append, offsets committed after it, so a redelivered request is appended once. Partitions for the current month and the next two exist before an append (`ensure_audit_partitions`). |
 | Idempotent bootstrap (WF-02) | The same slug and admin returns the existing tenant (200, no new invitation); another admin is 409 `tenant_slug_conflict`. The bootstrap token creates the first tenant and is spent in the same transaction; after that only the operator token creates tenants, unless the operator re-enables bootstrap. |
 
@@ -62,6 +71,10 @@ bodies, minor units as integers or decimal strings, optimistic `version`, RFC 94
 | `GET /v1/me` | the caller, their tenant and the roles they hold | anyone signed in |
 | `POST`, `GET /v1/merchants`, `GET`, `PATCH /v1/merchants/{id}` | approval thresholds are set by a tenant admin only | tenant admin / any role on it / its admin |
 | `GET /v1/shops/{handle}` | the merchant behind a shop's handle (`shop_handle` of a merchant): ids, name and currency; 404 unless it is active | the edge (gateway token) |
+| `GET /v1/storefront/authn?merchant_id=` | whose session `X-Customer-Token` is: 204 with `X-Customer-Id`, or 401 `session_over` | the edge (gateway token) |
+| `POST /v1/storefront/account/links`, `…/links/look`, `…/links/use`, `…/sessions`, `…/sign-out` | the letter, what a link is for, the password, signing in and out | anybody in the shop |
+| `GET /v1/storefront/account`, `POST …/profile`, `…/password`, `…/addresses`, `…/addresses/{id}`, `…/addresses/{id}/remove` | at most 20 addresses; a new password ends the other sessions | that customer |
+| `GET /internal/v1/customer-links/{id}` | the address and the link, for the letter; 410 when it is over | dispatcher (its own token) |
 | `GET /v1/merchants/{id}/members` | who holds a role on it: id, name and roles, no e-mail address | any role on it |
 | `POST`, `GET /v1/merchants/{id}/accounts`, `POST /v1/accounts/{id}/disable` / `enable` | | admin or integrator of the merchant |
 | `POST`, `GET /v1/users`, `POST /v1/users/{id}/invitation`, `POST /v1/users/{id}/disable` | disable revokes every binding | tenant admin |
@@ -85,6 +98,12 @@ bodies, minor units as integers or decimal strings, optimistic `version`, RFC 94
 | `PLATFORM_OIDC_ISSUER`, `PLATFORM_OIDC_AUDIENCE`, `PLATFORM_OIDC_JWKS_URL` | the identity provider; JWKS defaults to `<issuer>/.well-known/jwks.json`; https in production |
 | `PLATFORM_OIDC_INVITATION_EMAIL` | `required` (default): accepting an invitation needs the token's verified `email` claim to be the invited address; `off` for providers whose access tokens carry no `email` claim (several put it only in the ID token): with `required` nobody can accept an invitation there, the first admin included. E-mail addresses are compared with ASCII-only case folding. |
 | `PLATFORM_INVITATION_TTL` | `72h` |
+| `PLATFORM_CUSTOMER_KEYS` | `ref=key,…`, 32 bytes each in hex, current first: wraps the customers' keys. Without it there are no shopper accounts (503 `accounts_unavailable`) |
+| `PLATFORM_CUSTOMER_LINK_KEY` | 32+ random bytes, hex or base64: makes the links |
+| `PLATFORM_DISPATCHER_TOKEN` | what dispatcher shows to read a link |
+| `PLATFORM_CUSTOMER_SESSION_TTL`, `PLATFORM_CUSTOMER_LINK_TTL` | 30 days, 30 minutes |
+
+A merchant's `shop_url` says where its links lead; without one it sends none.
 
 ```bash
 pnpm install && pnpm build && pnpm --filter @commerceos/platform test   # unit tests
@@ -96,7 +115,11 @@ docker build -f services/platform/Dockerfile -t commerceos/platform .
 
 - A shop handle that was given up is free for any tenant at once. A storefront or a link still using it
   would open the other shop: reserve given-up handles for a while before offering this to strangers.
-- Customers and erasure (S8) come in a later platform change.
+- Of customers: erasure (S8), marketing consent, passkeys, groups and a view for staff. Orders placed as a
+  guest are not found in an account made later (WF-20 step 4). What customers do to their own account is
+  not in the audit log. No list of common passwords is checked.
+- Whoever knows an address can use up its ten attempts and keep its owner from signing in with the
+  password for a while. The letter still lets them in, unless its three were asked for as well.
 - Mapping identity-provider groups to roles, time-boxed grants and an auditor role (read the audit
   log without admin).
 - Invitations are returned to the caller; sending them by e-mail comes with dispatcher. Restricting

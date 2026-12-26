@@ -26,8 +26,9 @@ shop    ──/api/v1/storefront/… + X-Shop──▶ edge ──/v1/shops/{han
 |---|---|
 | Only known routes are public | `src/routes.ts` lists every method and path; anything else is 404. Platform's operator API and `/v1/authn` are left out on purpose. |
 | A caller cannot say who they are | Identity headers are set here from platform's answer, on every request; request headers pass by an allowlist. Each service has its own gateway token. |
-| A shopper is nobody | The shop's door takes no session and no key, reads the tenant and merchant from platform by the shop's handle, and passes on neither identity nor cookies. It leads to shopper routes only, and no other request reaches those. Carts and checkouts are opened by their own tokens. |
-| One stranger can only ask so often | Opening carts and checkouts, trying codes and paying are limited per address and minute (429); an IPv6 address counts with its /64. |
+| A shopper is nobody of the staff | The shop's door takes no staff session and no key, reads the tenant and merchant from platform by the shop's handle, and passes on neither identity nor cookies. It leads to shopper routes only, and no other request reaches those. A guest's carts and checkouts are opened by their own tokens. |
+| A customer is who platform says | A signed-in shopper shows `X-Customer-Token`. Platform is asked whose it is on every request that depends on it, and only its answer becomes `X-Customer-Id`. A session that is over is a 401 `session_over`, not a guest. |
+| One stranger can only ask so often | Opening carts and checkouts, trying codes, paying and signing in are limited per address and minute (429); an IPv6 address counts with its /64. |
 | The page never holds a token that opens the API | The cookie is an HttpOnly, SameSite=Lax random id. Redis has its hash as the key and the tokens under AES-256-GCM, so neither a copy of Redis nor a script in the page yields a usable token. Tokens are renewed by one request at a time. The provider's sign-out address, which the page is given when the session has ended, names the person by their ID token, as OpenID Connect asks. |
 | Another site cannot act for the reader | Writes with a cookie need `Origin` to be this origin. The CSP allows this origin's files only and no framing. |
 | A lost answer is not called a failure | A service that was never reached is 503. A write that was sent and not answered is 504 `outcome_unknown`: it may have been done. Nothing is retried here. |
@@ -58,9 +59,10 @@ member of nothing).
 | `EDGE_SESSION_IDLE`, `EDGE_SESSION_MAX` | `1h`, `12h` |
 | `EDGE_OIDC_ISSUER`, `EDGE_OIDC_CLIENT_ID`, `EDGE_OIDC_CLIENT_SECRET`, `EDGE_OIDC_SCOPES` | the provider |
 | `EDGE_OIDC_DISCOVERY_URL` | when the provider is reached by another address than its issuer; its answer must still name the issuer |
-| `EDGE_{PLATFORM,RECON,EXCEPTIONS,INGESTION,AI,CATALOG,PRICING,INVENTORY,CHECKOUT}_URL`, `…_GATEWAY_TOKEN` | the services; all but platform may be left out, and their routes then answer 503 `not_configured` |
-| `EDGE_STOREFRONT_TOKEN` | a storefront that sends it as `X-Storefront-Token` is believed when it names the shopper in `X-Shopper-Address`; when it names nobody, limiting its shoppers is its own affair |
+| `EDGE_{PLATFORM,RECON,EXCEPTIONS,INGESTION,AI,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS,DISPATCHER}_URL`, `…_GATEWAY_TOKEN` | the services; all but platform may be left out, and their routes then answer 503 `not_configured` |
+| `EDGE_STOREFRONT_TOKEN` | a storefront that sends it as `X-Storefront-Token` is believed when it names the shopper in `X-Shopper-Address`; when it names nobody, limiting its shoppers is its own affair, but for signing in |
 | `EDGE_SHOPPER_STARTS_PER_MINUTE`, `EDGE_SHOPPER_ASKS_PER_MINUTE` | carts and checkouts, `30`; quotes, bag lines and payments, `300` |
+| `EDGE_SHOPPER_SIGN_INS_PER_MINUTE` | passwords tried and links asked for, `20`; ten times that for all together when a storefront does not name its shoppers |
 | `EDGE_STATIC_DIR` | the console's files; the image sets it |
 | `EDGE_TRUSTED_PROXIES` | how many proxies in front may name the client's address |
 | `LOG_LEVEL` | `info` |
@@ -86,4 +88,4 @@ runs it with the real ones.
   until it expires, and then another. That wants a cap on what one shopper may hold.
 - Carts and checkouts are opened by tenant and token, not by shop: whoever holds a cart of a shop that
   was closed can still finish it through another shop of the same tenant.
-- The routes of orders and support come with their screens.
+- The staff's routes of orders, dispatcher and support come with their screens.
