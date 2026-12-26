@@ -5,14 +5,22 @@ import { Transform, type Readable } from "node:stream";
 import { Agent, errors, request, type Dispatcher } from "undici";
 import type { Upstream } from "./config.js";
 import { Problem } from "./problem.js";
+import type { Shop } from "./shops.js";
 
 const REQUEST_HEADERS = ["accept", "content-type", "content-length", "idempotency-key"];
+/** What a shopper shows for the cart or checkout they were given. */
+const SHOPPER_HEADERS = ["x-cart-token", "x-checkout-token"];
 const RESPONSE_HEADERS = ["content-type", "content-length", "location", "retry-after", "content-disposition"];
 
 export interface Identity {
   tenantID: string;
   type: string;
   id: string;
+}
+
+/** Somebody in a shop, not signed in: only whose shop it is. */
+export interface Visitor {
+  shopOf: string;
 }
 
 /** An answer from platform that says no: passed on as it is. */
@@ -25,11 +33,12 @@ export interface Outgoing {
   method: string;
   path: string;
   headers: Record<string, string | string[] | undefined>;
-  body: Readable | undefined;
+  /** A string is a body the edge has read and rewritten. */
+  body: Readable | string | undefined;
   correlationID: string;
   clientIP: string;
   /** Who is calling, or their access token for a route that comes before having an identity. */
-  caller: Identity | { token: string };
+  caller: Identity | Visitor | { token: string };
   signal: AbortSignal;
   maxBody: number;
   /** For the whole body to arrive, and then for the answer to begin. */
@@ -71,13 +80,43 @@ export class Forwarder {
     return id;
   }
 
+  /** Whose shop a handle names; null when there is no such shop. */
+  async shop(platform: Upstream, handle: string, correlationID: string): Promise<Shop | null> {
+    let status: number;
+    let s: Record<string, unknown> = {};
+    try {
+      const res = await request(`${platform.url}/v1/shops/${handle}`, {
+        dispatcher: this.agent,
+        headersTimeout: 10_000,
+        headers: { "x-gateway-token": platform.gatewayToken, "x-correlation-id": correlationID },
+      });
+      status = res.statusCode;
+      if (status === 200) {
+        s = (await res.body.json()) as Record<string, unknown>;
+      } else {
+        await res.body.dump();
+      }
+    } catch (err) {
+      throw new Problem(503, "platform_unavailable", "the service that knows the shops did not answer", { cause: err });
+    }
+    if (status === 404) {
+      return null;
+    }
+    const shop = { tenantID: String(s.tenant_id), merchantID: String(s.merchant_id), handle, name: String(s.name), currency: String(s.currency) };
+    if (status !== 200 || !UUID.test(shop.tenantID) || !UUID.test(shop.merchantID)) {
+      throw new Problem(503, "platform_unavailable", "the service that knows the shops could not say", { cause: new Error(`shops answered ${status}`) });
+    }
+    return shop;
+  }
+
   async forward(up: Upstream, o: Outgoing): Promise<{ status: number; headers: Record<string, string>; body: Readable }> {
     const headers: Record<string, string> = {
       "x-gateway-token": up.gatewayToken,
       "x-correlation-id": o.correlationID,
       "x-client-ip": o.clientIP,
     };
-    for (const name of REQUEST_HEADERS) {
+    const visitor = "shopOf" in o.caller;
+    for (const name of visitor ? [...REQUEST_HEADERS, ...SHOPPER_HEADERS] : REQUEST_HEADERS) {
       const v = o.headers[name];
       if (typeof v === "string") {
         headers[name] = v;
@@ -85,10 +124,15 @@ export class Forwarder {
     }
     if ("token" in o.caller) {
       headers.authorization = `Bearer ${o.caller.token}`;
+    } else if ("shopOf" in o.caller) {
+      headers["x-tenant-id"] = o.caller.shopOf;
     } else {
       headers["x-tenant-id"] = o.caller.tenantID;
       headers["x-principal-type"] = o.caller.type;
       headers["x-principal-id"] = o.caller.id;
+    }
+    if (typeof o.body === "string") {
+      headers["content-length"] = String(Buffer.byteLength(o.body));
     }
     if (Number(headers["content-length"] ?? 0) > o.maxBody) {
       throw tooLarge();
@@ -99,7 +143,7 @@ export class Forwarder {
         dispatcher: this.agent,
         method: o.method as Dispatcher.HttpMethod,
         headers,
-        body: o.body === undefined ? null : o.body.pipe(limited(o.body, o.maxBody, o.bodyMs)),
+        body: o.body === undefined ? null : typeof o.body === "string" ? o.body : o.body.pipe(limited(o.body, o.maxBody, o.bodyMs)),
         headersTimeout: o.timeoutMs,
         signal: o.signal,
       });
@@ -119,6 +163,15 @@ export class Forwarder {
   async close(): Promise<void> {
     await this.agent.close();
   }
+}
+
+/** Reads a small body whole, for a route whose body the edge completes. */
+export async function readBody(body: Readable, max: number, ms: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of body.pipe(limited(body, max, ms))) {
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 const tooLarge = (): Problem => new Problem(413, "body_too_large", "the request body is too large");

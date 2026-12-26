@@ -16,6 +16,8 @@ import { Sessions } from "../../src/sessions.js";
 const log = pino({ level: "silent" });
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const USER = "22222222-2222-4222-8222-222222222222";
+const SHOP_TENANT = "44444444-4444-4444-8444-444444444444";
+const SHOP_MERCHANT = "55555555-5555-4555-8555-555555555555";
 const PLATFORM_TOKEN = "platform-gateway-token-for-tests-0001";
 const RECON_TOKEN = "recon-gateway-token-for-tests-0000001";
 
@@ -121,6 +123,8 @@ interface Seen {
 const idp = new Provider();
 let seen: Seen[] = [];
 let authn: (req: IncomingMessage) => { status: number; body?: object } = () => ({ status: 204 });
+let shopAsks: string[] = [];
+let shopStatus = 200;
 let reconAnswer: (res: ServerResponse, seen: Seen) => void;
 const platform = createServer(async (req, res) => {
   const body = await text(req);
@@ -130,6 +134,12 @@ const platform = createServer(async (req, res) => {
       return void res.writeHead(204, { "x-tenant-id": TENANT, "x-principal-type": "user", "x-principal-id": USER }).end();
     }
     return void res.writeHead(a.status, { "content-type": "application/problem+json" }).end(JSON.stringify(a.body));
+  }
+  if (req.url?.startsWith("/v1/shops/")) {
+    shopAsks.push(req.url);
+    const open = req.url === "/v1/shops/taant-ghar" && req.headers["x-gateway-token"] === PLATFORM_TOKEN;
+    const shop = { tenant_id: SHOP_TENANT, merchant_id: SHOP_MERCHANT, handle: "taant-ghar", name: "Taant Ghar", currency: "BDT" };
+    return void res.writeHead(open ? shopStatus : 404, { "content-type": "application/json" }).end(JSON.stringify(open ? shop : { code: "not_found" }));
   }
   seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers, body });
   res.writeHead(200, { "content-type": "application/json" }).end(`{"from":"platform"}`);
@@ -190,6 +200,8 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   seen = [];
+  shopAsks = [];
+  shopStatus = 200;
   authn = () => ({ status: 204 });
   reconAnswer = (res) => res.writeHead(200, { "content-type": "application/json", "x-internal": "yes", "set-cookie": "a=b" }).end(`{"ok":true}`);
   Object.assign(idp, { lifetime: 300, renewal: "ok", nonceOverride: undefined, renewals: 0 });
@@ -455,5 +467,107 @@ describe("forwarding", () => {
     await expect.poll(() => seen.length).toBe(1);
     s.destroy();
     await expect.poll(() => closed).toBe(true);
+  });
+});
+
+describe("shoppers", () => {
+  const CART = "66666666-6666-4666-8666-666666666666";
+  const VARIANT = "77777777-7777-4777-8777-777777777777";
+  const STOREFRONT = "storefront-token-for-tests-00000001";
+  let shop: Awaited<ReturnType<typeof build>>;
+  beforeEach(async () => {
+    // A new one each time: it remembers the shops it has asked about.
+    const at = await address(recon);
+    shop = await build(Object.fromEntries(["CATALOG", "PRICING", "INVENTORY", "CHECKOUT"].flatMap((n) => [[`EDGE_${n}_URL`, at], [`EDGE_${n}_GATEWAY_TOKEN`, `${n.toLowerCase()}-gateway-token-for-tests-0000001`]]).concat([["EDGE_STOREFRONT_TOKEN", STOREFRONT], ["EDGE_SHOPPER_STARTS_PER_MINUTE", "3"]])));
+    return () => shop.close();
+  });
+  const visit = (url: string, o: { method?: "GET" | "POST"; headers?: Record<string, string>; payload?: string; cookies?: Cookies } = {}) =>
+    shop.inject({ method: o.method ?? "GET", url, headers: { "x-shop": "taant-ghar", ...o.headers }, ...(o.payload === undefined ? {} : { payload: o.payload }), ...(o.cookies === undefined ? {} : { cookies: o.cookies }) });
+
+  it("the shop decides the tenant, and nobody is signed in, whatever is claimed", async () => {
+    const { cookies } = await signIn();
+    const r = await visit(`/api/v1/storefront/carts/${CART}`, {
+      cookies,
+      headers: { "x-cart-token": "t1", "x-customer-id": USER, "x-tenant-id": TENANT, "x-principal-id": USER, "x-principal-type": "user", authorization: "Bearer cos_test_x" },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    const h = seen[0]?.headers ?? {};
+    expect(h).toMatchObject({ "x-tenant-id": SHOP_TENANT, "x-cart-token": "t1", "x-gateway-token": "checkout-gateway-token-for-tests-0000001" });
+    expect([h["x-customer-id"], h["x-principal-id"], h["x-principal-type"], h.authorization, h.cookie]).toEqual(Array(5).fill(undefined));
+  });
+
+  it("the merchant is the shop's, wherever the service expects it", async () => {
+    await visit(`/api/v1/storefront/search?q=red+silk&merchant_id=${USER}&merchant_id=${CART}&option=colour:red&option=size:m`);
+    await visit(`/api/v1/storefront/availability?variant_id=${VARIANT}&variant_id=${CART}`);
+    await visit(`/api/v1/storefront/shipping-options?country=BD&currency=BDT&weight_grams=300`);
+    const urls = seen.map((s) => new URL(s.url, "http://x"));
+    expect(urls[0]?.searchParams.getAll("merchant_id")).toEqual([SHOP_MERCHANT]);
+    expect([urls[0]?.searchParams.get("q"), urls[0]?.searchParams.getAll("option")]).toEqual(["red silk", ["colour:red", "size:m"]]);
+    expect([urls[1]?.searchParams.getAll("merchant_id"), urls[1]?.searchParams.getAll("variant_id")]).toEqual([[SHOP_MERCHANT], [VARIANT, CART]]);
+    expect(seen[2]?.url).toBe(`/v1/storefront/merchants/${SHOP_MERCHANT}/shipping-options?country=BD&currency=BDT&weight_grams=300`);
+    seen = [];
+    const json = { "content-type": "application/json" };
+    await visit("/api/v1/storefront/carts", { method: "POST", headers: json, payload: JSON.stringify({ merchant_id: USER, currency: "BDT" }) });
+    await visit("/api/v1/storefront/quotes", { method: "POST", headers: json, payload: JSON.stringify({ currency: "BDT", codes: ["ঈদ"] }) });
+    expect(seen.map((s) => JSON.parse(s.body))).toEqual([{ merchant_id: SHOP_MERCHANT, currency: "BDT" }, { currency: "BDT", codes: ["ঈদ"], merchant_id: SHOP_MERCHANT }]);
+    for (const payload of ["[1]", "null", "{", ""]) {
+      const bad = await visit("/api/v1/storefront/quotes", { method: "POST", headers: json, payload });
+      expect([payload, bad.statusCode, bad.json().code]).toEqual([payload, 400, "invalid_json"]);
+    }
+    expect(seen).toHaveLength(2);
+  });
+
+  it("other bodies pass as they came, with their key", async () => {
+    const payload = `{ "cart_id": "${CART}",  "cart_version": 3 }`;
+    await visit("/api/v1/storefront/checkouts", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "k-12345678", "x-checkout-token": "t2" }, payload });
+    expect(seen[0]).toMatchObject({ body: payload, headers: { "idempotency-key": "k-12345678", "x-checkout-token": "t2" } });
+    const big = await visit("/api/v1/storefront/checkouts", { method: "POST", headers: { "content-type": "application/json" }, payload: `"${"x".repeat(65 << 10)}"` });
+    expect(big.statusCode).toBe(413);
+    const bigQuote = await visit("/api/v1/storefront/quotes", { method: "POST", headers: { "content-type": "application/json" }, payload: `"${"x".repeat(65 << 10)}"` });
+    expect(bigQuote.statusCode).toBe(413);
+  });
+
+  it("says what the shop is, and nothing about whose", async () => {
+    const r = await visit("/api/v1/storefront/shop");
+    expect(r.json()).toEqual({ handle: "taant-ghar", name: "Taant Ghar", currency: "BDT" });
+    await visit("/api/v1/storefront/shop");
+    expect(shopAsks).toHaveLength(1);
+  });
+
+  it("one shopper opens only so many carts a minute, and only the storefront is believed about who it is", async () => {
+    const open = async (headers: Record<string, string> = {}) =>
+      (await visit("/api/v1/storefront/carts", { method: "POST", headers: { "content-type": "application/json", ...headers }, payload: `{"currency":"BDT"}` })).statusCode;
+    const times = async (n: number, headers?: Record<string, string>) => {
+      const out: number[] = [];
+      for (let i = 0; i < n; i++) out.push(await open(headers));
+      return out.filter((s) => s === 429).length;
+    };
+    expect(await times(4)).toBe(1);
+    expect(await times(2, { "x-shopper-address": "203.0.113.1" })).toBe(2); // said by nobody we know
+    const from = { "x-storefront-token": STOREFRONT };
+    expect(await times(4, { ...from, "x-shopper-address": "203.0.113.1" })).toBe(1);
+    expect(await times(1, { ...from, "x-shopper-address": "203.0.113.2" })).toBe(0);
+    expect(await times(5, from)).toBe(0); // it counts its shoppers itself
+    expect(seen.every((s) => s.headers["x-storefront-token"] === undefined && s.headers["x-shopper-address"] === undefined)).toBe(true);
+    expect((await visit(`/api/v1/storefront/carts/${CART}`)).statusCode).toBe(200); // looking is free
+  });
+
+  it("without a shop there is nothing", async () => {
+    for (const name of ["", "no-such-shop", "../v1/me", "Taant-Ghar", "a".repeat(80)]) {
+      const r = await visit("/api/v1/storefront/search", { headers: { "x-shop": name } });
+      expect([name, r.statusCode, r.json().code]).toEqual([name, 404, "shop_not_found"]);
+    }
+    expect(shopAsks).toEqual(["/v1/shops/no-such-shop"]);
+    expect(seen).toEqual([]);
+    shopStatus = 500;
+    const r = await visit("/api/v1/storefront/shop");
+    expect([r.statusCode, r.json().code]).toEqual([503, "platform_unavailable"]);
+    shopStatus = 200; // an outage is not remembered
+    expect((await visit("/api/v1/storefront/shop")).statusCode).toBe(200);
+  });
+
+  it("only a shopper's token opens a cart: the console's API does not pass it on", async () => {
+    await app.inject({ url: "/api/v1/scopes", headers: { authorization: "Bearer cos_test_x", "x-cart-token": "t1" } });
+    expect(seen[0]?.headers["x-cart-token"]).toBeUndefined();
   });
 });

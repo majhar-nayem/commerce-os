@@ -39,6 +39,7 @@ export const CreateMerchant = z.strictObject({
   reporting_currency: currency,
   approval_threshold_minor: minor.default(0n),
   review_variance_threshold_minor: minor.default(0n),
+  shop_handle: slug.optional(),
 });
 export type CreateMerchant = z.infer<typeof CreateMerchant>;
 
@@ -49,6 +50,8 @@ export const UpdateMerchant = z.strictObject({
   approval_threshold_minor: minor.optional(),
   review_variance_threshold_minor: minor.optional(),
   status: z.enum(["active", "suspended", "archived"]).optional(),
+  /** The merchant's public shop, by name; null closes it. */
+  shop_handle: slug.nullable().optional(),
 });
 export type UpdateMerchant = z.infer<typeof UpdateMerchant>;
 

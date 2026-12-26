@@ -28,6 +28,10 @@ export interface Config {
   /** How many proxies in front of the edge append to X-Forwarded-For. */
   trustedProxies: number;
   maxUploadBytes: number;
+  /** A storefront that shows it is believed about its shoppers' addresses; empty believes none. */
+  storefrontToken: string;
+  /** What one shopper's address may do in a minute. */
+  shopperLimits: { starts: number; asks: number };
 }
 
 type Env = Record<string, string | undefined>;
@@ -101,6 +105,11 @@ export function loadConfig(env: Env = process.env): Config {
     }
   }
 
+  const storefrontToken = get("EDGE_STOREFRONT_TOKEN", "");
+  if (storefrontToken !== "" && storefrontToken.length < 32) {
+    throw new Error("EDGE_STOREFRONT_TOKEN must be at least 32 characters");
+  }
+
   const keyText = get("EDGE_SESSION_KEY");
   const sessionKey = /^[0-9a-fA-F]{64}$/.test(keyText) ? Buffer.from(keyText, "hex") : Buffer.from(keyText, "base64");
   if (sessionKey.length !== 32) {
@@ -137,5 +146,7 @@ export function loadConfig(env: Env = process.env): Config {
     staticDir: get("EDGE_STATIC_DIR", ""),
     trustedProxies: int("EDGE_TRUSTED_PROXIES", 0, 0, 10),
     maxUploadBytes: int("EDGE_MAX_UPLOAD_BYTES", 257 << 20, 1, 2 ** 40),
+    storefrontToken,
+    shopperLimits: { starts: int("EDGE_SHOPPER_STARTS_PER_MINUTE", 30, 1, 1_000_000), asks: int("EDGE_SHOPPER_ASKS_PER_MINUTE", 300, 1, 1_000_000) },
   };
 }

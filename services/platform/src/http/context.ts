@@ -6,7 +6,8 @@
 //   public    /healthz, /readyz
 //   operator  /v1/operator/*          Bearer operator token, or the bootstrap token
 //   edge      /v1/authn,              the gateway token only: the caller is not yet authenticated
-//             /v1/invitations/accept
+//             /v1/invitations/accept,
+//             /v1/shops/:handle
 //   tenant    everything else         the gateway token and the identity the edge asserted
 //
 // An unknown path answers 401 before 404 for the same reason. Errors leave as RFC 9457 problems.
@@ -22,7 +23,7 @@ import type { Authority } from "../operator.js";
 import { tokenMatches } from "../secrets.js";
 
 const PUBLIC = new Set(["/healthz", "/readyz"]);
-const EDGE = new Set(["/v1/authn", "/v1/invitations/accept"]);
+const EDGE = new Set(["/v1/authn", "/v1/invitations/accept", "/v1/shops/:handle"]);
 
 const TITLES: Record<number, string> = {
   400: "Bad Request",
