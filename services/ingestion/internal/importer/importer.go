@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +17,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/majhar-nayem/commerce-os/libs/go/objectstore"
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
+	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/events"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
 )
 
@@ -53,6 +56,9 @@ type Principal struct {
 	TenantID string
 	Type     string // user | api_key
 	ID       string
+	// For the audit log: the request it came with, and from where (empty when not known).
+	CorrelationID string
+	ClientIP      string
 }
 
 // Objects is the object store port.
@@ -116,6 +122,22 @@ var accountKinds = map[profile.SourceKind][]string{
 	profile.ProviderTransactions: {"psp", "wallet"},
 	profile.Payouts:              {"psp", "wallet"},
 	profile.BankStatement:        {"bank"},
+}
+
+// audit records what a person or a key did, in the transaction that does it (WF-15).
+func audit(ctx context.Context, tx store.Tx, p Principal, merchantID, action, subject, id string, details map[string]any) error {
+	row, err := events.Audit(events.Meta{TenantID: tx.TenantID, MerchantID: merchantID, CorrelationID: p.CorrelationID},
+		outbox.Audit{ActorType: p.Type, ActorID: p.ID, ClientIP: p.ClientIP, Action: action, Subject: subject, SubjectID: id, Details: details})
+	if err != nil {
+		return err
+	}
+	return tx.AppendOutbox(ctx, row)
+}
+
+// auditImport records a decision about an import with where it left it.
+func auditImport(ctx context.Context, tx store.Tx, p Principal, action string, imp store.Import) error {
+	return audit(ctx, tx, p, imp.MerchantID, action, "import", imp.ID, map[string]any{"account_id": imp.AccountID,
+		"source_kind": imp.SourceKind, "status": imp.Status, "failure_code": imp.FailureCode, "rows": imp.RowsTotal, "errors": imp.ErrorCount})
 }
 
 type loaded struct {
@@ -252,7 +274,12 @@ func (s *Service) Upload(ctx context.Context, p Principal, req UploadRequest) (R
 		if found { // the same file is committed once; re-uploading it is a no-op (WF-06)
 			imp.Status, duplicateOf = "rejected_duplicate", dup
 		}
-		return tx.InsertImport(ctx, imp)
+		if err := tx.InsertImport(ctx, imp); err != nil {
+			return err
+		}
+		return audit(ctx, tx, p, imp.MerchantID, "import.uploaded", "import", imp.ID, map[string]any{"account_id": imp.AccountID,
+			"source_kind": imp.SourceKind, "file_sha256": hex.EncodeToString(imp.FileSHA256), "profile_id": imp.ProfileID,
+			"profile_version": imp.ProfileVersion, "status": imp.Status})
 	})
 	if err != nil {
 		return Result{}, err
@@ -260,7 +287,7 @@ func (s *Service) Upload(ctx context.Context, p Principal, req UploadRequest) (R
 	if duplicateOf != "" {
 		return Result{Import: &imp, DuplicateOf: duplicateOf}, nil
 	}
-	return s.process(ctx, p, imp.ID, l, false, req.CorrelationID)
+	return s.process(ctx, p, imp.ID, l, uploaded, req.CorrelationID)
 }
 
 func (s *Service) dryRun(tenantID string, body io.Reader, l loaded) (Result, error) {
@@ -304,7 +331,7 @@ func (s *Service) Confirm(ctx context.Context, p Principal, importID, correlatio
 	if imp.Status != "awaiting_confirmation" {
 		return Result{}, &ConflictError{Status: imp.Status}
 	}
-	return s.process(ctx, p, importID, l, true, correlationID)
+	return s.process(ctx, p, importID, l, confirmed, correlationID)
 }
 
 // Retry processes an import left in "received": its request ended before the commit (a crash or a
@@ -322,7 +349,7 @@ func (s *Service) Retry(ctx context.Context, p Principal, importID, correlationI
 	if imp.Status != "received" {
 		return Result{}, &ConflictError{Status: imp.Status}
 	}
-	return s.process(ctx, p, importID, l, false, correlationID)
+	return s.process(ctx, p, importID, l, retried, correlationID)
 }
 
 // Reject ends a waiting import as failed, at the user's request.
@@ -343,8 +370,10 @@ func (s *Service) Reject(ctx context.Context, p Principal, importID, correlation
 		if err := s.fail(ctx, tx, cur, "rejected_by_user", counts, correlationID); err != nil {
 			return err
 		}
-		out, err = tx.GetImport(ctx, importID, false)
-		return err
+		if out, err = tx.GetImport(ctx, importID, false); err != nil {
+			return err
+		}
+		return auditImport(ctx, tx, p, "import.rejected", out)
 	})
 	if err != nil {
 		return Result{}, err

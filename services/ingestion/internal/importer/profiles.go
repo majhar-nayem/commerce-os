@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -67,6 +68,12 @@ func validateDefinition(raw []byte) (*profile.Definition, []byte, error) {
 	return def, canonical, nil
 }
 
+// auditProfile records a change of how files are read. Profiles belong to the tenant, not to a merchant.
+func auditProfile(ctx context.Context, tx store.Tx, p Principal, action string, v store.ProfileVersion) error {
+	return audit(ctx, tx, p, "", action, "csv_profile", v.ProfileID, map[string]any{"version": v.Version, "source_kind": v.SourceKind,
+		"definition_sha256": hex.EncodeToString(v.Hash)})
+}
+
 // CreateProfile stores a new tenant profile at version 1.
 func (s *Service) CreateProfile(ctx context.Context, p Principal, name, provider string, definition []byte) (store.ProfileVersion, error) {
 	if !profileName.MatchString(name) {
@@ -94,8 +101,10 @@ func (s *Service) CreateProfile(ctx context.Context, p Principal, name, provider
 			}
 			return err
 		}
-		out, err = tx.GetProfileVersion(ctx, id.String(), 1)
-		return err
+		if out, err = tx.GetProfileVersion(ctx, id.String(), 1); err != nil {
+			return err
+		}
+		return auditProfile(ctx, tx, p, "csv_profile.created", out)
 	})
 	return out, err
 }
@@ -135,8 +144,10 @@ func (s *Service) AddProfileVersion(ctx context.Context, p Principal, profileID 
 		if err != nil {
 			return err
 		}
-		out, err = tx.GetProfileVersion(ctx, profileID, v)
-		return err
+		if out, err = tx.GetProfileVersion(ctx, profileID, v); err != nil {
+			return err
+		}
+		return auditProfile(ctx, tx, p, "csv_profile.version_added", out)
 	})
 	return out, err
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/importer"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/store"
@@ -99,6 +100,10 @@ func (a *API) auth(h handler) http.Handler {
 			corr = uuid.NewString()
 		}
 		w.Header().Set("X-Correlation-Id", corr)
+		p.CorrelationID = corr
+		if a.GatewayToken != "" { // only the gateway can say where a request came from
+			p.ClientIP = outbox.AuditIP(r.Header.Get("X-Client-Ip"))
+		}
 		h(w, r, call{principal: p, correlation: corr})
 	})
 }

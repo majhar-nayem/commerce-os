@@ -39,6 +39,12 @@ func SourceKind(s string) ingestionv1.SourceKind {
 	return ingestionv1.SourceKind_SOURCE_KIND_UNSPECIFIED
 }
 
+// Audit wraps an audit entry (WF-15).
+func Audit(m Meta, a outbox.Audit) (store.OutboxEvent, error) {
+	r, err := outbox.AuditEvent(source, m, a)
+	return store.OutboxEvent(r), err
+}
+
 // Event wraps an ingestion payload in the envelope.
 func Event(m Meta, topic, eventType string, payload proto.Message) (store.OutboxEvent, error) {
 	r, err := outbox.Event(source, m, topic, eventType, payload)
