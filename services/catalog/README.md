@@ -48,7 +48,7 @@ RFC 9457 errors. Changes take `version` in the body.
 | Endpoint | |
 |---|---|
 | `POST /v1/merchants/{m}/products` | Create a draft with options (≤ 3), variants (≤ 100), categories and media (Idempotency-Key required) |
-| `GET /v1/merchants/{m}/products?status&after&limit` | Page through a merchant's products |
+| `GET /v1/merchants/{m}/products?status&q&order=newest&after&limit` | Page through a merchant's products, or those whose title, handle or a SKU contains `q` (any case; it looks through the merchant's products) |
 | `GET /v1/products/{id}` · `PATCH /v1/products/{id}` | Read; change handle, title, description, attributes, SEO |
 | `POST /v1/products/{id}/variants` · `PATCH /v1/variants/{id}` | Add or change a variant |
 | `POST /v1/variants/{id}/archive` · `/activate` | Archive or bring back a variant |

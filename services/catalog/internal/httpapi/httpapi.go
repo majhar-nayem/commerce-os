@@ -320,8 +320,14 @@ func (a *API) listProducts(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		limit = n
 	}
+	order := q.Get("order")
+	if order != "" && order != "newest" {
+		problem(w, http.StatusUnprocessableEntity, "invalid_request", "order is newest, or left out for the oldest first", nil)
+		return
+	}
 	a.read(w, r, c, func(ctx context.Context, tx store.Tx) (any, error) {
-		list, err := a.Service.ListProducts(ctx, tx, c.principal, r.PathValue("merchant"), q.Get("status"), q.Get("after"), limit)
+		list, err := a.Service.ListProducts(ctx, tx, c.principal, r.PathValue("merchant"), catalog.ListFilter{
+			Status: q.Get("status"), Text: q.Get("q"), Newest: order == "newest", After: q.Get("after"), Limit: limit})
 		if err != nil {
 			return nil, err
 		}
