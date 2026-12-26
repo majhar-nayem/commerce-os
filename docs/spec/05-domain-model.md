@@ -453,7 +453,7 @@ stateDiagram-v2
 | `recon.runs.v1` | recon | `scope_id` | run order per scope | exceptions, analytics, dispatcher |
 | `recon.rules.v1` | recon | `scope_id` | activation order | analytics, dispatcher |
 | `exceptions.v1` | exceptions | `merchant_id` | lifecycle per exception | analytics, dispatcher, ai |
-| `platform.customers.v1` | platform | `customer_id` | consent and erasure per customer | orders, support, dispatcher, analytics, every PII holder (erasure) |
+| `platform.customers.v1` | platform | `customer_id` | registration, links to be mailed, consent and erasure per customer | orders, support, dispatcher, analytics, every PII holder (erasure) |
 | `platform.erasure-acks.v1` | every PII holder | `customer_id` | `ErasureAcknowledged` per service | platform |
 | `catalog.products.v1` | catalog | `product_id` | changes per product | catalog-indexer, pricing, inventory, analytics, ai |
 | `pricing.v1` | pricing | `merchant_id` | activation order | catalog-indexer, analytics, ingestion (stored-value redemptions), orders (stored-value refunds) |
@@ -660,7 +660,7 @@ Invariants:
 - **INV-CU-2** Marketing consent is append-only, and only the latest entry per channel is in effect.
 - **INV-CU-3** Once erasure completes, no service returns the customer's personal data. A cross-service conformance test checks this (Part 15).
 
-Events: `CustomerRegistered`, `CustomerUpdated` (field names only, no values), `CustomerConsentChanged`, `ErasureRequested`, `ErasureCompleted`.
+Events: `CustomerRegistered`, `CustomerUpdated` (field names only, no values), `CustomerLinkRequested` (a letter with a one-time link is due; carries the link's ID, neither the link nor the address), `CustomerConsentChanged`, `ErasureRequested`, `ErasureCompleted`.
 
 ### 5.14.2 Catalog and search (`catalog`, `catalog-indexer`)
 
@@ -914,7 +914,7 @@ Events (`support.tickets.v1`): `TicketCreated`, `TicketMessageAdded` (metadata o
 
 `dispatcher` gains `Template` (versioned, per locale and channel), `Message` (rendered email or SMS, with a recipient fetched at send time under CU-1, status and attempts) and a `MessageProvider` port (SMTP or an email API; an SMS gateway). It subscribes to order, payment, fulfilment, return and support events. *Correction:* an earlier version gave messages the at-least-once delivery of webhooks. A webhook receiver can drop a repeat by its `webhook-id`; a person cannot, and SMTP has no idempotency key. So messages are sent **at most once**: a definite refusal is retried with backoff, and a send whose outcome is unknown is recorded as `outcome_unknown` and repeated only by a person, or when the provider recognises a repeat. Messages are de-duplicated by *(event ID, template)*, so a replayed event never re-sends a customer email (INV-N-4). For a key, locale and channel, a merchant's own active template is used in place of the shared one (merchant scope empty) **[OPEN: confirm; locale fallback is R3]**. A message keeps the version that was active when it was queued.
 
-As built (`services/dispatcher`): customer messages are about orders only (`orders.v1` and `fulfilment.v1`), and the recipient is read from `orders` at the send. Support, payment, reconciliation, import and stock events reach merchants by webhook. **[OPEN: messages to staff (no source for their address), the satisfaction request after `ticket.solved` (no order, no link to answer at), the message for an orphaned payment (S9: no order, so no contact), and marketing messages, which wait for `platform.customers.v1`.]**
+As built (`services/dispatcher`): customer messages are about orders (`orders.v1` and `fulfilment.v1`), with the recipient read from `orders` at the send, and about accounts (`CustomerLinkRequested`), with the recipient and the link read from `platform`. Support, payment, reconciliation, import and stock events reach merchants by webhook. **[OPEN: messages to staff (no source for their address), the satisfaction request after `ticket.solved` (no order, no link to answer at), the message for an orphaned payment (S9: no order, so no contact), and marketing messages, which wait for consent in `platform.customers.v1`.]**
 
 ### 5.14.11 AI and analytics (extended)
 
