@@ -48,6 +48,17 @@ func (tx Tx) GetScope(ctx context.Context, id string, lock bool) (Scope, error) 
 	return scanScope(tx.QueryRow(ctx, q, id))
 }
 
+// ListScopes reads a merchant's scopes by name.
+func (tx Tx) ListScopes(ctx context.Context, merchantID string) ([]Scope, error) {
+	rows, err := tx.Query(ctx, `SELECT `+scopeCols+` FROM scopes s
+	      JOIN scope_versions v ON v.tenant_id = s.tenant_id AND v.scope_id = s.id AND v.version = s.current_version
+	      WHERE s.merchant_id = $1::uuid ORDER BY s.name, s.id LIMIT 200`, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Scope, error) { return scanScope(r) })
+}
+
 // HasStoreAccount reports whether one of the accounts is fed by the store's own orders.
 func (tx Tx) HasStoreAccount(ctx context.Context, accountIDs []string) (bool, error) {
 	var ok bool

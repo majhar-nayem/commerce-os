@@ -142,6 +142,23 @@ func (s *Service) GetScope(ctx context.Context, p Principal, id string) (store.S
 	return out, err
 }
 
+// ListScopes reads the scopes of a merchant.
+func (s *Service) ListScopes(ctx context.Context, p Principal, merchantID string) ([]store.Scope, error) {
+	if _, err := uuid.Parse(merchantID); err != nil {
+		return nil, &InvalidError{"invalid_merchant", "merchant_id must be a UUID"}
+	}
+	var out []store.Scope
+	err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
+		if err := authorize(ctx, tx, p, merchantID, ReadRoles); err != nil {
+			return err
+		}
+		var err error
+		out, err = tx.ListScopes(ctx, merchantID)
+		return err
+	})
+	return out, mapStore(err)
+}
+
 // DraftRuleSet validates a rule-set definition against the tenant's ceiling and stores it as a
 // draft version.
 func (s *Service) DraftRuleSet(ctx context.Context, p Principal, scopeID, name string, definition []byte) (store.RuleSetVersion, error) {

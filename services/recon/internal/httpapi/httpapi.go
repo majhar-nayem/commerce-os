@@ -39,6 +39,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /readyz", a.readyz)
 	mux.Handle("POST /v1/scopes", a.auth(a.createScope))
+	mux.Handle("GET /v1/scopes", a.auth(a.listScopes))
 	mux.Handle("GET /v1/scopes/{id}", a.auth(a.getScope))
 	mux.Handle("POST /v1/scopes/{id}/rule-sets", a.auth(a.draftRuleSet))
 	mux.Handle("POST /v1/rule-set-versions/{id}/activate", a.auth(a.activate))
@@ -216,6 +217,15 @@ type ruleSetVersionView struct {
 
 func ruleSetView(v store.RuleSetVersion) ruleSetVersionView {
 	return ruleSetVersionView{RuleSetVersion: v, Hash: hex.EncodeToString(v.Hash)}
+}
+
+func (a *API) listScopes(w http.ResponseWriter, r *http.Request, p runner.Principal) {
+	scopes, err := a.Service.ListScopes(r.Context(), p, r.URL.Query().Get("merchant_id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scopes": scopes})
 }
 
 func (a *API) requestRun(w http.ResponseWriter, r *http.Request, p runner.Principal) {
