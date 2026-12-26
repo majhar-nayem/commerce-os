@@ -40,18 +40,26 @@ export function AddToBag({ variant, label }: { variant: string; label: string })
   );
 }
 
-/** Around the bag's lines: one that is taken out takes its own message and the focus with it, so both go here. */
-export function Bag({ lines, children }: { lines: { id: string; name: string }[]; children: ReactNode }) {
-  const [gone, setGone] = useState<string>();
+/** The name of what just left a list, and where the focus goes then: it went with the line. */
+export function useGone(lines: { id: string; name: string }[]) {
+  const [gone, setGone] = useState<{ names: string }>(); // a new object each time: two lines may have one name
   const before = useRef(lines);
   const said = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     const missing = before.current.filter((b) => !lines.some((l) => l.id === b.id));
     before.current = lines;
     if (missing.length === 0) return;
-    setGone(missing.map((m) => m.name).join("; "));
-    said.current?.focus();
+    setGone({ names: missing.map((m) => m.name).join("; ") });
   }, [lines]);
+  useEffect(() => {
+    if (gone !== undefined) said.current?.focus();
+  }, [gone]);
+  return [gone?.names, said] as const;
+}
+
+/** Around the bag's lines: one that is taken out takes its own message with it, so that goes here. */
+export function Bag({ lines, children }: { lines: { id: string; name: string }[]; children: ReactNode }) {
+  const [gone, said] = useGone(lines);
   return (
     <div className="bag-page">
       <p role="status" tabIndex={-1} ref={said} className={gone === undefined ? "said" : "said good"}>

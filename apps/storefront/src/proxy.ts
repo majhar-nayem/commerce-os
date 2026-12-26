@@ -11,6 +11,7 @@ export function proxy(request: NextRequest): NextResponse {
   const headers = new Headers(request.headers);
   headers.set("content-security-policy", csp); // Next puts the nonce it finds here on its own scripts
   headers.set("x-nonce", nonce);
+  headers.set("x-path", request.nextUrl.pathname + request.nextUrl.search); // for coming back after signing in
   const res = NextResponse.next({ request: { headers } });
   res.headers.set("content-security-policy", csp);
   res.headers.set("referrer-policy", "same-origin"); // the way back from a payment has its secret in the address

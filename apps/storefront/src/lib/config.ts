@@ -22,6 +22,18 @@ const Env = z.object({
     .transform((s) => s.split(",").map((c) => c.trim()))
     .pipe(z.array(z.string().regex(/^[A-Z]{2}$/)).min(1)),
   STOREFRONT_LOCALE: z.string().default("en-BD"),
+  /** Orders are dated by the shop's clock. */
+  STOREFRONT_TIME_ZONE: z
+    .string()
+    .default("Asia/Dhaka")
+    .refine((tz) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "must be a time zone, like Asia/Dhaka"),
   /** One line above the goods on the front page; without it, the shop's name. */
   STOREFRONT_TAGLINE: z.string().max(120).optional(),
 });
@@ -38,6 +50,7 @@ export interface Config {
   mediaURL: string | undefined;
   countries: string[];
   locale: string;
+  timeZone: string;
   tagline: string | undefined;
 }
 
@@ -59,6 +72,7 @@ export function read(env: Record<string, string | undefined>): Config {
     mediaURL: e.STOREFRONT_MEDIA_URL,
     countries: e.STOREFRONT_COUNTRIES,
     locale: e.STOREFRONT_LOCALE,
+    timeZone: e.STOREFRONT_TIME_ZONE,
     tagline: e.STOREFRONT_TAGLINE,
   };
 }

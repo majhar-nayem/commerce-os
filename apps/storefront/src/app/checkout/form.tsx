@@ -3,8 +3,10 @@ import Link from "next/link";
 import { startTransition, useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { placeOrder, reckon } from "@/app/actions";
 import type { Priced } from "@/lib/checkout";
-import type { Field } from "@/lib/form";
+import type { Address } from "@/lib/api";
+import type { Field as Name } from "@/lib/form";
 import { price } from "@/lib/money";
+import { ADDRESS, Field, PHONE, type Input } from "@/ui/field";
 import { Totals } from "@/ui/totals";
 
 interface Props {
@@ -15,20 +17,18 @@ interface Props {
   countries: { code: string; name: string }[];
   first: Priced;
   goods: { id: string; name: string; quantity: number; sum: string }[];
+  /** Whoever is signed in, with the addresses that can be used here. */
+  me?: { email: string; name: string; phone: string; addresses: Address[] };
 }
 
-const TEXT: [Field, string, Omit<React.InputHTMLAttributes<HTMLInputElement>, "name">][] = [
-  ["name", "Full name", { autoComplete: "name", required: true, maxLength: 200 }],
-  ["line1", "Street and house number", { autoComplete: "address-line1", required: true, maxLength: 200 }],
-  ["line2", "Flat, floor or area (optional)", { autoComplete: "address-line2", maxLength: 200 }],
-  ["city", "City or town", { autoComplete: "address-level2", required: true, maxLength: 100 }],
-  ["region", "District (optional)", { autoComplete: "address-level1", maxLength: 100 }],
-  ["postal_code", "Postcode (optional)", { autoComplete: "postal-code", maxLength: 20 }],
-];
-
-export function CheckoutForm({ nonce, version, currency, locale, countries, first, goods }: Props) {
+export function CheckoutForm({ nonce, version, currency, locale, countries, first, goods, me }: Props) {
   const [state, place, placing] = useActionState(placeOrder, null);
-  const [country, setCountry] = useState(countries[0]?.code ?? "");
+  /** The saved address the form is filled from. Empty: one that is typed in. */
+  const [saved, setSaved] = useState(state === null ? (me?.addresses[0]?.id ?? "") : "");
+  /** They chose one after the form came back: from then on it counts, not what was typed before. */
+  const [chose, setChose] = useState(false);
+  const from = me?.addresses.find((a) => a.id === saved);
+  const [country, setCountry] = useState(from?.country ?? (state?.values.country || undefined) ?? countries[0]?.code ?? "");
   const [priced, setPriced] = useState(first);
   const [code, setCode] = useState("");
   /** The code the amounts on the page were reckoned with. */
@@ -64,16 +64,14 @@ export function CheckoutForm({ nonce, version, currency, locale, countries, firs
     if (wrong) top.current?.focus();
   }, [state, wrong]);
 
-  const field = (name: Field, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
-    <div className="field" key={name}>
-      <label htmlFor={name}>{label}</label>
-      <input id={name} name={name} defaultValue={state?.values[name] ?? ""} aria-invalid={errors[name] !== undefined} {...(errors[name] === undefined ? {} : { "aria-describedby": `${name}-error` })} {...props} />
-      {errors[name] === undefined ? null : (
-        <p className="error" id={`${name}-error`}>
-          {errors[name]}
-        </p>
-      )}
-    </div>
+  const start = (name: Exclude<Name, "email" | "country" | "rate" | "code">): string => {
+    if (state !== null && !chose) return state.values[name];
+    if (name === "phone") return from?.phone || (me?.phone ?? "");
+    return from?.[name] ?? (name === "name" ? me?.name : undefined) ?? "";
+  };
+  // Another address makes the inputs anew (their key), so that they start from it.
+  const field = (name: Exclude<Name, "email" | "country" | "rate" | "code">, label: string, props: Input) => (
+    <Field key={`${name} ${saved}`} name={name} label={label} defaultValue={start(name)} error={errors[name]} {...props} />
   );
 
   const total = priced.quote?.total_minor;
@@ -108,11 +106,36 @@ export function CheckoutForm({ nonce, version, currency, locale, countries, firs
         ) : null}
         <fieldset>
           <legend>How can we reach you?</legend>
-          {field("email", "Email", { type: "email", autoComplete: "email", required: true, maxLength: 254 })}
-          {field("phone", "Phone, for the courier (optional)", { type: "tel", autoComplete: "tel", maxLength: 24 })}
+          <Field name="email" label="Email" type="email" autoComplete="email" required maxLength={254} defaultValue={state?.values.email ?? me?.email ?? ""} error={errors.email} />
+          {field("phone", "Phone, for the courier (optional)", PHONE)}
         </fieldset>
         <fieldset>
           <legend>Where should it go?</legend>
+          {me === undefined || me.addresses.length === 0 ? null : (
+            <div className="field">
+              <label htmlFor="saved">Your addresses</label>
+              <select
+                id="saved"
+                value={saved}
+                onChange={(e) => {
+                  const to = me.addresses.find((a) => a.id === e.target.value);
+                  setSaved(e.target.value);
+                  setChose(true);
+                  if (to !== undefined && to.country !== country) {
+                    setCountry(to.country);
+                    again(to.country, "", applied);
+                  }
+                }}
+              >
+                {me.addresses.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {[a.name, a.line1, a.city].join(", ")}
+                  </option>
+                ))}
+                <option value="">Another address</option>
+              </select>
+            </div>
+          )}
           <div className="field">
             <label htmlFor="country">Country</label>
             <select
@@ -133,7 +156,12 @@ export function CheckoutForm({ nonce, version, currency, locale, countries, firs
             </select>
             {errors.country === undefined ? null : <p className="error">{errors.country}</p>}
           </div>
-          {TEXT.map(([name, label, props]) => field(name, label, props))}
+          {ADDRESS.map(([name, label, props]) => field(name, label, props))}
+          {me === undefined || from !== undefined ? null : (
+            <label className="tickbox">
+              <input type="checkbox" name="save" value="yes" /> Keep this address in my account
+            </label>
+          )}
         </fieldset>
         <fieldset>
           <legend>How should it travel?</legend>

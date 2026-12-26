@@ -2,7 +2,7 @@ import type { Quote } from "@/lib/api";
 import { price } from "@/lib/money";
 
 /** What an order comes to, line by line, as the shop reckoned it. */
-export function Totals({ quote, currency, locale }: { quote: Quote; currency: string; locale: string }) {
+export function Totals({ quote, currency, locale }: { quote: Omit<Quote, "lines" | "not_applied">; currency: string; locale: string }) {
   const p = (minor: string) => price(minor, currency, locale);
   const rows: [string, string][] = [["Goods", p(quote.subtotal_minor)]];
   if (BigInt(quote.discount_minor) !== 0n) rows.push(["Discount", p(quote.discount_minor)]);

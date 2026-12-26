@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 const jar = new Map<string, string>();
 const set = vi.fn((name: string, value: string, o: { maxAge: number }) => void (o.maxAge === 0 ? jar.delete(name) : jar.set(name, value)));
 vi.mock("next/headers", () => ({ cookies: () => Promise.resolve({ get: (n: string) => (jar.has(n) ? { value: jar.get(n) } : undefined), set }), headers: () => Promise.resolve(new Headers({ "x-forwarded-for": "6.6.6.6, 203.0.113.7, 10.0.0.1" })) }));
+vi.mock("next/cache", () => ({ refresh: () => undefined }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`to ${to}`);
@@ -22,6 +23,7 @@ Object.assign(process.env, {
 });
 
 const { accept, addToBag, cancelCheckout, paymentSecret, placeOrder, reckon, setQuantity, settle } = await import("@/app/actions");
+const { askLink, changePassword, saveAddress, signIn, signOut, useLink } = await import("@/app/account/actions");
 const { addressIn, api, ApiError } = await import("@/lib/api");
 const { givenBack, holds, start, underWay } = await import("@/lib/checkout");
 const { decode, encode } = await import("@/lib/session");
@@ -361,5 +363,143 @@ describe("paying and what follows", () => {
     edge = { [`POST checkouts/${CO}/abandon`]: [200, checkout({ status: "abandoned" })] };
     await expect(cancelCheckout(null, nothing)).rejects.toThrow("to /bag");
     expect(jar.has("__Host-checkout")).toBe(false);
+  });
+});
+
+describe("a customer", () => {
+  const SESSION = `cst_${"s".repeat(43)}`;
+  const NEW = `cst_${"n".repeat(43)}`;
+  const MINE = id(9);
+  const session = [200, { token: NEW, expires_at: new Date(Date.now() + 3_600_000).toISOString() }] as [number, unknown];
+  const isHere = () => jar.set("__Host-customer", encode({ token: SESSION }));
+  const mine = (...lines: [string, number][]) => ({ ...cart(7, ...lines), id: MINE });
+  const bag = () => decode("bag", jar.get("__Host-bag"));
+  const enter = (o: Record<string, string> = {}) => signIn(null, give({ email: " Nadia@example.com ", password: "three warm rotis", next: "/checkout", ...o }));
+
+  test("signing in brings the guest's bag along, and leads back", async () => {
+    holdBag();
+    edge = { "POST account/sessions": session, [`POST carts/${CART}/merge`]: [200, mine([SAREE, 1], [STOLE, 2])] };
+    await expect(enter()).rejects.toThrow("to /checkout");
+    expect(asked[0]?.body).toEqual({ email: "Nadia@example.com", password: "three warm rotis" });
+    expect(did(`POST carts/${CART}/merge`)[0]?.headers.get("x-customer-token")).toBe(NEW);
+    expect(did(`POST carts/${CART}/merge`)[0]?.headers.get("x-cart-token")).toBe(TOKEN);
+    expect(bag()).toEqual({ id: MINE, count: 3 });
+    expect(set).toHaveBeenCalledWith("__Host-customer", expect.any(String), expect.objectContaining({ httpOnly: true, secure: true, sameSite: "lax", maxAge: expect.toSatisfy((n: number) => n > 3_500 && n <= 3_600) }));
+  });
+  test("a bag that cannot join stays as it was; one that is gone makes way for theirs", async () => {
+    edge = { "POST account/sessions": session, "GET carts/current": [200, mine([SAREE, 4])] };
+    for (const [answer, kept] of [[no(409, "cart_full"), { id: CART, token: TOKEN, count: 1 }], [no(503, "down"), { id: CART, token: TOKEN, count: 1 }], [no(404, "not_found"), { id: MINE, count: 4 }], [no(409, "cart_closed"), { id: MINE, count: 4 }]] as const) {
+      holdBag();
+      edge[`POST carts/${CART}/merge`] = answer as Answer;
+      await expect(enter()).rejects.toThrow("to /checkout");
+      expect(bag()).toEqual(kept);
+    }
+  });
+  test("a guest's checkout is let go of first; one that is paid keeps its bag", async () => {
+    holdBag();
+    holdCheckout();
+    edge = { "POST account/sessions": session };
+    // The bank agreed just now, or nobody can say: neither is thrown away.
+    for (const answer of [[200, checkout({ status: "completed" })], no(503, "down")] as Answer[]) {
+      edge[`POST checkouts/${CO}/payment-return`] = answer;
+      await expect(enter()).rejects.toThrow("to /checkout");
+      expect([jar.has("__Host-checkout"), bag()?.id]).toEqual([true, CART]);
+    }
+    edge = { ...edge, [`POST checkouts/${CO}/payment-return`]: [200, checkout({ status: "awaiting_payment" })], [`POST checkouts/${CO}/abandon`]: no(409, "too_late") };
+    await expect(enter()).rejects.toThrow("to /checkout");
+    expect([jar.has("__Host-checkout"), bag()?.id]).toEqual([true, CART]);
+    edge = { ...edge, [`POST checkouts/${CO}/abandon`]: [200, checkout({ status: "abandoned" })], [`POST carts/${CART}/merge`]: [200, mine([SAREE, 1])] };
+    await expect(enter()).rejects.toThrow("to /checkout");
+    expect([jar.has("__Host-checkout"), bag()?.id]).toEqual([false, MINE]);
+  });
+  test("a customer who signs in again finds their checkout as they left it", async () => {
+    jar.set("__Host-checkout", encode({ ...ref, token: undefined }));
+    edge = { "POST account/sessions": session, "GET carts/current": [200, mine([SAREE, 1])] };
+    await expect(enter()).rejects.toThrow("to /checkout");
+    expect(jar.has("__Host-checkout")).toBe(true);
+  });
+  test("a bag that joined after all, without anybody hearing of it, is not used any more", async () => {
+    isHere();
+    holdBag();
+    edge = { [`POST carts/${CART}/merge`]: no(503, "down"), [`GET carts/${CART}`]: [200, { ...cart(4), merged_into: MINE }], "GET carts/current": [200, mine([SAREE, 1])], [`POST carts/${MINE}/lines`]: [200, mine([SAREE, 2])] };
+    expect((await addToBag(null, give({ variant: SAREE, quantity: "1" }))).ok).toBe(true);
+    expect(bag()).toEqual({ id: MINE, count: 2 });
+  });
+  test("a refusal is said plainly, and the password is not sent back", async () => {
+    for (const [answer, says] of [[no(401, "wrong_credentials"), /do not go together/], [no(429, "too_many_attempts"), /quarter of an hour/], [no(429, "too_many_requests"), /not answering/]] as const) {
+      edge = { "POST account/sessions": answer as Answer };
+      const r = await enter();
+      expect(r.problem).toMatch(says);
+      expect(JSON.stringify(r)).not.toContain("rotis");
+    }
+    asked = [];
+    expect((await enter({ email: "nadia", password: "" })).errors).toEqual({ email: expect.any(String), password: expect.any(String) });
+    expect(asked).toEqual([]);
+  });
+  test("nobody is led out of the shop", async () => {
+    edge = { "POST account/sessions": session, "GET carts/current": no(404, "not_found") };
+    for (const next of ["//evil.example", "/.//evil.example", "/a/..//evil.example", "https://evil.example", "/\\evil.example", "/\t/evil.example", ""]) await expect(enter({ next })).rejects.toThrow(/^to \/account$/);
+  });
+  test("the letter gives a password and signs in; one that is over is said to be", async () => {
+    edge = { "POST account/links": [202, { sent: true }] };
+    expect(await askLink(null, give({ email: "nadia@example.com" }))).toMatchObject({ sent: true });
+    edge = { "POST account/links/use": session, "GET carts/current": no(404, "not_found") };
+    expect((await useLink(null, give({ link: "l", name: " ", password: "short" }))).errors).toEqual({ name: expect.any(String), password: "Use at least 10 characters." });
+    await expect(useLink(null, give({ link: "l", name: "Nadia", password: "three warm rotis" }))).rejects.toThrow("to /account");
+    expect(did("POST account/links/use")[0]?.body).toEqual({ link: "l", name: "Nadia", password: "three warm rotis" });
+    edge = { "POST account/links/use": no(410, "link_over") };
+    expect((await useLink(null, give({ link: "l", password: "three warm rotis" }))).problem).toMatch(/Ask for a new one/);
+  });
+  test("their bag is the shop's, whatever this browser remembers; their checkout needs no token", async () => {
+    isHere();
+    jar.set("__Host-bag", encode({ id: CART, count: 1 })); // bought on another device since
+    edge = { "GET carts/current": no(404, "not_found"), "GET shop": [200, { handle: "taant-ghar", name: "Taant Ghar", currency: "BDT" }], "POST carts": [201, mine()], [`POST carts/${MINE}/lines`]: [200, mine([SAREE, 1])] };
+    expect((await addToBag(null, give({ variant: SAREE, quantity: "1" }))).ok).toBe(true);
+    expect(bag()).toEqual({ id: MINE, count: 1 });
+    const { access_token: _, ...started } = checkout({ cart_id: MINE });
+    edge = { "GET carts/current": [200, { ...mine([SAREE, 1]), version: 3 }], "POST checkouts": [201, started], [`POST checkouts/${CO}/pay`]: [200, { checkout: started, payment: null }], "POST account/addresses": no(409, "too_many_addresses") };
+    await expect(placeOrder(null, form({ save: "yes" }))).rejects.toThrow("to /checkout/pay"); // whether or not the address could be kept
+    expect(did("POST checkouts")[0]?.headers.has("x-cart-token")).toBe(false);
+    expect(did("POST account/addresses")[0]?.body).toMatchObject({ line1: "12 Lake Road", country: "BD", is_default: false });
+    expect(did("POST account/addresses")[0]?.body).not.toHaveProperty("email");
+    expect(decode("checkout", jar.get("__Host-checkout"))).toMatchObject({ id: CO, bag: { id: MINE } });
+    edge = { [`POST checkouts/${CO}/payment-return`]: [200, checkout({ status: "completed" })] };
+    expect(await settle()).toBe("ordered");
+    expect(jar.has("__Host-bag")).toBe(false);
+  });
+  test("a guest cannot keep an address", async () => {
+    holdBag();
+    edge = { [`GET carts/${CART}`]: [200, cart(3, [SAREE, 1])], "POST checkouts": [201, checkout()], [`POST checkouts/${CO}/pay`]: [200, { checkout: checkout(), payment: null }] };
+    await expect(placeOrder(null, form({ save: "yes" }))).rejects.toThrow("to /checkout/pay");
+    expect(did("POST account/addresses")).toEqual([]);
+  });
+  test("a session that is over leads to signing in, from wherever it was noticed", async () => {
+    isHere();
+    edge = { "GET carts/current": no(401, "session_over"), "POST account/addresses": no(401, "session_over"), [`POST checkouts/${CO}/payment-return`]: no(401, "session_over") };
+    holdCheckout();
+    await expect(reckon("BD", RATE, "")).rejects.toThrow("to /sign-in?over=1");
+    await expect(saveAddress(null, form())).rejects.toThrow("to /sign-in?over=1");
+    await expect(settle()).rejects.toThrow("to /sign-in?over=1");
+  });
+  test("signing out leaves nothing of theirs, even when the shop does not answer; a guest's bag was never theirs", async () => {
+    isHere();
+    jar.set("__Host-bag", encode({ id: MINE, count: 1 }));
+    jar.set("__Host-order", encode({ ...ref, token: undefined }));
+    edge = { "POST account/sign-out": no(503, "down") };
+    await expect(signOut()).rejects.toThrow("to /");
+    expect(did("POST account/sign-out")[0]?.body).toEqual({ token: SESSION });
+    expect([...jar.keys()]).toEqual([]);
+    isHere();
+    holdBag();
+    await expect(signOut()).rejects.toThrow("to /");
+    expect([...jar.keys()]).toEqual(["__Host-bag"]);
+  });
+  test("a new password comes with a new session for this browser", async () => {
+    isHere();
+    edge = { "POST account/password": no(401, "wrong_credentials") };
+    expect(await changePassword(null, give({ current: "x", password: "three warm rotis" }))).toEqual({ ok: false, message: "That is not your current password." });
+    edge = { "POST account/password": session };
+    expect((await changePassword(null, give({ current: "x", password: "three warm rotis" }))).ok).toBe(true);
+    expect(decode("customer", jar.get("__Host-customer"))).toEqual({ token: NEW });
   });
 });

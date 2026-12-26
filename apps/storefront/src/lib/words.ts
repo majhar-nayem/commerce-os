@@ -20,6 +20,21 @@ const WHY: Record<string, string> = {
   order_data_unavailable: "The shop could not take the order.",
 };
 
+/** The refusals about accounts. */
+const ACCOUNT: Record<string, string> = {
+  wrong_credentials: "That email and password do not go together. Try again, or choose a new password.",
+  too_many_attempts: "There were too many tries. Wait a quarter of an hour, or choose a new password by email.",
+  too_many_links: "We have sent several emails to that address already. Look for them, or try again in a quarter of an hour.",
+  link_over: "This link was used already, or it is too old. Ask for a new one.",
+  password_is_email: "Choose a password that is not your email address.",
+  name_required: "Enter your name.",
+  too_many_addresses: "Your address book is full. Remove an address you no longer need first.",
+  already_shipped: "Part of this order was sent already, so it can no longer be cancelled.",
+  wrong_status: "This order can no longer be cancelled.",
+  accounts_unavailable: "This shop has no accounts at the moment.",
+};
+export const whyAccount = (code: string): string | undefined => (Object.hasOwn(ACCOUNT, code) ? ACCOUNT[code] : undefined);
+
 export const why = (code: string | null): string => (Object.hasOwn(WHY, code ?? "") ? WHY[code ?? ""] : undefined) ?? "The order could not be placed.";
 export const UNREACHABLE = "The shop is not answering right now. Try again in a moment.";
 /** For a checkout that ended after the bank had already said yes. */

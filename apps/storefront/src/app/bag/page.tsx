@@ -5,7 +5,7 @@ import { clothOf } from "@/lib/cloth";
 import { config } from "@/lib/config";
 import { price } from "@/lib/money";
 import { held } from "@/lib/session";
-import { bagView, cartOf, optional, type BagLine } from "@/lib/shop";
+import { bagView, myBag, optional, type BagLine } from "@/lib/shop";
 import { Cloth } from "@/ui/cloth";
 import { Bag, Cancel, Quantity } from "@/ui/forms";
 
@@ -19,8 +19,8 @@ const nameOf = (l: BagLine): string => (l.item === undefined ? "A product" : [l.
 export default async function BagPage() {
   const under = await optional(checkoutOf(await held("checkout")));
   if (paidFor(under)) redirect("/checkout/return"); // paid, and never came back to hear of it
-  const cart = await cartOf(await held("bag"));
-  if (cart === null || cart.lines.length === 0) {
+  const cart = (await myBag())?.cart;
+  if (cart === undefined || cart.lines.length === 0) {
     return (
       <Bag lines={[]}>
         <div className="narrow">

@@ -5,7 +5,7 @@ import { href, pages, parse, toQuery } from "@/lib/browse";
 import { choices, chosen } from "@/lib/choose";
 import { clothOf, facts } from "@/lib/cloth";
 import { read } from "@/lib/config";
-import { check, FIELDS, typed } from "@/lib/form";
+import { check, Form, typed } from "@/lib/form";
 import { Memo } from "@/lib/memo";
 import { price } from "@/lib/money";
 import { policy } from "@/lib/policy";
@@ -102,19 +102,19 @@ describe("cloth", () => {
 describe("the checkout form", () => {
   const good = { email: "nadia@example.com", name: "Nadia", phone: "", line1: "12 Lake Road", line2: "", city: "Dhaka", region: "", postal_code: "", country: "BD", rate: ID, code: "" };
   test("says what is missing, one thing per field", () => {
-    const r = check({ ...good, email: "nadia", city: "  ", phone: "call me" });
+    const r = check(Form, { ...good, email: "nadia", city: "  ", phone: "call me" });
     expect("errors" in r && Object.keys(r.errors).sort()).toEqual(["city", "email", "phone"]);
-    expect("ok" in check(good)).toBe(true);
+    expect("ok" in check(Form, good)).toBe(true);
   });
   test("a field that is a file or far too long does not get through", () => {
     const f = new FormData();
     f.set("email", new File(["x"], "x"));
     f.set("name", "n".repeat(5_000));
-    const t = typed(f);
-    expect(Object.keys(t).sort()).toEqual([...FIELDS].sort());
+    const t = typed(Form, f);
+    expect(Object.keys(t).sort()).toEqual(Object.keys(Form.shape).sort());
     expect(t.email).toBe("");
     expect(t.name).toHaveLength(400);
-    expect("errors" in check({ ...good, name: t.name })).toBe(true);
+    expect("errors" in check(Form, { ...good, name: t.name })).toBe(true);
   });
 });
 
