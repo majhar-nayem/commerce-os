@@ -18,6 +18,8 @@ export interface Principal extends RequestInfo {
   tenantID: string;
   type: "user" | "api_key";
   id: string;
+  /** The caller's address as the edge saw it; "" when not known. */
+  clientIP: string;
 }
 
 /** Another CommerceOS service calling an internal route for one merchant. */
@@ -46,8 +48,10 @@ export interface Deps {
 export interface Actor {
   type: "user" | "api_key" | "customer" | "system";
   id: string;
+  /** Where a person or an API key called from; for the audit trail only. */
+  clientIP?: string;
 }
-export const actorOf = (p: Principal): Actor => ({ type: p.type, id: p.id });
+export const actorOf = (p: Principal): Actor => ({ type: p.type, id: p.id, clientIP: p.clientIP });
 export const SYSTEM: Actor = { type: "system", id: "support" };
 
 export const traceOf = (c: { tenantID: string } & RequestInfo): Trace => ({ tenantID: c.tenantID, correlationID: c.correlationID, causationID: c.requestID });

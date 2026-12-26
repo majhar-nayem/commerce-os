@@ -62,6 +62,7 @@ ai, dispatcher ──/internal/v1──► the masked thread, articles; a ticket
 | Money moves only in orders (SUP-2) | a command that names a user; no table or macro holds an amount |
 | No clock breaches early or twice | the database checks the due time, and the worker works under the ticket's lock |
 | Personal data | sealed (AES-256-GCM, bound to tenant, row and field); an address is found by a keyed hash; none in events, logs or stored answers; each look at an address is recorded |
+| What people and API keys do is on record (WF-15) | an audit entry in the transaction of the change, for tickets, articles and settings, and for each look at an address: IDs and codes, never a word of a message, and where the caller was, as the gateway saw it |
 
 ## API
 

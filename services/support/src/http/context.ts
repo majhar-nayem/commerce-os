@@ -8,7 +8,7 @@
 // An unknown path answers 401 before 404, so an unauthenticated caller learns nothing about the API's shape.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Catch, createParamDecorator, HttpException, type ArgumentsHost, type ExceptionFilter, type ExecutionContext, type PipeTransform } from "@nestjs/common";
-import { sqlState } from "@commerceos/runtime";
+import { auditIP, sqlState } from "@commerceos/runtime";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Logger } from "pino";
 import type { z } from "zod";
@@ -105,7 +105,9 @@ export function installAccessHook(app: FastifyInstance, cfg: Pick<Config, "gatew
     if (!UUID_RE.test(tenant) || !UUID_RE.test(id) || (type !== "user" && type !== "api_key")) {
       return problem(reply, 401, "unauthenticated", "missing or malformed identity headers");
     }
-    attached.set(req.raw, { principal: { tenantID: tenant, type, id, ...info(req, reply) } });
+    // Only the gateway can say where a request came from.
+    const clientIP = cfg.gatewayToken === "" ? "" : auditIP(String(req.headers["x-client-ip"] ?? ""));
+    attached.set(req.raw, { principal: { tenantID: tenant, type, id, clientIP, ...info(req, reply) } });
   });
 }
 

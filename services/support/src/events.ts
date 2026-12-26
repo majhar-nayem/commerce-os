@@ -130,5 +130,5 @@ export async function audit(
   if (actor.type === "customer") {
     throw new Error("the audit log is about staff, keys and services");
   }
-  await appendOutbox(tx, [auditRow("support", meta(tr, merchantID ?? ""), { type: actor.type, id: actor.id }, a)]);
+  await appendOutbox(tx, [auditRow("support", meta(tr, merchantID ?? ""), { type: actor.type, id: actor.id, ...(actor.clientIP === undefined ? {} : { clientIP: actor.clientIP }) }, a)]);
 }
