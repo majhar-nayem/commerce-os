@@ -8,6 +8,9 @@
 //   edge      /v1/authn,              the gateway token only: the caller is not yet authenticated
 //             /v1/invitations/accept,
 //             /v1/shops/:handle
+//   shopper   /v1/storefront/*        the gateway token and the shop's tenant; X-Customer-Id when the edge
+//                                     found whose session it is (/v1/storefront/authn)
+//   service   /internal/v1/*          dispatcher's own token, and the tenant and merchant it writes for
 //   tenant    everything else         the gateway token and the identity the edge asserted
 //
 // An unknown path answers 401 before 404 for the same reason. Errors leave as RFC 9457 problems.
@@ -18,6 +21,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Logger } from "pino";
 import type { z } from "zod";
 import type { Config } from "../config.js";
+import type { Shopper, SignedIn } from "../customers/accounts.js";
 import { ApiError, UUID_RE, type Operator, type Principal } from "../model.js";
 import type { Authority } from "../operator.js";
 import { tokenMatches } from "../secrets.js";
@@ -56,6 +60,8 @@ export interface RequestInfo {
 interface Attached {
   principal?: Principal;
   operator?: { op: Operator; authority: Authority };
+  shopper?: Shopper;
+  service?: { tenantID: string; merchantID: string };
   meta: RequestInfo;
 }
 const attached = new WeakMap<object, Attached>();
@@ -95,6 +101,16 @@ export function installAccessHook(app: FastifyInstance, cfg: Config): void {
       attached.set(req.raw, { meta: m, operator: { op: { via, ...m }, authority } });
       return;
     }
+    if (route !== undefined && route.startsWith("/internal/")) {
+      const auth = /^Bearer ([\x21-\x7e]{1,512})$/.exec(String(req.headers.authorization ?? ""))?.[1];
+      const tenantID = String(req.headers["x-tenant-id"] ?? "").toLowerCase();
+      const merchantID = String(req.headers["x-merchant-id"] ?? "").toLowerCase();
+      if (!tokenMatches(auth, cfg.customers?.dispatcherToken ?? "") || !UUID_RE.test(tenantID) || !UUID_RE.test(merchantID)) {
+        return problem(reply, 401, "unauthenticated", "send the service token and name a tenant and a merchant");
+      }
+      attached.set(req.raw, { meta: info(req, reply, false), service: { tenantID, merchantID } });
+      return;
+    }
     if (cfg.gatewayToken !== "" && !tokenMatches(req.headers["x-gateway-token"] as string | undefined, cfg.gatewayToken)) {
       return problem(reply, 401, "unauthenticated", "the request did not come through the gateway");
     }
@@ -104,6 +120,14 @@ export function installAccessHook(app: FastifyInstance, cfg: Config): void {
       return;
     }
     const tenant = String(req.headers["x-tenant-id"] ?? "").toLowerCase();
+    if (route !== undefined && route.startsWith("/v1/storefront/")) {
+      const customer = String(req.headers["x-customer-id"] ?? "").toLowerCase();
+      if (!UUID_RE.test(tenant) || (customer !== "" && !UUID_RE.test(customer))) {
+        return problem(reply, 401, "unauthenticated", "missing or malformed identity headers");
+      }
+      attached.set(req.raw, { meta: m, shopper: { tenantID: tenant, customerID: customer === "" ? null : customer, ...m } });
+      return;
+    }
     const id = String(req.headers["x-principal-id"] ?? "").toLowerCase();
     const type = req.headers["x-principal-type"];
     if (!UUID_RE.test(tenant) || !UUID_RE.test(id) || (type !== "user" && type !== "api_key")) {
@@ -138,6 +162,33 @@ export const OperatorOf = createParamDecorator((_: unknown, ctx: ExecutionContex
     throw new Error("route has no operator");
   }
   return o;
+});
+
+/** Somebody in a shop, signed in or not. */
+export const ShopperOf = createParamDecorator((_: unknown, ctx: ExecutionContext): Shopper => {
+  const s = attachedTo(ctx).shopper;
+  if (s === undefined) {
+    throw new Error("route has no shopper");
+  }
+  return s;
+});
+
+/** A signed-in shopper; 401 for anybody else. */
+export const CustomerOf = createParamDecorator((_: unknown, ctx: ExecutionContext): SignedIn => {
+  const s = attachedTo(ctx).shopper;
+  if (s === undefined || s.customerID === null) {
+    throw new ApiError(401, "sign_in_required", "sign in first");
+  }
+  return { ...s, customerID: s.customerID };
+});
+
+/** The tenant and merchant a service asks for. */
+export const ServiceOf = createParamDecorator((_: unknown, ctx: ExecutionContext) => {
+  const s = attachedTo(ctx).service;
+  if (s === undefined) {
+    throw new Error("route has no calling service");
+  }
+  return s;
 });
 
 /** Correlation, request id and client address, for routes without a principal. */

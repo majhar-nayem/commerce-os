@@ -1,7 +1,21 @@
 // Configuration from the environment. Secrets (database URLs, tokens, the API-key pepper) only ever
 // come from here, and an invalid value is reported by its variable name, never echoed.
 
+import type { WrappingKey } from "./customers/crypto.js";
+
 export type Mode = "all" | "api" | "audit-writer";
+
+/** What shoppers' accounts need (WF-20). */
+export interface CustomerConfig {
+  /** Wrap each customer's own key; the first is used for new ones. */
+  keys: WrappingKey[];
+  /** Makes the emailed links and the HMACs of tried addresses. A new one ends every link still out. */
+  linkKey: Buffer;
+  /** What dispatcher shows to be told an address and its link. Whoever has it can open accounts. */
+  dispatcherToken: string;
+  sessionTtlMs: number;
+  linkTtlMs: number;
+}
 
 export interface Config {
   mode: Mode;
@@ -35,6 +49,8 @@ export interface Config {
       }
     | undefined;
   invitationTtlMs: number;
+  /** Undefined: this installation has no shoppers' accounts, and their routes answer 503. */
+  customers: CustomerConfig | undefined;
 }
 
 type Env = Record<string, string | undefined>;
@@ -120,9 +136,9 @@ export function loadConfig(env: Env = process.env): Config {
     throw new Error("PLATFORM_GATEWAY_TOKEN must be at least 32 characters");
   }
   // Each token grants something different; one value for two would merge them.
-  const tokens = [gatewayToken, get("PLATFORM_OPERATOR_TOKEN", ""), get("PLATFORM_BOOTSTRAP_TOKEN", "")].filter((t) => t !== "");
+  const tokens = [gatewayToken, get("PLATFORM_OPERATOR_TOKEN", ""), get("PLATFORM_BOOTSTRAP_TOKEN", ""), get("PLATFORM_DISPATCHER_TOKEN", "")].filter((t) => t !== "");
   if (new Set(tokens).size !== tokens.length) {
-    throw new Error("PLATFORM_GATEWAY_TOKEN, PLATFORM_OPERATOR_TOKEN and PLATFORM_BOOTSTRAP_TOKEN must differ");
+    throw new Error("PLATFORM_GATEWAY_TOKEN, PLATFORM_OPERATOR_TOKEN, PLATFORM_BOOTSTRAP_TOKEN and PLATFORM_DISPATCHER_TOKEN must differ");
   }
   // A development OIDC provider on localhost may be plain http; production may not.
   const issuer = get("PLATFORM_OIDC_ISSUER", "");
@@ -142,6 +158,35 @@ export function loadConfig(env: Env = process.env): Config {
       invitationEmail,
     };
   }
+  let customers: CustomerConfig | undefined;
+  if (get("PLATFORM_CUSTOMER_KEYS", "") !== "") {
+    const dispatcherToken = secret("PLATFORM_DISPATCHER_TOKEN");
+    if (dispatcherToken === "") {
+      throw new Error("PLATFORM_DISPATCHER_TOKEN is required with PLATFORM_CUSTOMER_KEYS");
+    }
+    const keys = get("PLATFORM_CUSTOMER_KEYS")
+      .split(",")
+      .map((entry) => {
+        const m = /^\s*([a-z0-9_-]{1,40})=([0-9a-fA-F]{64})\s*$/.exec(entry);
+        if (m === null) {
+          throw new Error("PLATFORM_CUSTOMER_KEYS must be ref=<64 hex digits>, separated by commas, the current key first");
+        }
+        return { ref: m[1] as string, key: Buffer.from(m[2] as string, "hex") };
+      });
+    if (new Set(keys.map((k) => k.ref)).size !== keys.length) {
+      throw new Error("PLATFORM_CUSTOMER_KEYS names a key twice");
+    }
+    customers = {
+      keys,
+      linkKey: decodeKey("PLATFORM_CUSTOMER_LINK_KEY", get("PLATFORM_CUSTOMER_LINK_KEY")),
+      dispatcherToken,
+      sessionTtlMs: parseDuration(get("PLATFORM_CUSTOMER_SESSION_TTL", "30d")),
+      linkTtlMs: parseDuration(get("PLATFORM_CUSTOMER_LINK_TTL", "30m")),
+    };
+    if (customers.sessionTtlMs > 400 * 86_400_000 || customers.linkTtlMs > 86_400_000) {
+      throw new Error("PLATFORM_CUSTOMER_SESSION_TTL is at most 400d and PLATFORM_CUSTOMER_LINK_TTL at most 24h");
+    }
+  }
   return {
     mode,
     databaseURL: get("PLATFORM_DATABASE_URL"),
@@ -157,5 +202,6 @@ export function loadConfig(env: Env = process.env): Config {
     apiKeyEnv,
     oidc,
     invitationTtlMs: parseDuration(get("PLATFORM_INVITATION_TTL", "72h")),
+    customers,
   };
 }

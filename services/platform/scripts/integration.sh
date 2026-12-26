@@ -35,15 +35,18 @@ done
 psql_in() {  # db
   docker exec -i "$PG" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -q -X
 }
-migrate() {  # file
-  { echo "SET ROLE svc_owner;"; cat "$1"; } | psql_in platform
+migrate() {  # db file
+  { echo "SET ROLE svc_owner;"; cat "$2"; } | psql_in "$1"
 }
 
 psql_in postgres < "$DB/bootstrap.sql"
-echo "CREATE DATABASE platform OWNER svc_owner;" | psql_in postgres
 # Platform owns the tenancy facts, so it has no replica tables (db/validate.sh does the same).
-migrate "$DB/shared/0000_shared.sql"
-for f in "$DB"/platform/*.sql; do migrate "$f"; done
+# Two of them: the tenancy suite must create the very first tenant, so shoppers' accounts have their own.
+for db in platform accounts; do
+  echo "CREATE DATABASE $db OWNER svc_owner;" | psql_in postgres
+  migrate "$db" "$DB/shared/0000_shared.sql"
+  for f in "$DB"/platform/*.sql; do migrate "$db" "$f"; done
+done
 # Login roles, as a deployment creates them: members of the group roles, nothing more.
 psql_in platform <<'SQL'
 CREATE ROLE platform_app   LOGIN PASSWORD 'integration' IN ROLE app_rw;

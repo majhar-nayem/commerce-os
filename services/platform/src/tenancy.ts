@@ -123,9 +123,10 @@ interface MerchantRow {
   review_variance_threshold_minor: bigint;
   status: string;
   shop_handle: string | null;
+  shop_url: string | null;
   version: bigint;
 }
-const MERCHANT_COLS = `id::text, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, status, shop_handle, version`;
+const MERCHANT_COLS = `id::text, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, status, shop_handle, shop_url, version`;
 
 function merchantJSON(m: MerchantRow) {
   return {
@@ -137,6 +138,7 @@ function merchantJSON(m: MerchantRow) {
     review_variance_threshold_minor: m.review_variance_threshold_minor.toString(),
     status: m.status,
     shop_handle: m.shop_handle,
+    shop_url: m.shop_url,
     version: Number(m.version),
   };
 }
@@ -184,9 +186,9 @@ export async function createMerchant(tx: Tx, p: Principal, body: CreateMerchant)
   requireCurrency("reporting_currency", body.reporting_currency);
   const res = await shopNameFree(
     tx.query<MerchantRow>(
-      `INSERT INTO merchants (tenant_id, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, shop_handle)
-       VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6) RETURNING ${MERCHANT_COLS}`,
-      [body.name, body.timezone, body.reporting_currency, body.approval_threshold_minor, body.review_variance_threshold_minor, body.shop_handle ?? null],
+      `INSERT INTO merchants (tenant_id, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, shop_handle, shop_url)
+       VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6, $7) RETURNING ${MERCHANT_COLS}`,
+      [body.name, body.timezone, body.reporting_currency, body.approval_threshold_minor, body.review_variance_threshold_minor, body.shop_handle ?? null, body.shop_url ?? null],
     ),
   );
   const m = res.rows[0] as MerchantRow;
@@ -261,6 +263,7 @@ export async function updateMerchant(tx: Tx, p: Principal, id: string, body: Upd
                             approval_threshold_minor = coalesce($4, approval_threshold_minor),
                             review_variance_threshold_minor = coalesce($5, review_variance_threshold_minor),
                             status = coalesce($6, status), shop_handle = CASE WHEN $7 THEN $8 ELSE shop_handle END,
+                            shop_url = CASE WHEN $9 THEN $10 ELSE shop_url END,
                             version = version + 1, updated_at = now()
         WHERE id = $1::uuid RETURNING ${MERCHANT_COLS}`,
       [
@@ -272,6 +275,8 @@ export async function updateMerchant(tx: Tx, p: Principal, id: string, body: Upd
         body.status ?? null,
         body.shop_handle !== undefined,
         body.shop_handle ?? null,
+        body.shop_url !== undefined,
+        body.shop_url ?? null,
       ],
     ),
   );

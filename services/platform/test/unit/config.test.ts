@@ -63,6 +63,22 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, PLATFORM_OIDC_ISSUER: "https://id.example.com" })).toThrow("PLATFORM_OIDC_AUDIENCE is required");
   });
 
+  it("shoppers' accounts need all of their secrets, or are off", () => {
+    expect(loadConfig(base).customers).toBeUndefined();
+    const on = { ...base, PLATFORM_CUSTOMER_KEYS: `k2=${"01".repeat(32)}, k1=${"02".repeat(32)}`, PLATFORM_CUSTOMER_LINK_KEY: "03".repeat(32), PLATFORM_DISPATCHER_TOKEN: "d".repeat(32) };
+    expect(loadConfig(on).customers).toMatchObject({ keys: [{ ref: "k2" }, { ref: "k1" }], sessionTtlMs: 30 * 86_400_000, linkTtlMs: 1_800_000 });
+    for (const [name, value] of [
+      ["PLATFORM_CUSTOMER_KEYS", "k1=abcd"],
+      ["PLATFORM_CUSTOMER_KEYS", `k1=${"01".repeat(32)},k1=${"02".repeat(32)}`],
+      ["PLATFORM_CUSTOMER_LINK_KEY", ""],
+      ["PLATFORM_DISPATCHER_TOKEN", ""],
+      ["PLATFORM_DISPATCHER_TOKEN", base.PLATFORM_GATEWAY_TOKEN],
+      ["PLATFORM_CUSTOMER_LINK_TTL", "2d"],
+    ] as const) {
+      expect(() => loadConfig({ ...on, [name]: value }), `${name}=${value}`).toThrow(name);
+    }
+  });
+
   it("validates mode, port and key environment", () => {
     expect(() => loadConfig({ ...base, PLATFORM_MODE: "worker" })).toThrow("PLATFORM_MODE");
     expect(() => loadConfig({ ...base, PLATFORM_HTTP_PORT: "70000" })).toThrow("PLATFORM_HTTP_PORT");

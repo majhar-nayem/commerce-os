@@ -121,6 +121,36 @@ SELECT pg_temp.expect_eq('tenant B sees no customers or consent',
 RESET app.tenant_id;
 RESET ROLE;
 
+-- Accounts (migration 0006, WF-20)
+SELECT pg_temp.expect_fail('an e-mail is one account even when only the case differs',
+  $q$INSERT INTO customers (tenant_id, merchant_id, kind, email)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'registered', 'Rina@Example.com')$q$);
+SELECT pg_temp.expect_fail('a shop is on https, except on this machine',
+  $q$UPDATE merchants SET shop_url = 'http://shop.example.com' WHERE id = '00000000-0000-7000-8000-0000000000a1'$q$);
+SELECT pg_temp.expect_fail('a shop''s address is an origin and nothing more',
+  $q$UPDATE merchants SET shop_url = 'https://shop.example.com/?next=' WHERE id = '00000000-0000-7000-8000-0000000000a1'$q$);
+UPDATE merchants SET shop_url = 'https://shop.example.com' WHERE id = '00000000-0000-7000-8000-0000000000a1';
+UPDATE merchants SET shop_url = 'http://localhost:3001' WHERE id = '00000000-0000-7000-8000-0000000000a1';
+SELECT pg_temp.expect_fail('an emailed link lives a day at most',
+  $q$INSERT INTO customer_links (tenant_id, merchant_id, email, expires_at)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'rina@example.com', now() + interval '2 days')$q$);
+SELECT pg_temp.expect_fail('a session keeps a hash, not a token',
+  $q$INSERT INTO customer_sessions (tenant_id, customer_id, token_hash, expires_at)
+     SELECT tenant_id, id, 'cst_plain'::bytea, now() + interval '1 day' FROM customers WHERE email = 'rina@example.com'$q$);
+INSERT INTO customer_sessions (tenant_id, customer_id, token_hash, expires_at)
+  SELECT tenant_id, id, sha256('fixture'), now() + interval '1 day' FROM customers WHERE email = 'rina@example.com';
+INSERT INTO customer_links (tenant_id, merchant_id, email, expires_at)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', 'rina@example.com', now() + interval '30 minutes');
+SET ROLE app_rw;
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+SELECT pg_temp.expect_fail('a session cannot be moved to another customer or made longer',
+  $q$UPDATE customer_sessions SET expires_at = now() + interval '2 days' WHERE true$q$);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
+SELECT pg_temp.expect_eq('tenant B sees no sessions, links or attempts',
+  (SELECT count(*) FROM customer_sessions) + (SELECT count(*) FROM customer_links) + (SELECT count(*) FROM customer_attempts), 0);
+RESET app.tenant_id;
+RESET ROLE;
+
 -- API key authentication: the one deliberate cross-tenant read (auth_lookup_api_key, runs as svc_owner).
 INSERT INTO api_keys (tenant_id, name, prefix, secret_hash, created_by)
 VALUES ('00000000-0000-7000-8000-00000000000b', 'ci', 'cos_live_AbCd1234', sha256('fixture-secret'),

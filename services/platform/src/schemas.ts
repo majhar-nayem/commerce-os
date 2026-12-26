@@ -14,6 +14,10 @@ const currency = z.string().regex(/^[A-Z]{3}$/);
 export const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const email = z.string().trim().max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/).transform(asciiLower);
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/);
+const shopURL = z
+  .string()
+  .max(100)
+  .regex(/^(https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?|http:\/\/localhost)(:[0-9]{1,5})?$/, "must be an https origin, like https://shop.example.com");
 const role = z.string().regex(/^[a-z_]{3,40}$/);
 
 export const CreateTenant = z.strictObject({
@@ -40,6 +44,7 @@ export const CreateMerchant = z.strictObject({
   approval_threshold_minor: minor.default(0n),
   review_variance_threshold_minor: minor.default(0n),
   shop_handle: slug.optional(),
+  shop_url: shopURL.optional(),
 });
 export type CreateMerchant = z.infer<typeof CreateMerchant>;
 
@@ -52,6 +57,8 @@ export const UpdateMerchant = z.strictObject({
   status: z.enum(["active", "suspended", "archived"]).optional(),
   /** The merchant's public shop, by name; null closes it. */
   shop_handle: slug.nullable().optional(),
+  /** Where that shop is on the web, as an origin: emailed links go there. Null: no letters are sent. */
+  shop_url: shopURL.nullable().optional(),
 });
 export type UpdateMerchant = z.infer<typeof UpdateMerchant>;
 

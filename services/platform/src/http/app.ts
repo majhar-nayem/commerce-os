@@ -10,7 +10,8 @@ import { v4 as uuidv4 } from "uuid";
 import type { Authenticator } from "../authn.js";
 import type { Config } from "../config.js";
 import { installAccessHook, ProblemFilter } from "./context.js";
-import { AUTHN, CONFIG, CONTROLLERS, POOL, READY } from "./controllers.js";
+import { Accounts } from "../customers/accounts.js";
+import { ACCOUNTS, AUTHN, CONFIG, CONTROLLERS, POOL, READY } from "./controllers.js";
 
 export interface ApiDeps {
   pool: Pool;
@@ -31,6 +32,7 @@ class PlatformModule {
         { provide: CONFIG, useValue: d.cfg },
         { provide: AUTHN, useValue: d.authn },
         { provide: READY, useValue: d.ready },
+        { provide: ACCOUNTS, useValue: d.cfg.customers === undefined ? undefined : new Accounts(d.pool, d.cfg.customers) },
       ],
     };
   }
