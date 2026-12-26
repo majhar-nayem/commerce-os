@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/libs/go/recon"
 	"github.com/majhar-nayem/commerce-os/services/recon/internal/runner"
 	"github.com/majhar-nayem/commerce-os/services/recon/internal/store"
@@ -88,7 +89,11 @@ func (a *API) auth(h handler) http.Handler {
 		}
 		w.Header().Set("X-Correlation-Id", corr)
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-		h(w, r, runner.Principal{TenantID: tenant.String(), Type: typ, ID: principal.String()})
+		p := runner.Principal{TenantID: tenant.String(), Type: typ, ID: principal.String(), CorrelationID: corr}
+		if a.GatewayToken != "" { // only the gateway can say where a request came from
+			p.ClientIP = outbox.AuditIP(r.Header.Get("X-Client-Ip"))
+		}
+		h(w, r, p)
 	})
 }
 
