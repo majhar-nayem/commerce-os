@@ -149,7 +149,7 @@ export class Payments {
 
 // ---------------------------------------------------------------------------- orders
 
-const PlacedOrder = z.object({ id: UUID, checkout_id: UUID });
+const PlacedOrder = z.object({ id: UUID, checkout_id: UUID, order_number: z.string().min(1).max(40) });
 export type PlacedOrder = z.infer<typeof PlacedOrder>;
 
 export interface Tender {

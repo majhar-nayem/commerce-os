@@ -1,5 +1,5 @@
 // Command catalog runs the catalog service. CATALOG_MODE picks the parts: "api" (HTTP API, scheduled
-// publishing, outbox relay), "indexer" (catalog.products.v1 → OpenSearch), or "all".
+// publishing, outbox relay), "indexer" (catalog, pricing and inventory events → OpenSearch), or "all".
 package main
 
 import (
@@ -51,10 +51,23 @@ func run(log *slog.Logger) error {
 		searcher = osClient
 	}
 
+	pool, err := newPool(ctx, cfg.DatabaseURL, "app_rw", 20)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	// One connection per outbox shard, plus the lookups of what is due.
+	maint, err := newPool(ctx, cfg.MaintDatabaseURL, "svc_maintenance", int32(outbox.Shards+3))
+	if err != nil {
+		return err
+	}
+	defer maint.Close()
+	st := store.New(pool, maint)
+
 	if cfg.RunsIndexer() {
 		if len(cfg.KafkaBrokers) > 0 {
 			cons, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.ConsumerGroup("catalog.indexer"),
-				kgo.ConsumeTopics(catalog.Topic), kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll())
+				kgo.ConsumeTopics(catalog.Topic, indexer.PricingTopic, indexer.InventoryTopic), kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll())
 			if err != nil {
 				return err
 			}
@@ -64,14 +77,15 @@ func run(log *slog.Logger) error {
 				wg.Wait()
 				cons.CloseAllowingRebalance() // Close would wait forever for the last poll's rebalance block
 			}()
-			x := &indexer.Indexer{Client: allowRebalance{cons}, Index: osClient, Log: log}
+			x := &indexer.Indexer{Client: allowRebalance{cons}, Index: osClient, Facts: st, Log: log}
 			// The indexer owns the index's setup and waits for the cluster instead of failing the pod;
 			// in "all" mode the API starts meanwhile (product pages do not need search).
 			wg.Go(func() {
 				for attempt := 0; ctx.Err() == nil; attempt++ {
 					err := osClient.EnsureSetup(ctx)
 					if err == nil {
-						log.Info("indexer started", "topic", catalog.Topic)
+						log.Info("indexer started")
+						wg.Go(func() { priceWindows(ctx, x, cfg.ScheduleInterval, log) })
 						x.Run(ctx)
 						return
 					}
@@ -91,18 +105,6 @@ func run(log *slog.Logger) error {
 		return nil
 	}
 
-	pool, err := newPool(ctx, cfg.DatabaseURL, "app_rw", 20)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	// One connection per outbox shard, plus the schedule's lookups.
-	maint, err := newPool(ctx, cfg.MaintDatabaseURL, "svc_maintenance", int32(outbox.Shards+2))
-	if err != nil {
-		return err
-	}
-	defer maint.Close()
-	st := store.New(pool, maint)
 	svc := &catalog.Service{Store: st, Log: log}
 	if cfg.GatewayToken == "" {
 		log.Warn("INSECURE: no gateway token; identity headers are trusted from any caller (local development only)")
@@ -155,7 +157,7 @@ type allowRebalance struct{ *kgo.Client }
 
 func (c allowRebalance) PollFetches(ctx context.Context) kgo.Fetches {
 	c.Client.AllowRebalance()
-	return c.Client.PollFetches(ctx)
+	return c.Client.PollRecords(ctx, 50) // a price list can take long to index, and the group waits only so long
 }
 
 // schedule publishes due products every interval, with jitter so instances spread out.
@@ -165,6 +167,18 @@ func schedule(ctx context.Context, svc *catalog.Service, every time.Duration, lo
 			log.Warn("publishing scheduled products failed", "error", err)
 		} else if n > 0 {
 			log.Info("published scheduled products", "count", n)
+		}
+		sleep(ctx, every+rand.N(every/4+1))
+	}
+}
+
+// priceWindows shows prices that came into force or ran out, every interval.
+func priceWindows(ctx context.Context, x *indexer.Indexer, every time.Duration, log *slog.Logger) {
+	for ctx.Err() == nil {
+		if n, err := x.Tick(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("indexing price windows failed; retrying", "error", err)
+		} else if n > 0 {
+			log.Info("indexed price windows", "count", n)
 		}
 		sleep(ctx, every+rand.N(every/4+1))
 	}

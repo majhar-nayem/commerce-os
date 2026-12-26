@@ -26,7 +26,7 @@ import type { Logger } from "pino";
 import { v4 as uuidv4, v7 as uuidv7 } from "uuid";
 import { CartError, type Cart, type CartStore } from "../carts/port.js";
 import type { Outcome } from "../clients/http.js";
-import type { Services, Tender } from "../clients/services.js";
+import type { PlacedOrder, Services, Tender } from "../clients/services.js";
 import type { Config } from "../config.js";
 import * as E from "../events.js";
 import { ApiError, conflict, notFound, retryLater, unprocessable, type ServiceCaller, type Shopper } from "../model.js";
@@ -77,6 +77,8 @@ export interface View {
   provider_amount_minor: string | null;
   payment: { intent_id: string; status_seen: string | null } | null;
   order_id: string | null;
+  /** What the shopper calls the order by. */
+  order_number: string | null;
   failure_reason: string | null;
   expires_at: string;
 }
@@ -97,6 +99,7 @@ export function view(r: db.Row): View {
     provider_amount_minor: r.provider_amount_minor?.toString() ?? null,
     payment: r.payment_intent_id === null ? null : { intent_id: r.payment_intent_id, status_seen: r.payment_status_seen },
     order_id: r.order_id,
+    order_number: r.order_number,
     failure_reason: r.failure_reason,
     expires_at: r.expires_at.toISOString(),
   };
@@ -765,7 +768,7 @@ export class Checkouts {
       "place_order",
       (key) => this.d.svc.orders.place(this.ctx(dr), key, body),
       (o) => o.id,
-      async (tx, cur, o) => this.completeIn(tx, dr, cur, o.id),
+      async (tx, cur, o) => this.completeIn(tx, dr, cur, o),
       tries,
     );
     if (r.kind === "ok") {
@@ -790,7 +793,7 @@ export class Checkouts {
         }
         // place_order first: the checkout may complete only once it has succeeded (0001).
         const done = await db.finish(tx, dr.id, "place_order", { state: "succeeded", ref: q.body.id });
-        await this.completeIn(tx, dr, cur, q.body.id);
+        await this.completeIn(tx, dr, cur, q.body);
         await appendOutbox(tx, [E.stepCompleted(this.meta(dr, cur.merchant_id), { checkoutId: dr.id, cartRef: cur.cart_ref, step: "place_order", attempts: done.attempts })]);
       });
       await this.afterPivot(dr);
@@ -811,11 +814,11 @@ export class Checkouts {
   }
 
   /** In the pivot's transaction: completed with the order, the post-pivot steps begun, CheckoutCompleted. */
-  private async completeIn(tx: Tx, dr: Drive, cur: db.Row, orderID: string): Promise<void> {
+  private async completeIn(tx: Tx, dr: Drive, cur: db.Row, order: PlacedOrder): Promise<void> {
     if (cur.status === "completed") {
       return;
     }
-    const done = await tx.query<db.Row>(`UPDATE checkouts SET status = 'completed', order_id = $2::uuid WHERE id = $1::uuid RETURNING placed_at`, [dr.id, orderID]);
+    const done = await tx.query<db.Row>(`UPDATE checkouts SET status = 'completed', order_id = $2::uuid, order_number = $3 WHERE id = $1::uuid RETURNING placed_at`, [dr.id, order.id, order.order_number]);
     for (const s of db.POST_PIVOT) {
       await db.begin(tx, dr.id, s);
     }
@@ -824,7 +827,7 @@ export class Checkouts {
       E.completed(this.meta(dr, cur.merchant_id), {
         checkoutId: dr.id,
         cartRef: cur.cart_ref,
-        orderId: orderID,
+        orderId: order.id,
         currency: cur.currency,
         quoteTotalMinor: cur.quote_total_minor ?? 0n,
         storedValueMinor: cur.stored_value_minor,

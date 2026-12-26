@@ -1,17 +1,21 @@
-// The edge's HTTP surface: /auth/* signs people in and out, /api/* is the public API, and anything
-// else is the console's static files.
+// The edge's HTTP surface: /auth/* signs people in and out, /api/* is the public API (with a door of its
+// own for shoppers, /api/v1/storefront/*), and anything else is the console's static files.
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
+import type { Readable } from "node:stream";
 import cookies from "@fastify/cookie";
 import statics from "@fastify/static";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { Logger } from "pino";
 import { ClientClosedError, ClientOfflineError, ConnectionTimeoutError, DisconnectsClientError, SocketClosedUnexpectedlyError } from "redis";
 import type { Config } from "./config.js";
-import { Forwarder } from "./forward.js";
+import { Forwarder, readBody, type Outgoing } from "./forward.js";
+import { Limits, vouched } from "./limits.js";
 import type { SignIn } from "./oidc.js";
 import { Problem, sendProblem } from "./problem.js";
-import { ROUTES, type PublicRoute } from "./routes.js";
+import { ROUTES, type PublicRoute, type ServiceName } from "./routes.js";
 import { newID, signedOut, type Sessions } from "./sessions.js";
+import { bodyWithMerchant, SHOP_ROUTES, Shops, withMerchant, type ShopRoute } from "./shops.js";
 
 export interface AppDeps {
   cfg: Config;
@@ -24,6 +28,8 @@ export interface AppDeps {
 }
 
 const MAX_BODY = 1 << 20;
+/** A shopper's largest request, a checkout with its contact and codes, is far below this. */
+const MAX_SHOP_BODY = 64 << 10;
 /** The longest a whole upload may take to arrive. */
 const UPLOAD_MS = 15 * 60_000;
 /** How long the rest of a body that was already refused may still arrive. */
@@ -203,11 +209,42 @@ export async function buildApp(d: AppDeps) {
     return sessions.accessToken(id, (t) => signIn.renew(t));
   }
 
-  async function serve(route: PublicRoute, req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+  function correlate(req: FastifyRequest, reply: FastifyReply): string {
     const asked = String(req.headers["x-correlation-id"] ?? "").toLowerCase();
     const correlationID = UUID.test(asked) ? asked : req.id;
     void reply.header("Cache-Control", "no-store").header("X-Correlation-Id", correlationID);
+    return correlationID;
+  }
 
+  /** The path with the ids of this request in it. */
+  function pathOf(pattern: string, req: FastifyRequest): string {
+    const params = req.params as Record<string, string>;
+    return pattern.replace(/:([a-z_]+)/g, (_, name: string) => {
+      const v = params[name] ?? "";
+      if (!SEGMENT.test(v)) {
+        throw new Problem(404, "not_found", "no such resource");
+      }
+      return v;
+    });
+  }
+
+  /** Sends the request on to its service, and the service's answer back. */
+  async function relay(service: ServiceName, req: FastifyRequest, reply: FastifyReply, o: Omit<Outgoing, "method" | "headers" | "clientIP" | "signal">): Promise<FastifyReply> {
+    const up = service === "platform" ? cfg.platform : cfg.upstreams[service];
+    if (up === undefined) {
+      throw new Problem(503, "not_configured", `the ${service} service is not part of this installation`);
+    }
+    const gone = new AbortController();
+    reply.raw.once("close", () => gone.abort());
+    if (reply.raw.destroyed || (req.raw.destroyed && !req.raw.complete)) {
+      gone.abort(); // left while we were asking who they are
+    }
+    const res = await forwarder.forward(up, { ...o, method: req.method, headers: req.headers, clientIP: req.ip, signal: gone.signal });
+    return reply.code(res.status).headers(res.headers).send(res.body);
+  }
+
+  async function serve(route: PublicRoute, req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const correlationID = correlate(req, reply);
     const token = await credential(req);
     const slug = req.headers["x-tenant-slug"];
     if (slug !== undefined && (typeof slug !== "string" || !/^[a-z0-9-]{1,63}$/.test(slug))) {
@@ -224,42 +261,70 @@ export async function buildApp(d: AppDeps) {
       caller = who;
     }
 
-    const params = req.params as Record<string, string>;
-    const path = route.path.replace(/:([a-z_]+)/g, (_, name: string) => {
-      const v = params[name] ?? "";
-      if (!SEGMENT.test(v)) {
-        throw new Problem(404, "not_found", "no such resource");
-      }
-      return v;
-    });
-    const up = route.service === "platform" ? cfg.platform : cfg.upstreams[route.service];
-    if (up === undefined) {
-      throw new Problem(503, "not_configured", `the ${route.service} service is not part of this installation`);
-    }
-    const query = req.url.indexOf("?");
-    const gone = new AbortController();
-    reply.raw.once("close", () => gone.abort());
-    if (reply.raw.destroyed || (req.raw.destroyed && !req.raw.complete)) {
-      gone.abort(); // left while we were asking who they are
-    }
-    const res = await forwarder.forward(up, {
-      method: route.method,
-      path: query === -1 ? path : path + req.url.slice(query),
-      headers: req.headers,
-      body: route.method === "GET" ? undefined : (req.body as NodeJS.ReadableStream | undefined as never),
+    return relay(route.service, req, reply, {
+      path: pathOf(route.path, req) + queryOf(req),
+      body: bodyOf(req),
       correlationID,
-      clientIP: req.ip,
       caller,
-      signal: gone.signal,
       maxBody: route.upload === true ? cfg.maxUploadBytes : MAX_BODY,
       bodyMs: route.upload === true ? UPLOAD_MS : 30_000,
       timeoutMs: route.upload === true ? 300_000 : 30_000,
     });
-    return reply.code(res.status).headers(res.headers).send(res.body);
   }
+
+  const queryOf = (req: FastifyRequest): string => {
+    const at = req.url.indexOf("?");
+    return at === -1 ? "" : req.url.slice(at);
+  };
+  const bodyOf = (req: FastifyRequest): Readable | undefined => (req.method === "GET" ? undefined : ((req.body as Readable | null | undefined) ?? undefined));
 
   for (const route of ROUTES) {
     app.route({ method: route.method, url: `/api${route.path}`, handler: (req, reply) => serve(route, req, reply) });
+  }
+
+  // ---------------------------------------------------------------------------------- for shoppers
+
+  // Cookies and credentials are not looked at here: somebody signed in to the console shops as anybody.
+  const shops = new Shops(forwarder, cfg.platform);
+  const limits = new Limits(cfg.shopperLimits);
+
+  /**
+   * Whom a request counts against. Every shopper of a storefront comes from its one address, so one
+   * that has the token says whose request it is; when it does not say, it limits its shoppers itself.
+   */
+  const shopperOf = (req: FastifyRequest): string | undefined => {
+    if (!vouched(req.headers["x-storefront-token"], cfg.storefrontToken)) {
+      return req.ip;
+    }
+    const said = req.headers["x-shopper-address"];
+    return typeof said === "string" && isIP(said) !== 0 ? said : undefined;
+  };
+
+  app.get("/api/v1/storefront/shop", async (req, reply) => {
+    const s = await shops.of(req.headers["x-shop"], correlate(req, reply));
+    return reply.send({ handle: s.handle, name: s.name, currency: s.currency });
+  });
+
+  async function serveShopper(route: ShopRoute, req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const correlationID = correlate(req, reply);
+    const shopper = route.limit === undefined ? undefined : shopperOf(req);
+    if (route.limit !== undefined && shopper !== undefined) {
+      limits.take(route.limit, shopper);
+    }
+    const shop = await shops.of(req.headers["x-shop"], correlationID);
+    const sent = bodyOf(req);
+    return relay(route.service, req, reply, {
+      path: pathOf((route.to ?? route.path).replace(":merchant", shop.merchantID), req) + (route.merchant === "query" ? withMerchant(queryOf(req), shop.merchantID) : queryOf(req)),
+      body: route.merchant === "body" && sent !== undefined ? bodyWithMerchant(await readBody(sent, MAX_SHOP_BODY, 10_000), shop.merchantID) : sent,
+      correlationID,
+      caller: { shopOf: shop.tenantID },
+      maxBody: MAX_SHOP_BODY,
+      bodyMs: 10_000,
+      timeoutMs: 60_000, // paying waits for the provider
+    });
+  }
+  for (const route of SHOP_ROUTES) {
+    app.route({ method: route.method, url: `/api${route.path}`, handler: (req, reply) => serveShopper(route, req, reply) });
   }
 
   // ----------------------------------------------------------------------------------- the console

@@ -20,6 +20,7 @@ const TITLES: Record<number, string> = {
   404: "Not Found",
   408: "Request Timeout",
   413: "Content Too Large",
+  429: "Too Many Requests",
   503: "Service Unavailable",
   504: "Gateway Timeout",
 };
@@ -27,6 +28,9 @@ const TITLES: Record<number, string> = {
 export function sendProblem(reply: FastifyReply, p: Problem): FastifyReply {
   if (p.status === 503) {
     void reply.header("Retry-After", "1");
+  }
+  if (p.status === 429) {
+    void reply.header("Retry-After", "60");
   }
   return reply
     .code(p.status)

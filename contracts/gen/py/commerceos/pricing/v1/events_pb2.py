@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\"commerceos/pricing/v1/events.proto\x12\x15\x63ommerceos.pricing.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"l\n\x0cVariantPrice\x12\x12\n\nvariant_id\x18\x01 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x02 \x01(\x03\x12\x1d\n\x10\x63ompare_at_minor\x18\x03 \x01(\x03H\x00\x88\x01\x01\x42\x13\n\x11_compare_at_minor\"\xa9\x02\n\x19PriceListVersionActivated\x12\x15\n\rprice_list_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x10\n\x08\x63urrency\x18\x03 \x01(\t\x12\x1a\n\x12prices_include_tax\x18\x04 \x01(\x08\x12.\n\nvalid_from\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0bvalid_until\x18\x06 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x1d\n\x15superseded_version_id\x18\x07 \x01(\t\x12\x33\n\x06prices\x18\x08 \x03(\x0b\x32#.commerceos.pricing.v1.VariantPrice\"\x85\x02\n\x12PromotionActivated\x12\x14\n\x0cpromotion_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x0c\n\x04kind\x18\x03 \x01(\t\x12\r\n\x05scope\x18\x04 \x01(\t\x12\x16\n\x0estacking_class\x18\x05 \x01(\t\x12\x10\n\x08priority\x18\x06 \x01(\x05\x12.\n\nvalid_from\x18\x07 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0bvalid_until\x18\x08 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x1d\n\x15superseded_version_id\x18\t \x01(\t\"P\n\x14PromotionDeactivated\x12\x14\n\x0cpromotion_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x0e\n\x06reason\x18\x03 \x01(\t\"G\n\x07TaxRate\x12\x11\n\ttax_class\x18\x01 \x01(\t\x12\x0c\n\x04rate\x18\x02 \x01(\t\x12\x1b\n\x13\x61pplies_to_shipping\x18\x03 \x01(\x08\"\x99\x02\n\x17TaxRuleVersionActivated\x12\x15\n\rtax_region_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x0f\n\x07\x63ountry\x18\x03 \x01(\t\x12\x13\n\x0bsubdivision\x18\x04 \x01(\t\x12.\n\nvalid_from\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0bvalid_until\x18\x06 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x1d\n\x15superseded_version_id\x18\x07 \x01(\t\x12-\n\x05rates\x18\x08 \x03(\x0b\x32\x1e.commerceos.pricing.v1.TaxRate\"\x92\x01\n\x16\x44iscountCodeRedemption\x12\x15\n\rredemption_id\x18\x01 \x01(\t\x12\x14\n\x0cpromotion_id\x18\x02 \x01(\t\x12\x0f\n\x07\x63ode_id\x18\x03 \x01(\t\x12\x13\n\x0b\x63heckout_id\x18\x04 \x01(\t\x12\x10\n\x08order_id\x18\x05 \x01(\t\x12\x13\n\x0b\x63ustomer_id\x18\x06 \x01(\t\"\xe5\x01\n\x13StoredValueMovement\x12\x12\n\naccount_id\x18\x01 \x01(\t\x12\x10\n\x08\x65ntry_id\x18\x02 \x01(\t\x12\x14\n\x0c\x61\x63\x63ount_kind\x18\x03 \x01(\t\x12\x10\n\x08\x63urrency\x18\x04 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x05 \x01(\x03\x12\x1b\n\x13\x62\x61lance_after_minor\x18\x06 \x01(\x03\x12\x13\n\x0bsource_kind\x18\x07 \x01(\t\x12\x11\n\tsource_id\x18\x08 \x01(\t\x12\x10\n\x08order_id\x18\t \x01(\t\x12\x13\n\x0b\x63ustomer_id\x18\n \x01(\tBVZTgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/pricing/v1;pricingv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\"commerceos/pricing/v1/events.proto\x12\x15\x63ommerceos.pricing.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"l\n\x0cVariantPrice\x12\x12\n\nvariant_id\x18\x01 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x02 \x01(\x03\x12\x1d\n\x10\x63ompare_at_minor\x18\x03 \x01(\x03H\x00\x88\x01\x01\x42\x13\n\x11_compare_at_minor\"\xd6\x02\n\x19PriceListVersionActivated\x12\x15\n\rprice_list_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x10\n\x08\x63urrency\x18\x03 \x01(\t\x12\x1a\n\x12prices_include_tax\x18\x04 \x01(\x08\x12.\n\nvalid_from\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0bvalid_until\x18\x06 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x1d\n\x15superseded_version_id\x18\x07 \x01(\t\x12\x33\n\x06prices\x18\x08 \x03(\x0b\x32#.commerceos.pricing.v1.VariantPrice\x12\x10\n\x08priority\x18\t \x01(\x05\x12\x19\n\x11\x63ustomer_group_id\x18\n \x01(\t\"\x85\x02\n\x12PromotionActivated\x12\x14\n\x0cpromotion_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x0c\n\x04kind\x18\x03 \x01(\t\x12\r\n\x05scope\x18\x04 \x01(\t\x12\x16\n\x0estacking_class\x18\x05 \x01(\t\x12\x10\n\x08priority\x18\x06 \x01(\x05\x12.\n\nvalid_from\x18\x07 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0bvalid_until\x18\x08 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x1d\n\x15superseded_version_id\x18\t \x01(\t\"P\n\x14PromotionDeactivated\x12\x14\n\x0cpromotion_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x0e\n\x06reason\x18\x03 \x01(\t\"G\n\x07TaxRate\x12\x11\n\ttax_class\x18\x01 \x01(\t\x12\x0c\n\x04rate\x18\x02 \x01(\t\x12\x1b\n\x13\x61pplies_to_shipping\x18\x03 \x01(\x08\"\x99\x02\n\x17TaxRuleVersionActivated\x12\x15\n\rtax_region_id\x18\x01 \x01(\t\x12\x12\n\nversion_id\x18\x02 \x01(\t\x12\x0f\n\x07\x63ountry\x18\x03 \x01(\t\x12\x13\n\x0bsubdivision\x18\x04 \x01(\t\x12.\n\nvalid_from\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0bvalid_until\x18\x06 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x1d\n\x15superseded_version_id\x18\x07 \x01(\t\x12-\n\x05rates\x18\x08 \x03(\x0b\x32\x1e.commerceos.pricing.v1.TaxRate\"\x92\x01\n\x16\x44iscountCodeRedemption\x12\x15\n\rredemption_id\x18\x01 \x01(\t\x12\x14\n\x0cpromotion_id\x18\x02 \x01(\t\x12\x0f\n\x07\x63ode_id\x18\x03 \x01(\t\x12\x13\n\x0b\x63heckout_id\x18\x04 \x01(\t\x12\x10\n\x08order_id\x18\x05 \x01(\t\x12\x13\n\x0b\x63ustomer_id\x18\x06 \x01(\t\"\xe5\x01\n\x13StoredValueMovement\x12\x12\n\naccount_id\x18\x01 \x01(\t\x12\x10\n\x08\x65ntry_id\x18\x02 \x01(\t\x12\x14\n\x0c\x61\x63\x63ount_kind\x18\x03 \x01(\t\x12\x10\n\x08\x63urrency\x18\x04 \x01(\t\x12\x14\n\x0c\x61mount_minor\x18\x05 \x01(\x03\x12\x1b\n\x13\x62\x61lance_after_minor\x18\x06 \x01(\x03\x12\x13\n\x0bsource_kind\x18\x07 \x01(\t\x12\x11\n\tsource_id\x18\x08 \x01(\t\x12\x10\n\x08order_id\x18\t \x01(\t\x12\x13\n\x0b\x63ustomer_id\x18\n \x01(\tBVZTgithub.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/pricing/v1;pricingv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -36,17 +36,17 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_VARIANTPRICE']._serialized_start=94
   _globals['_VARIANTPRICE']._serialized_end=202
   _globals['_PRICELISTVERSIONACTIVATED']._serialized_start=205
-  _globals['_PRICELISTVERSIONACTIVATED']._serialized_end=502
-  _globals['_PROMOTIONACTIVATED']._serialized_start=505
-  _globals['_PROMOTIONACTIVATED']._serialized_end=766
-  _globals['_PROMOTIONDEACTIVATED']._serialized_start=768
-  _globals['_PROMOTIONDEACTIVATED']._serialized_end=848
-  _globals['_TAXRATE']._serialized_start=850
-  _globals['_TAXRATE']._serialized_end=921
-  _globals['_TAXRULEVERSIONACTIVATED']._serialized_start=924
-  _globals['_TAXRULEVERSIONACTIVATED']._serialized_end=1205
-  _globals['_DISCOUNTCODEREDEMPTION']._serialized_start=1208
-  _globals['_DISCOUNTCODEREDEMPTION']._serialized_end=1354
-  _globals['_STOREDVALUEMOVEMENT']._serialized_start=1357
-  _globals['_STOREDVALUEMOVEMENT']._serialized_end=1586
+  _globals['_PRICELISTVERSIONACTIVATED']._serialized_end=547
+  _globals['_PROMOTIONACTIVATED']._serialized_start=550
+  _globals['_PROMOTIONACTIVATED']._serialized_end=811
+  _globals['_PROMOTIONDEACTIVATED']._serialized_start=813
+  _globals['_PROMOTIONDEACTIVATED']._serialized_end=893
+  _globals['_TAXRATE']._serialized_start=895
+  _globals['_TAXRATE']._serialized_end=966
+  _globals['_TAXRULEVERSIONACTIVATED']._serialized_start=969
+  _globals['_TAXRULEVERSIONACTIVATED']._serialized_end=1250
+  _globals['_DISCOUNTCODEREDEMPTION']._serialized_start=1253
+  _globals['_DISCOUNTCODEREDEMPTION']._serialized_end=1399
+  _globals['_STOREDVALUEMOVEMENT']._serialized_start=1402
+  _globals['_STOREDVALUEMOVEMENT']._serialized_end=1631
 # @@protoc_insertion_point(module_scope)

@@ -1,7 +1,7 @@
 // Tenant settings, merchants and the provider-account registry (WF-03), each change announced to the
 // replicas (platform.tenancy.v1, full state + version) and audited in the same transaction.
 import { MerchantChangedSchema, ProviderAccountChangedSchema, TenantSettingsChangedSchema } from "@commerceos/contracts/platform/v1/events";
-import { constraintOf, sqlState, type Tx } from "@commerceos/runtime";
+import { constraintOf, sqlState, type Pool, type Tx } from "@commerceos/runtime";
 import { ADMIN, KEY_MANAGERS, heldBy, covers, requireAny } from "./access.js";
 import { Changes, EventType, type Actor } from "./events.js";
 import { ApiError, UUID_RE, checkVersion, forbidden, notFound, requireCurrency, requireTimeZone, type Principal } from "./model.js";
@@ -122,9 +122,10 @@ interface MerchantRow {
   approval_threshold_minor: bigint;
   review_variance_threshold_minor: bigint;
   status: string;
+  shop_handle: string | null;
   version: bigint;
 }
-const MERCHANT_COLS = `id::text, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, status, version`;
+const MERCHANT_COLS = `id::text, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, status, shop_handle, version`;
 
 function merchantJSON(m: MerchantRow) {
   return {
@@ -135,8 +136,21 @@ function merchantJSON(m: MerchantRow) {
     approval_threshold_minor: m.approval_threshold_minor.toString(),
     review_variance_threshold_minor: m.review_variance_threshold_minor.toString(),
     status: m.status,
+    shop_handle: m.shop_handle,
     version: Number(m.version),
   };
+}
+
+/** The only unique value of a merchant a caller chooses is its shop's name. */
+async function shopNameFree<T>(write: Promise<T>): Promise<T> {
+  try {
+    return await write;
+  } catch (err) {
+    if (sqlState(err) === "23505") {
+      throw new ApiError(409, "shop_handle_taken", "another shop has this handle: choose a different one");
+    }
+    throw err;
+  }
 }
 
 function merchantEvent(m: MerchantRow) {
@@ -168,10 +182,12 @@ export async function createMerchant(tx: Tx, p: Principal, body: CreateMerchant)
   await requireAny(tx, p, ADMIN, null);
   requireTimeZone("timezone", body.timezone);
   requireCurrency("reporting_currency", body.reporting_currency);
-  const res = await tx.query<MerchantRow>(
-    `INSERT INTO merchants (tenant_id, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor)
-     VALUES (app_current_tenant(), $1, $2, $3, $4, $5) RETURNING ${MERCHANT_COLS}`,
-    [body.name, body.timezone, body.reporting_currency, body.approval_threshold_minor, body.review_variance_threshold_minor],
+  const res = await shopNameFree(
+    tx.query<MerchantRow>(
+      `INSERT INTO merchants (tenant_id, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor, shop_handle)
+       VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6) RETURNING ${MERCHANT_COLS}`,
+      [body.name, body.timezone, body.reporting_currency, body.approval_threshold_minor, body.review_variance_threshold_minor, body.shop_handle ?? null],
+    ),
   );
   const m = res.rows[0] as MerchantRow;
   await new Changes(actorOf(p))
@@ -179,6 +195,22 @@ export async function createMerchant(tx: Tx, p: Principal, body: CreateMerchant)
     .audit("merchant.created", "merchant", m.id, { after: merchantJSON(m) }, m.id)
     .flush(tx);
   return merchantJSON(m);
+}
+
+/**
+ * Whose shop a handle names, for the edge: a shopper has no account and no tenant to name. Unknown,
+ * suspended and never opened all look the same.
+ */
+export async function shopByHandle(pool: Pool, handle: string) {
+  const res = await pool.query<{ tenant_id: string; merchant_id: string; name: string; currency: string }>(
+    `SELECT tenant_id::text, merchant_id::text, name, currency FROM auth_lookup_shop($1)`,
+    [handle],
+  );
+  const s = res.rows[0];
+  if (s === undefined) {
+    throw notFound("shop");
+  }
+  return { ...s, handle };
 }
 
 export async function listMerchants(tx: Tx, p: Principal) {
@@ -223,13 +255,25 @@ export async function updateMerchant(tx: Tx, p: Principal, id: string, body: Upd
   if (body.timezone !== undefined) {
     requireTimeZone("timezone", body.timezone);
   }
-  const res = await tx.query<MerchantRow>(
-    `UPDATE merchants SET name = coalesce($2, name), timezone = coalesce($3, timezone),
-                          approval_threshold_minor = coalesce($4, approval_threshold_minor),
-                          review_variance_threshold_minor = coalesce($5, review_variance_threshold_minor),
-                          status = coalesce($6, status), version = version + 1, updated_at = now()
-      WHERE id = $1::uuid RETURNING ${MERCHANT_COLS}`,
-    [id, body.name ?? null, body.timezone ?? null, body.approval_threshold_minor ?? null, body.review_variance_threshold_minor ?? null, body.status ?? null],
+  const res = await shopNameFree(
+    tx.query<MerchantRow>(
+      `UPDATE merchants SET name = coalesce($2, name), timezone = coalesce($3, timezone),
+                            approval_threshold_minor = coalesce($4, approval_threshold_minor),
+                            review_variance_threshold_minor = coalesce($5, review_variance_threshold_minor),
+                            status = coalesce($6, status), shop_handle = CASE WHEN $7 THEN $8 ELSE shop_handle END,
+                            version = version + 1, updated_at = now()
+        WHERE id = $1::uuid RETURNING ${MERCHANT_COLS}`,
+      [
+        id,
+        body.name ?? null,
+        body.timezone ?? null,
+        body.approval_threshold_minor ?? null,
+        body.review_variance_threshold_minor ?? null,
+        body.status ?? null,
+        body.shop_handle !== undefined,
+        body.shop_handle ?? null,
+      ],
+    ),
   );
   const m = res.rows[0] as MerchantRow;
   await new Changes(actorOf(p))

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width" />
+<title>Confirm your payment (sandbox)</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 system-ui, sans-serif; color: #1c2733; background: #e8edf2; }
+  main { box-sizing: border-box; width: min(100%, 420px); padding: 28px; background: #fff; border: 1px solid #8a97a5; border-radius: 6px; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  form { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+  button { flex: 1 1 140px; min-height: 44px; border: 1px solid #1c4f7c; border-radius: 6px; font: inherit; background: #fff; color: #1c4f7c; cursor: pointer; }
+  button[value="approve"] { background: #1c4f7c; color: #fff; }
+</style>
+<main>
+  <h1>Confirm your payment</h1>
+  <p>This is where your bank would ask you to confirm. It is a sandbox: no money moves.</p>
+  <form method="post">
+    <input type="hidden" name="client_secret" />
+    <input type="hidden" name="return_url" />
+    <button name="answer" value="approve">Approve</button>
+    <button name="answer" value="refuse">Refuse</button>
+  </form>
+</main>
+<script>
+  const asked = new URLSearchParams(location.search);
+  for (const name of ["client_secret", "return_url"]) document.querySelector(`[name=${name}]`).value = asked.get(name);
+</script>
+</html>

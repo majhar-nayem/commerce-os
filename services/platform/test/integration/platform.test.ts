@@ -279,6 +279,32 @@ describe("WF-03 merchants and accounts", () => {
     // Asserting a tenant the principal has no role in gets nothing either.
     expect((await call("GET", "/v1/tenant", { ...adminH, "x-principal-id": globex.tenantID })).status).toBe(403);
   });
+
+  it("a merchant's shop is found by name, while it is open", async () => {
+    const edge = { "x-gateway-token": adminH["x-gateway-token"] as string };
+    const shop = (h: string) => call("GET", `/v1/shops/${h}`, edge);
+    const set = async (body: object) => {
+      const { version } = (await call("GET", `/v1/merchants/${merchantID}`, adminH)).body;
+      return call("PATCH", `/v1/merchants/${merchantID}`, adminH, { version, ...body });
+    };
+    expect((await shop("acme-bd")).status).toBe(404);
+    expect((await set({ shop_handle: "acme-bd" })).body.shop_handle).toBe("acme-bd");
+    expect((await shop("acme-bd")).body).toEqual({ tenant_id: acme.tenantID, merchant_id: merchantID, handle: "acme-bd", name: "Acme Bangladesh", currency: "BDT" });
+    // Another change leaves it, and only the edge may ask.
+    expect((await set({ timezone: "Asia/Dhaka" })).body.shop_handle).toBe("acme-bd");
+    expect((await call("GET", "/v1/shops/acme-bd", {})).status).toBe(401);
+    // One namespace over all tenants.
+    const globexH = await signIn(await token("owner-sub"), "globex");
+    const taken = await call("POST", "/v1/merchants", globexH, { name: "Globex BD", timezone: "Asia/Dhaka", reporting_currency: "BDT", shop_handle: "acme-bd" });
+    expect([taken.status, taken.body.code]).toEqual([409, "shop_handle_taken"]);
+    expect((await set({ shop_handle: "Acme BD" })).status).toBe(400);
+    await set({ status: "suspended" });
+    expect((await shop("acme-bd")).status).toBe(404);
+    await set({ status: "active" });
+    expect((await shop("acme-bd")).status).toBe(200);
+    expect((await set({ shop_handle: null })).body.shop_handle).toBeNull();
+    expect((await shop("acme-bd")).status).toBe(404);
+  });
 });
 
 describe("WF-04 people, roles and keys", () => {

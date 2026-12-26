@@ -86,13 +86,17 @@ SELECT pg_temp.expect_fail('CK-3 nothing is compensated after the pivot',
      WHERE checkout_id = '00000000-0000-7000-8000-000000000c01' AND step = 'reserve_stock'$q$);
 SELECT pg_temp.expect_fail('a completed checkout carries its order',
   $q$UPDATE checkouts SET status = 'completed' WHERE id = '00000000-0000-7000-8000-000000000c01'$q$);
-UPDATE checkouts SET status = 'completed', order_id = '00000000-0000-7000-8000-000000000501',
+SELECT pg_temp.expect_fail('an order number needs an order',
+  $q$UPDATE checkouts SET order_number = 'ORD-1' WHERE id = '00000000-0000-7000-8000-000000000c01'$q$);
+UPDATE checkouts SET status = 'completed', order_id = '00000000-0000-7000-8000-000000000501', order_number = 'ORD-1',
        placed_at = '2000-01-01T00:00:00Z'                              -- ignored: the database stamps it
  WHERE id = '00000000-0000-7000-8000-000000000c01';
 SELECT pg_temp.expect_eq('the placement time is stamped by the database, not the caller',
   (SELECT count(*) FROM checkouts WHERE id = '00000000-0000-7000-8000-000000000c01' AND placed_at > now() - interval '1 minute'), 1);
 SELECT pg_temp.expect_fail('the placement time never changes',
   $q$UPDATE checkouts SET placed_at = now() - interval '1 day' WHERE id = '00000000-0000-7000-8000-000000000c01'$q$);
+SELECT pg_temp.expect_fail('the order number never changes',
+  $q$UPDATE checkouts SET order_number = 'ORD-2' WHERE id = '00000000-0000-7000-8000-000000000c01'$q$);
 SELECT pg_temp.expect_fail('a completed checkout takes no new reservations',
   $q$INSERT INTO checkout_steps (tenant_id, checkout_id, step, idempotency_key, state)
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000c01', 'reserve_promotions',

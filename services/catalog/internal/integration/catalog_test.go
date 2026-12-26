@@ -499,7 +499,7 @@ func TestSearchProjection(t *testing.T) {
 	draft := f.product("linen-trousers", map[string]any{"title": "Linen trousers"})
 	_ = draft
 
-	x := &indexer.Indexer{Index: client, Log: slog.Default()}
+	x := &indexer.Indexer{Index: client, Facts: f.svc.Store, Log: slog.Default()}
 	drain := func(tenant string) {
 		t.Helper()
 		rows, err := f.admin.Query(ctx, `SELECT payload FROM outbox_events WHERE tenant_id = $1 ORDER BY id`, tenant)

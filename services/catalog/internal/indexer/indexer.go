@@ -1,5 +1,5 @@
-// Package indexer projects catalog.products.v1 into the OpenSearch product index (CAT-1: search is a
-// projection, rebuilt from events, never the source of truth). Delivery is at least once and events
+// Package indexer projects the catalog's, pricing's and inventory's events into the OpenSearch product index
+// (CAT-1: search is a projection, rebuilt from events, never the source of truth). Delivery is at least once and events
 // may arrive late or twice; the index's per-source version makes both harmless (product_apply).
 package indexer
 
@@ -22,6 +22,7 @@ import (
 	eventsv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/events/v1"
 	"github.com/majhar-nayem/commerce-os/services/catalog/internal/catalog"
 	"github.com/majhar-nayem/commerce-os/services/catalog/internal/search"
+	"github.com/majhar-nayem/commerce-os/services/catalog/internal/store"
 )
 
 // Index is the part of the search client the indexer writes through.
@@ -156,6 +157,7 @@ func Fields(p *catalogv1.Product) (map[string]any, error) {
 type Indexer struct {
 	Client Client
 	Index  Index
+	Facts  Facts
 	Log    *slog.Logger
 
 	aliases sync.Map // tenants whose read alias exists
@@ -188,27 +190,26 @@ func (x *Indexer) Run(ctx context.Context) {
 }
 
 func (x *Indexer) handle(ctx context.Context, r *kgo.Record) {
-	u, ok, err := Decode(r.Value)
+	eventID, apply, err := x.decode(r)
 	if err != nil {
-		x.Log.Error("skipping malformed event", "partition", r.Partition, "offset", r.Offset, "error", err)
+		x.Log.Error("skipping malformed event", "topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "error", err)
 		return
 	}
-	if !ok {
+	if apply == nil {
 		return
 	}
 	for backoff := 200 * time.Millisecond; ; backoff = min(backoff*2, 30*time.Second) {
-		err := x.Apply(ctx, u)
+		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		var h *search.HTTPError
-		if errors.As(err, &h) && h.Permanent() {
+		if permanent(err) {
 			// Retrying would stall every merchant on this partition behind one event.
-			x.Log.Error("skipping event the index refused", "event_id", u.EventID, "tenant_id", u.TenantID,
-				"product_id", u.ProductID, "partition", r.Partition, "offset", r.Offset, "error", err)
+			x.Log.Error("skipping event that was refused", "event_id", eventID, "topic", r.Topic,
+				"partition", r.Partition, "offset", r.Offset, "error", err)
 			return
 		}
-		x.Log.Warn("indexing failed; retrying", "event_id", u.EventID, "error", err, "backoff", backoff)
+		x.Log.Warn("indexing failed; retrying", "event_id", eventID, "error", err, "backoff", backoff)
 		select {
 		case <-ctx.Done():
 			return
@@ -217,14 +218,56 @@ func (x *Indexer) handle(ctx context.Context, r *kgo.Record) {
 	}
 }
 
-// Apply writes one update, creating the tenant's read alias the first time it sees the tenant.
-func (x *Indexer) Apply(ctx context.Context, u Update) error {
-	if _, ok := x.aliases.Load(u.TenantID); !ok {
-		if err := x.Index.EnsureTenantAlias(ctx, u.TenantID); err != nil {
-			return err
+// decode reads a record by its topic; apply is nil for an event the index does not show.
+func (x *Indexer) decode(r *kgo.Record) (eventID string, apply func(context.Context) error, err error) {
+	switch r.Topic {
+	case PricingTopic:
+		if u, ok, err := DecodePrices(r.Value); err != nil || ok {
+			return u.EventID, func(ctx context.Context) error { return x.ApplyPrices(ctx, u) }, err
 		}
-		x.aliases.Store(u.TenantID, true)
+	case InventoryTopic:
+		if u, ok, err := DecodeStock(r.Value); err != nil || ok {
+			return u.EventID, func(ctx context.Context) error { return x.ApplyStock(ctx, u) }, err
+		}
+	default:
+		if u, ok, err := Decode(r.Value); err != nil || ok {
+			return u.EventID, func(ctx context.Context) error { return x.Apply(ctx, u) }, err
+		}
+	}
+	return "", nil, nil
+}
+
+// permanent reports a refusal that repeating cannot change: of the document by the index, or of a value
+// by the database (SQLSTATE classes 22 and 23).
+func permanent(err error) bool {
+	var h *search.HTTPError
+	if errors.As(err, &h) {
+		return h.Permanent()
+	}
+	state := store.SQLState(err)
+	return strings.HasPrefix(state, "22") || strings.HasPrefix(state, "23")
+}
+
+// Apply writes one catalog update. The product's prices and stock go first, so that a product shown for
+// the first time has them.
+func (x *Indexer) Apply(ctx context.Context, u Update) error {
+	if err := x.showFacts(ctx, u.TenantID, []string{u.ProductID}); err != nil {
+		return err
+	}
+	if err := x.ensureAlias(ctx, u.TenantID); err != nil {
+		return err
 	}
 	_, err := x.Index.Apply(ctx, u.TenantID, u.ProductID, catalog.Source, u.Version, u.Fields, u.At)
 	return err
+}
+
+// ensureAlias creates the tenant's read alias the first time it sees the tenant.
+func (x *Indexer) ensureAlias(ctx context.Context, tenant string) error {
+	if _, ok := x.aliases.Load(tenant); !ok {
+		if err := x.Index.EnsureTenantAlias(ctx, tenant); err != nil {
+			return err
+		}
+		x.aliases.Store(tenant, true)
+	}
+	return nil
 }

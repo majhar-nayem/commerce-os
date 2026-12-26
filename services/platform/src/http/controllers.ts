@@ -147,6 +147,17 @@ export class MerchantController extends TenantController {
   }
 }
 
+/** For the edge: the shop a visitor names, before there is anybody to authorize. */
+@Controller("v1/shops")
+export class ShopController {
+  constructor(@Inject(POOL) private readonly pool: Pool) {}
+
+  @Get(":handle")
+  get(@Param("handle") handle: string) {
+    return tenancy.shopByHandle(this.pool, handle);
+  }
+}
+
 @Controller("v1/accounts")
 export class AccountController extends TenantController {
   @Post(":id/disable")
@@ -274,6 +285,7 @@ export const CONTROLLERS = [
   MeController,
   TenantSettingsController,
   MerchantController,
+  ShopController,
   AccountController,
   UserController,
   RoleBindingController,

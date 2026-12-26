@@ -24,6 +24,7 @@ interface ListRow {
   currency: string;
   prices_include_tax: boolean;
   priority: number;
+  customer_group_id: string | null;
 }
 
 const listView = (l: ListRow) => ({
@@ -35,7 +36,7 @@ const listView = (l: ListRow) => ({
   priority: l.priority,
 });
 
-const LIST_COLUMNS = `id::text, merchant_id::text, name, currency, prices_include_tax, priority`;
+const LIST_COLUMNS = `id::text, merchant_id::text, name, currency, prices_include_tax, priority, customer_group_id::text`;
 
 async function list(tx: Tx, id: string): Promise<ListRow> {
   const res = await tx.query<ListRow>(`SELECT ${LIST_COLUMNS} FROM price_lists WHERE id = $1::uuid`, [id]);
@@ -177,6 +178,8 @@ export async function publishVersion(tx: Tx, p: Principal, versionID: string, b:
       validFrom: E.ts(out.version.validFrom),
       validUntil: E.ts(out.version.validUntil),
       supersededVersionId: out.superseded?.id ?? "",
+      priority: l.priority,
+      customerGroupId: l.customer_group_id ?? "",
       prices: prices.rows.map((r) => ({ variantId: r.variant_id, amountMinor: r.amount_minor, ...(r.compare_at_minor === null ? {} : { compareAtMinor: r.compare_at_minor }) })),
     }),
   ]);

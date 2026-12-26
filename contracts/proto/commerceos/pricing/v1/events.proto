@@ -31,6 +31,10 @@ message PriceListVersionActivated {
   // The published version this one replaced, retired in the same transaction; empty when none.
   string superseded_version_id = 7;
   repeated VariantPrice prices = 8;
+  // Of the lists in force at one moment, the highest priority wins; equal ones by the lower list ID.
+  int32 priority = 9;
+  // Empty when the list is for everybody.
+  string customer_group_id = 10;
 }
 
 // commerceos.pricing.promotion.activated.v1

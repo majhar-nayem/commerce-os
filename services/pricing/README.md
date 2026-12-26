@@ -18,7 +18,8 @@ checkout ──/internal/v1─────► binding quote (stored + hash) ◄�
           └─ reserve ─► redeem (order placed) | release (checkout ended)
                          promotion_redemptions, stored_value_entries
 catalog.products.v1 ──► catalog replica (variants on sale, tax class, weight)
-outbox ──► pricing.v1: version activations, code redemptions, stored-value movements
+outbox ──► pricing.v1: version activations (catalog's search index shows them), code redemptions,
+           stored-value movements
 ```
 
 - **Engine** (`src/engine`): a pure function of its inputs. Prices are exact integers of minor units

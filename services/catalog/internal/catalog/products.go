@@ -2,12 +2,14 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	catalogv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/catalog/v1"
@@ -535,6 +537,56 @@ func (s *Service) PublishedProduct(ctx context.Context, tx store.Tx, merchantID,
 		return nil, notFound("product")
 	}
 	return publicOnly(pr), nil
+}
+
+// MaxVariantLookup bounds one lookup of variants by ID.
+const MaxVariantLookup = 50
+
+// PublishedVariants is what a cart, which holds only variant IDs, shows of them: the active variants of
+// published products of an active merchant. The others are missing from the answer: no longer for sale.
+func (s *Service) PublishedVariants(ctx context.Context, tx store.Tx, merchantID string, ids []string) ([]StorefrontVariantOf, error) {
+	merchant, err := canonical(merchantID, "shop")
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) < 1 || len(ids) > MaxVariantLookup {
+		return nil, invalid("name 1 to %d variants with variant_id", MaxVariantLookup)
+	}
+	wanted := make([]string, len(ids))
+	for i, id := range ids {
+		u, err := uuid.Parse(id)
+		if err != nil {
+			return nil, invalid("variant_id must be a UUID")
+		}
+		wanted[i] = u.String()
+	}
+	if status, err := tx.MerchantStatus(ctx, merchant); err != nil || status != "active" {
+		if err == nil {
+			err = notFound("shop")
+		}
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT v.id::text, v.sku::text, v.option_values, p.handle::text, p.title, p.attributes::text, v.weight_grams,
+		       ARRAY (SELECT o.name FROM product_options o WHERE o.tenant_id = p.tenant_id AND o.product_id = p.id ORDER BY o.position)
+		  FROM variants v JOIN products p ON p.tenant_id = v.tenant_id AND p.id = v.product_id
+		 WHERE v.id = ANY ($1::uuid[]) AND v.merchant_id = $2::uuid AND v.status = 'active' AND p.status = 'published'
+		 ORDER BY v.id`, wanted, merchant)
+	if err != nil {
+		return nil, err
+	}
+	out := []StorefrontVariantOf{} // never null
+	for rows.Next() {
+		var v StorefrontVariantOf
+		var attributes string
+		if err := rows.Scan(&v.ID, &v.SKU, &v.OptionValues, &v.Handle, &v.Title, &attributes, &v.WeightGrams, &v.Options); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		v.Attributes = json.RawMessage(attributes)
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 // publicOnly drops what a shopper must not see: archived variants and their media.

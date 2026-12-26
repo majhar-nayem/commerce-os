@@ -1,7 +1,8 @@
 // The public API: every route a browser or an API key can reach, and the service behind it. A route
 // that is not here does not exist from outside, so a new internal route is private until it is listed.
-// Platform's operator API is left out on purpose, and /v1/authn is the edge's own question.
-export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai"] as const;
+// Platform's operator API is left out on purpose, and /v1/authn is the edge's own question. What a shopper
+// can reach without signing in is in shops.ts.
+export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai", "catalog", "pricing", "inventory", "checkout"] as const;
 export type ServiceName = (typeof SERVICES)[number];
 
 export interface PublicRoute {
@@ -18,7 +19,7 @@ export interface PublicRoute {
   upload?: true;
 }
 
-const TABLE: Record<ServiceName, string> = {
+const TABLE: Partial<Record<ServiceName, string>> = {
   platform: `
     GET   /v1/me
     GET   /v1/tenant
@@ -87,15 +88,75 @@ const TABLE: Record<ServiceName, string> = {
     POST  /v1/investigations/:id/suggestions/:sid/discard
     GET   /v1/ai/settings
     PUT   /v1/ai/settings`,
+  catalog: `
+    GET   /v1/merchants/:id/products
+    POST  /v1/merchants/:id/products
+    GET   /v1/products/:id
+    PATCH /v1/products/:id
+    POST  /v1/products/:id/variants
+    PUT   /v1/products/:id/categories
+    PUT   /v1/products/:id/media
+    POST  /v1/products/:id/publish
+    POST  /v1/products/:id/schedule
+    POST  /v1/products/:id/unpublish
+    POST  /v1/products/:id/archive
+    PATCH /v1/variants/:id
+    POST  /v1/variants/:id/archive
+    POST  /v1/variants/:id/activate
+    GET   /v1/merchants/:id/categories
+    POST  /v1/merchants/:id/categories
+    PATCH /v1/categories/:id`,
+  pricing: `
+    GET   /v1/merchants/:id/price-lists
+    POST  /v1/merchants/:id/price-lists
+    GET   /v1/price-lists/:id
+    POST  /v1/price-lists/:id/versions
+    GET   /v1/price-list-versions/:id
+    PUT   /v1/price-list-versions/:id/prices
+    POST  /v1/price-list-versions/:id/publish
+    GET   /v1/merchants/:id/tax-regions
+    POST  /v1/merchants/:id/tax-regions
+    GET   /v1/tax-regions/:id
+    PATCH /v1/tax-regions/:id
+    POST  /v1/tax-regions/:id/versions
+    GET   /v1/tax-rule-versions/:id
+    POST  /v1/tax-rule-versions/:id/publish
+    GET   /v1/merchants/:id/shipping-zones
+    POST  /v1/merchants/:id/shipping-zones
+    GET   /v1/shipping-zones/:id
+    POST  /v1/shipping-zones/:id/rates
+    POST  /v1/shipping-rates/:id/retire
+    GET   /v1/merchants/:id/promotions
+    POST  /v1/merchants/:id/promotions
+    GET   /v1/promotions/:id
+    POST  /v1/promotions/:id/versions
+    GET   /v1/promotion-versions/:id
+    POST  /v1/promotion-versions/:id/publish
+    POST  /v1/promotion-versions/:id/retire
+    GET   /v1/promotions/:id/codes
+    POST  /v1/promotions/:id/codes
+    POST  /v1/promotion-codes/:id/disable`,
+  inventory: `
+    GET   /v1/merchants/:id/locations
+    POST  /v1/merchants/:id/locations
+    PATCH /v1/locations/:id
+    GET   /v1/merchants/:id/stock-items
+    POST  /v1/merchants/:id/stock-items
+    GET   /v1/stock-items/:id
+    PATCH /v1/stock-items/:id
+    GET   /v1/stock-items/:id/movements
+    POST  /v1/stock-items/:id/movements
+    POST  /v1/merchants/:id/transfers`,
 };
 
 export const ROUTES: readonly PublicRoute[] = [
   { service: "platform", method: "POST", path: "/v1/invitations/accept", as: "token" },
   { service: "ingestion", method: "POST", path: "/v1/imports", upload: true },
   ...SERVICES.flatMap((service) =>
-    TABLE[service]
+    (TABLE[service] ?? "")
       .trim()
       .split("\n")
+      .filter((line) => line !== "")
       .map((line): PublicRoute => {
         const [method, path] = line.trim().split(/\s+/) as [PublicRoute["method"], string];
         return { service, method, path };

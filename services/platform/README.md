@@ -61,6 +61,7 @@ bodies, minor units as integers or decimal strings, optimistic `version`, RFC 94
 | `GET`, `PATCH /v1/tenant` | tolerance ceilings, rule approval, retention | any role / tenant admin |
 | `GET /v1/me` | the caller, their tenant and the roles they hold | anyone signed in |
 | `POST`, `GET /v1/merchants`, `GET`, `PATCH /v1/merchants/{id}` | approval thresholds are set by a tenant admin only | tenant admin / any role on it / its admin |
+| `GET /v1/shops/{handle}` | the merchant behind a shop's handle (`shop_handle` of a merchant): ids, name and currency; 404 unless it is active | the edge (gateway token) |
 | `GET /v1/merchants/{id}/members` | who holds a role on it: id, name and roles, no e-mail address | any role on it |
 | `POST`, `GET /v1/merchants/{id}/accounts`, `POST /v1/accounts/{id}/disable` / `enable` | | admin or integrator of the merchant |
 | `POST`, `GET /v1/users`, `POST /v1/users/{id}/invitation`, `POST /v1/users/{id}/disable` | disable revokes every binding | tenant admin |
@@ -93,6 +94,8 @@ docker build -f services/platform/Dockerfile -t commerceos/platform .
 
 ## Open
 
+- A shop handle that was given up is free for any tenant at once. A storefront or a link still using it
+  would open the other shop: reserve given-up handles for a while before offering this to strangers.
 - Customers and erasure (S8) come in a later platform change.
 - Mapping identity-provider groups to roles, time-boxed grants and an auditor role (read the audit
   log without admin).

@@ -94,6 +94,20 @@ export declare type PriceListVersionActivated = Message<"commerceos.pricing.v1.P
    * @generated from field: repeated commerceos.pricing.v1.VariantPrice prices = 8;
    */
   prices: VariantPrice[];
+
+  /**
+   * Of the lists in force at one moment, the highest priority wins; equal ones by the lower list ID.
+   *
+   * @generated from field: int32 priority = 9;
+   */
+  priority: number;
+
+  /**
+   * Empty when the list is for everybody.
+   *
+   * @generated from field: string customer_group_id = 10;
+   */
+  customerGroupId: string;
 };
 
 /**

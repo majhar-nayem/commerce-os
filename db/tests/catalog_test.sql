@@ -112,6 +112,30 @@ SELECT pg_temp.expect_eq('the scheduler joins due products to their merchant',
 SELECT pg_temp.expect_fail('the scheduler reads nothing else', $q$SELECT title FROM products$q$);
 RESET ROLE;
 
+-- What the search index shows of pricing and inventory (0003).
+SET ROLE app_rw;
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+INSERT INTO replica_price_list_versions (tenant_id, id, price_list_id, merchant_id, currency, priority, valid_from) VALUES
+  ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000b01', '00000000-0000-7000-8000-000000000b00', '00000000-0000-7000-8000-0000000000a1', 'BDT', 0, now());
+INSERT INTO replica_prices VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000b01', '00000000-0000-7000-8000-000000000f11', 900);
+INSERT INTO replica_stock_levels VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000b02', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000f11', 3, 1);
+INSERT INTO product_fact_versions VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000f01', 1);
+SELECT pg_temp.expect_fail('a price is not negative',
+  $q$INSERT INTO replica_prices VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000b01', '00000000-0000-7000-8000-000000000f12', -1)$q$);
+SELECT pg_temp.expect_fail('a fact cannot be written for another tenant',
+  $q$INSERT INTO replica_stock_levels VALUES ('00000000-0000-7000-8000-00000000000b', '00000000-0000-7000-8000-000000000b03', '00000000-0000-7000-8000-0000000000a1',
+     '00000000-0000-7000-8000-000000000f11', 3, 1)$q$);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
+SELECT pg_temp.expect_eq('tenant B sees no prices or stock', (SELECT count(*) FROM replica_price_list_versions) + (SELECT count(*) FROM replica_prices)
+  + (SELECT count(*) FROM replica_stock_levels) + (SELECT count(*) FROM product_fact_versions), 0);
+RESET app.tenant_id;
+SET ROLE svc_maintenance;
+SELECT pg_temp.expect_eq('the clock finds started windows across tenants',
+  (SELECT count(*) FROM replica_price_list_versions WHERE NOT superseded AND NOT in_force AND valid_from <= now()), 1);
+SELECT pg_temp.expect_fail('the clock reads no prices', $q$SELECT amount_minor FROM replica_prices$q$);
+SELECT pg_temp.expect_fail('nor whose list it is', $q$SELECT merchant_id FROM replica_price_list_versions$q$);
+RESET ROLE;
+
 SELECT pg_temp.expect_fail('import must account for every row',
   $q$INSERT INTO import_jobs (tenant_id, merchant_id, file_sha256, mapping, status, rows_total, rows_created, requested_by)
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000a1', sha256('f'), '{}',

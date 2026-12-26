@@ -78,6 +78,17 @@ type StorefrontMedia struct {
 	AltText     string `json:"alt_text"`
 }
 
+// StorefrontVariantOf is a variant with what a cart shows of its product.
+type StorefrontVariantOf struct {
+	StorefrontVariant
+	Options    []string        `json:"options"`
+	Handle     string          `json:"handle"`
+	Title      string          `json:"title"`
+	Attributes json.RawMessage `json:"attributes"`
+	// For the delivery options that fit the parcel; null when the merchant gave none.
+	WeightGrams *int64 `json:"weight_grams"`
+}
+
 // StorefrontPath is a category the product is filed in.
 type StorefrontPath struct {
 	Path string `json:"path"`
