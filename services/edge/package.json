@@ -1,0 +1,33 @@
+{
+  "name": "@commerceos/edge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CommerceOS edge: signs people in, asks platform who is calling, and forwards the public API to the services.",
+  "type": "module",
+  "main": "dist/main.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "vitest run test/unit",
+    "test:integration": "vitest run test/integration",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.6",
+    "@fastify/static": "11.0.0",
+    "fastify": "5.12.10",
+    "openid-client": "6.9.1",
+    "pino": "10.4.0",
+    "redis": "6.4.0",
+    "undici": "8.14.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "jose": "6.3.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}
