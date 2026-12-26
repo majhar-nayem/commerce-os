@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -86,7 +87,9 @@ def test_scrub() -> None:
 
 
 def http_reader(handler: Any) -> HttpReader:
-    e: dict[str, Any] = {n: Endpoint(f"http://{n}", f"token-{n}") for n in ("exceptions", "recon", "orders", "payments", "support")}
+    e: dict[str, Any] = {
+        n: Endpoint(f"http://{n}", f"token-{n}") for n in ("exceptions", "recon", "ingestion", "orders", "payments", "support")
+    }
     return HttpReader(httpx.AsyncClient(transport=httpx.MockTransport(handler)), **e)
 
 
@@ -167,6 +170,7 @@ async def test_every_tool_reads_the_neighbours_shapes() -> None:
     calls: list[tuple[str, dict[str, str]]] = [
         ("get_run", {"run_id": w.RUN}),
         ("get_run_item", {"run_id": w.RUN, "record_id": w.CAPTURE}),
+        ("get_record", {"record_id": w.CAPTURE}),
         ("list_run_items", {"run_id": w.RUN, "outcome": "unmatched"}),
         ("get_payout_decomposition", {"run_id": w.RUN, "payout_id": w.PAYOUT}),
         ("get_order", {"order_id": w.ORDER}),
@@ -218,6 +222,138 @@ async def test_other_merchants_and_scopes_do_not_exist() -> None:
     assert (await t.call("list_run_items", {"run_id": w.RUN, "outcome": "unmatched"})).error == "not_found"
     assert (await t.call("get_payout_decomposition", {"run_id": w.RUN, "payout_id": w.PAYOUT})).error == "not_found"
     assert {name for name, _ in world.reads} == {"order", "run"}
+
+
+def test_the_outcomes_a_model_may_ask_for_are_recons() -> None:
+    go = (Path(__file__).parents[4] / "libs/go/recon/result.go").read_text()
+    recons = set(re.findall(r'Outcome\w+\s+= "(\w+)"', go))
+    listed = next(s for s in INVESTIGATION_TOOLS if s.name == "list_run_items").schema()["properties"]
+    assert isinstance(listed, dict)
+    assert set(listed["outcome"]["enum"]) == recons
+
+
+def fields(res: Any, kind: str) -> dict[str, str]:
+    return {f.field: f.value for f in res.facts if f.kind == kind}
+
+
+async def test_a_run_item_says_why() -> None:
+    t = toolbox(w.World(), w.RUN, w.CAPTURE)
+    out = await t.call("get_run_item", {"run_id": w.RUN, "record_id": w.CAPTURE})
+    assert out.result is not None
+    why = fields(out.result, "decision_trace")
+    assert why == {
+        "explains_record_id": w.CAPTURE, "reason": "candidates_rejected", "matched_with": "0", "candidate_1_record_id": w.IMPORTED,
+        "candidate_1_failed_check": "amount_tolerance", "candidate_1_amount_gap": "5050", "candidate_1_time_apart": "7",
+    }  # fmt: skip
+    assert fields(out.result, "order")["amount"] == "130100"  # what it was compared with
+    assert [q.text for q in out.result.quotes] == ["capture_to_order"]  # a person named the rule: not a fact
+    t._ledger.record(1, out.result)
+    assert t._ledger.knows(w.IMPORTED)
+
+
+async def test_a_gap_that_was_never_computed_is_not_a_fact() -> None:
+    trace = w.trace()
+    del trace["detail"]["candidates"][0]["amount_gap_minor"]
+    out = await toolbox(w.World(trace=trace), w.RUN, w.CAPTURE).call("get_run_item", {"run_id": w.RUN, "record_id": w.CAPTURE})
+    assert out.result is not None
+    why = fields(out.result, "decision_trace")
+    assert "candidate_1_amount_gap" not in why
+    assert why["candidate_1_failed_check"] == "amount_tolerance"
+
+
+async def test_a_tender_brings_its_sums_and_an_excluded_record_no_reason() -> None:
+    sums = {"captured_minor": 7000, "captures_seen_minor": 5000, "refunded_minor": 0, "refunds_seen_minor": 0}
+    args = {"run_id": w.RUN, "record_id": w.CAPTURE}
+    out = await toolbox(w.World(trace=w.trace(detail={"tender": sums})), w.RUN, w.CAPTURE).call("get_run_item", args)
+    assert out.result is not None
+    why = fields(out.result, "decision_trace")
+    assert (why["captured"], why["captures_seen"], why["refunded"], why["refunds_seen"]) == ("7000", "5000", "0", "0")
+    odd = w.World(trace=w.trace(detail={"tender": {"note": 5}}))
+    assert (await toolbox(odd, w.RUN, w.CAPTURE).call("get_run_item", args)).error == "malformed_answer"
+    out = await toolbox(w.World(trace=None), w.RUN, w.CAPTURE).call("get_run_item", args)
+    assert out.result is not None
+    assert not fields(out.result, "decision_trace")
+
+
+async def test_an_imported_record_keeps_names_back() -> None:
+    out = await toolbox(w.World(), w.CAPTURE).call("get_record", {"record_id": w.CAPTURE})
+    assert out.result is not None
+    got = fields(out.result, "provider_transaction")
+    assert (got["amount"], got["fee"], got["net"], got["kind"], got["is_latest_revision"]) == (
+        "125050",
+        "-3000",
+        "122050",
+        "capture",
+        "yes",
+    )
+    day = next(f for f in out.result.facts if f.field == "settlement_date")
+    assert day.shown() == "2026-12-03"  # a day, not a moment in UTC
+    assert "Rahim" not in json.dumps(out.result.view())
+    assert [q.text for q in out.result.quotes] == ["ch_synthetic", "po_1", "COS-1"]
+
+    line = {
+        "booked_date": "2026-12-04",
+        "amount_minor": "97000",
+        "description": "to Rahim",
+        "counterparty_name": "Rahim",
+        "bank_reference": "b 1",
+    }
+    bank = w.record(kind="bank_statement_line", identity="synthetic", external_id="syn_ab", bank_statement_line=line)
+    out = await toolbox(w.World(record=bank | {"current_revision": 2}), w.CAPTURE).call("get_record", {"record_id": w.CAPTURE})
+    assert out.result is not None
+    got = fields(out.result, "bank_statement_line")
+    assert (got["amount"], got["booked_date"], got["is_latest_revision"]) == ("97000", "2026-12-04", "no")
+    assert [q.text for q in out.result.quotes] == ["b 1"]
+    assert "Rahim" not in json.dumps(out.result.view())
+
+    payout = {"initiated_at": w.AT, "amount_minor": "-480000", "status": "paid", "arrival_date": None, "reported_member_count": 4}
+    out = await toolbox(w.World(record=w.record(kind="payout", payout=payout)), w.CAPTURE).call("get_record", {"record_id": w.CAPTURE})
+    assert out.result is not None
+    got = fields(out.result, "payout")
+    assert (got["amount"], got["status"], got["reported_members"]) == ("-480000", "paid", "4")
+    assert "arrival_date" not in got
+
+
+async def test_an_imported_order_does_not_open_its_payment() -> None:
+    tender = {"id": w.TENDER, "tender_index": 1, "kind": "provider", "provider_account_id": w.uid(0x31), "payment_intent_id": w.INTENT}
+    tender |= {"amount_minor": "7000", "captured_minor": "5000", "refunded_minor": "0"}
+    order = {"ordered_at": w.AT, "amount_minor": "7000", "merchant_status": "placed", "tenders": [tender]}
+    body = w.record(w.IMPORTED, kind="order", external_id="COS-1", order=order) | {"tender_id": w.TENDER}
+    t = toolbox(w.World(record=body), w.TENDER)
+    out = await t.call("get_record", {"record_id": w.TENDER})
+    assert out.result is not None
+    got = fields(out.result, "order_tender")
+    assert (got["in_order_record_id"], got["captured"], got["payment_intent_id"]) == (w.IMPORTED, "5000", w.INTENT)
+    assert (got["tender_amount"], out.result.truncated) == ("7000", False)
+    t._ledger.record(1, out.result)
+    assert (await t.call("get_payment", {"payment_intent_id": w.INTENT})).error == "order_not_read"
+
+    # recon's figure for a tender is another one, so it has another name.
+    item = w.item(w.TENDER, kind="order_tender", amount_minor=5000)
+    out = await toolbox(w.World(items=[item]), w.RUN, w.TENDER).call("get_run_item", {"run_id": w.RUN, "record_id": w.TENDER})
+    assert out.result is not None
+    assert fields(out.result, "order_tender")["captured_less_refunded"] == "5000"
+    assert "amount" not in fields(out.result, "order_tender")
+    revision = next(f for f in out.result.facts if (f.record_id, f.field) == (w.TENDER, "revision"))
+    assert revision.shown() == "1"
+
+    order["tenders"] = [tender | {"id": w.uid(0x700 + i)} for i in range(12)] + [tender]
+    out = await toolbox(w.World(record=body), w.TENDER).call("get_record", {"record_id": w.TENDER})
+    assert out.result is not None
+    assert out.result.truncated
+    assert w.TENDER in {f.record_id for f in out.result.facts}
+
+
+async def test_only_the_record_asked_for_of_this_merchant() -> None:
+    ask = {"record_id": w.CAPTURE}
+    foreign = w.World(record=w.record(merchant_id=w.OTHER_MERCHANT))
+    assert (await toolbox(foreign, w.CAPTURE).call("get_record", ask)).error == "not_found"
+    assert (await toolbox(w.World(record=w.record(w.STRANGER)), w.CAPTURE).call("get_record", ask)).error == "malformed_answer"
+    assert (await toolbox(w.World(record=w.record(kind="run")), w.CAPTURE).call("get_record", ask)).error == "malformed_answer"
+    for day in ("2026-13-01", "20261201", "yesterday", 5):
+        body = w.record()
+        body["record"]["provider_transaction"]["settlement_date"] = day
+        assert (await toolbox(w.World(record=body), w.CAPTURE).call("get_record", ask)).error == "malformed_answer"
 
 
 @pytest.mark.parametrize("tool", ["get_payment", "get_payment_activity"])

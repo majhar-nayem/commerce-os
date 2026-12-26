@@ -31,6 +31,7 @@ class Config:
     service_token: str = field(repr=False)
     exceptions: Endpoint = field(repr=False)
     recon: Endpoint = field(repr=False)
+    ingestion: Endpoint = field(repr=False)
     orders: Endpoint = field(repr=False)
     payments: Endpoint = field(repr=False)
     support: Endpoint = field(repr=False)
@@ -124,6 +125,7 @@ def load(env: Mapping[str, str] = os.environ) -> Config:
         service_token=service,
         exceptions=endpoint("EXCEPTIONS"),
         recon=endpoint("RECON"),
+        ingestion=endpoint("INGESTION"),
         orders=endpoint("ORDERS"),
         payments=endpoint("PAYMENTS"),
         support=endpoint("SUPPORT"),

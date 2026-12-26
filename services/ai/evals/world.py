@@ -15,6 +15,8 @@ def uid(n: int) -> str:
 TENANT, MERCHANT, USER, OTHER_MERCHANT = uid(0xA), uid(0xA1), uid(0xC1), uid(0xB1)
 EXCEPTION, SCOPE, RUN, CAPTURE = uid(0xE1), uid(0x51), uid(0x61), uid(0x71)
 PAYOUT, ORDER, INTENT, TICKET, REFUND = uid(0x81), uid(0x91), uid(0xD1), uid(0xF1), uid(0xD2)
+IMPORTED, TENDER = uid(0x92), uid(0x93)
+"""An order as reconciliation knows it, and one of its tenders."""
 STRANGER = uid(0xFFF)
 """An ID that exists nowhere, for text that tries to point at it."""
 
@@ -42,6 +44,33 @@ def run(**over: Any) -> dict[str, Any]:
 def item(record_id: str = CAPTURE, **over: Any) -> dict[str, Any]:
     i = {"record_id": record_id, "revision": 1, "kind": "provider_transaction", "account_id": uid(0x31), "outcome": "unmatched"}
     return i | {"amount_minor": 125050, "currency": "BDT", "variance_minor": 0, "age_days": 9} | over
+
+
+def trace(record_id: str = CAPTURE, **over: Any) -> dict[str, Any]:
+    t = {"id": uid(0x7F), "subject_record_id": record_id, "rule_key": "capture_to_order", "reason": "candidates_rejected"}
+    candidate = {
+        "record_id": IMPORTED,
+        "rule_key": "capture_to_order",
+        "amount_gap_minor": 5050,
+        "date_gap_hours": 7,
+        "failed": "amount_tolerance",
+    }
+    return t | {"detail": {"candidates": [candidate]}} | over
+
+
+def record(record_id: str = CAPTURE, **over: Any) -> dict[str, Any]:
+    r: dict[str, Any] = {
+        "id": record_id,
+        "kind": "provider_transaction",
+        "merchant_id": MERCHANT,
+        "account_id": uid(0x31),
+        "external_id": "ch_synthetic",
+    }
+    r |= {"identity": "provider", "revision": 1, "currency": "BDT", "import_id": uid(0x41), "ingested_at": AT}
+    txn = {"occurred_at": AT, "kind": "capture", "amount_minor": "125050", "fee_minor": "-3000", "net_minor": "122050"}
+    txn |= {"settlement_date": "2026-12-03", "payout_external_id": "po_1", "order_reference": "COS-1", "description": "Rahim Uddin"}
+    revision = {"revision": 1, "record_id": record_id, "import_id": uid(0x41), "ingested_at": AT}
+    return {"record": r | {"provider_transaction": txn} | over, "current_revision": 1, "revisions": [revision]}
 
 
 def decomposition(**over: Any) -> dict[str, Any]:
@@ -94,8 +123,8 @@ class World:
 
     def __init__(self, **bodies: Any) -> None:
         self.bodies: dict[str, Any] = {
-            "exception": exception(), "run": run(), "items": [item()], "decompositions": [decomposition()], "order": order(),
-            "payment": payment(), "activity": activity(), "thread": thread(),
+            "exception": exception(), "run": run(), "items": [item()], "trace": trace(), "record": record(),
+            "decompositions": [decomposition()], "order": order(), "payment": payment(), "activity": activity(), "thread": thread(),
         } | bodies  # fmt: skip
         self.down: set[str] = set()
         self.denied: set[str] = set()
@@ -124,6 +153,18 @@ class World:
         found = [i for i in self._get("items", s) if i["record_id"] > after and outcome in ("", i["outcome"])]
         found.sort(key=lambda i: i["record_id"])
         return {"items": found[:limit], "next_after": found[limit - 1]["record_id"] if len(found) > limit else None}
+
+    async def run_item(self, s: Scope, run_id: str, record_id: str) -> object:
+        items = {i["record_id"]: i for i in self._get("items", s)}
+        if record_id not in items:
+            raise NotFound("item")
+        t = self.bodies["trace"] and copy.deepcopy(self.bodies["trace"]) | {"subject_record_id": record_id}
+        near = [c["record_id"] for c in (t or {"detail": {}})["detail"].get("candidates", [])]
+        body = {"rule_set_version_id": uid(0x55), "item": items[record_id], "counterpart_count": 0}
+        return body | {"compared": [items.get(i) or item(i, kind="order", amount_minor=130100) for i in near]} | ({"trace": t} if t else {})
+
+    async def record(self, s: Scope, record_id: str) -> object:
+        return self._get("record", s)
 
     async def decompositions(self, s: Scope, run_id: str) -> object:
         return {"payout_decompositions": self._get("decompositions", s)}

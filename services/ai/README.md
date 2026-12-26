@@ -11,7 +11,7 @@ Messages API only.
 ## How it fits together
 
 ```
-console ──/v1──► ask, read, discard, settings          exceptions, recon, orders ◄─ read as the person who asked
+console ──/v1──► ask, read, discard, settings          exceptions, recon, ingestion, orders ◄─ read as the person who asked
 support ──/internal/v1──► classify, summarise, draft   payments, support ◄───────── read as the service `ai`
                                   │
 worker ──► claims an investigation ──► loop: model ⇄ read-only tools ──► verifier ──► shown, or withheld
@@ -22,7 +22,7 @@ exceptions.v1 ──► a person proposed a resolution from a suggestion: it is 
 - **The loop** (`src/ai_service/engine.py`). Bounded in steps, tool calls, tokens, time and cost. Before a
   request goes out, the most it can cost must still fit the limit. A request with an unknown outcome is
   charged at that maximum.
-- **The tools** (`tools.py`, `clients.py`). Seven reads, and a client that can only GET. A tool takes only
+- **The tools** (`tools.py`, `clients.py`). Eight reads, and a client that can only GET. A tool takes only
   IDs that a service returned earlier in the same investigation. Tenant, merchant and person come from the
   request, and no tool has a parameter for them. The person's role is checked again before every read.
 - **Payments** checks the service, tenant and merchant, but not the person. So a payment is read only when its
@@ -108,7 +108,7 @@ read may overrun it.
 | `AI_DATABASE_URL` / `AI_MAINT_DATABASE_URL` | logins in `app_rw` and `svc_maintenance` |
 | `AI_KAFKA_BROKERS` | empty: accepted suggestions are not recorded |
 | `AI_GATEWAY_TOKEN` / `AI_SERVICE_TOKEN` | at least 32 characters, different |
-| `AI_{EXCEPTIONS,RECON,ORDERS,PAYMENTS,SUPPORT}_URL` / `_TOKEN` | the services it reads |
+| `AI_{EXCEPTIONS,RECON,INGESTION,ORDERS,PAYMENTS,SUPPORT}_URL` / `_TOKEN` | the services it reads |
 | `AI_PROVIDER` | `anthropic` or `fake`; no default |
 | `AI_ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_EFFORT` | `claude-opus-5-6` (default) or `claude-sonnet-5-6`; effort `medium` |
 | `AI_{INVESTIGATION,SUPPORT}_MAX_STEPS`, `_MAX_TOOL_CALLS`, `_MAX_OUTPUT_TOKENS`, `_MAX_TOKENS`, `_TIMEOUT`, `_MAX_COST_MICRO_USD` | limits; 8 steps, 90s and 1 USD for an investigation, 4 steps, 30s and 0.50 USD for support **[TARGET]** |
@@ -163,8 +163,11 @@ reviewers: not measured.
   against a fake of the other.
 - **Customers' names and addresses reach the model provider** when they typed them in a ticket. Decide on that
   before live use.
-- **Missing reads:** recon has no route for a decision trace, and ingestion none for a single record, so the
-  model sees neither.
+- **From a tender to the store's order.** Ingestion knows an order of the store by its number only, so the model
+  can read the tender but not go on to the order and its payment.
+- **Descriptions and counterparty names are not read** from imported records: they often name a customer. A reason
+  that stands only there is missed. References are quoted, and only card numbers and email addresses are removed
+  from them, so a name or phone number that somebody put in a reference does reach the model provider.
 - **No events.** The service has no contract of its own, so it publishes nothing, also not to the audit log.
 - **Not built:** embeddings, semantic search, recommendations, product descriptions, questions in plain
   language (WF-16 A1), help-centre articles as a source for drafts, and recording an accepted support

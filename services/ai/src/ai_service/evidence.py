@@ -11,7 +11,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 
 from . import money
@@ -36,6 +36,8 @@ class EvidenceError(ValueError):
 class FactType(StrEnum):
     MONEY = "money"
     TIME = "time"
+    DATE = "date"
+    """A calendar day of the account, with no time zone: never shown as a moment."""
     COUNT = "count"
     CODE = "code"
     ID = "id"
@@ -48,9 +50,9 @@ class Fact:
     field: str
     type: FactType
     value: str
-    """Minor units, an RFC 3339 time in UTC, a whole number, a code or a UUID."""
+    """Minor units, an RFC 3339 time in UTC, a date, a whole number, a code or a UUID."""
     unit: str = ""
-    """The currency of an amount, or what a count counts."""
+    """The currency of an amount, or what a count counts; empty for a plain number such as a revision."""
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -63,7 +65,7 @@ class Fact:
             case FactType.TIME:
                 return datetime.fromisoformat(self.value).strftime("%Y-%m-%d %H:%M UTC")
             case FactType.COUNT:
-                return f"{self.value} {self.unit if self.value != '1' else self.unit.removesuffix('s')}"
+                return f"{self.value} {self.unit if self.value != '1' else self.unit.removesuffix('s')}".rstrip()
             case _:
                 return self.value
 
@@ -146,6 +148,17 @@ class Record:
         if at is None or at.tzinfo is None:
             raise EvidenceError(f"{name} is not a time")
         return self._add(name, FactType.TIME, at.astimezone(UTC).isoformat(timespec="seconds"))
+
+    def date(self, name: str, value: object) -> Record:
+        if value is None:
+            return self
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value, re.ASCII):
+            raise EvidenceError(f"{name} is not a date")
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            raise EvidenceError(f"{name} is not a date") from None
+        return self._add(name, FactType.DATE, value)
 
 
 def uuid(value: object) -> str:

@@ -78,6 +78,7 @@ async def serve(cfg: config.Config) -> None:
         client,
         exceptions=cfg.exceptions,
         recon=cfg.recon,
+        ingestion=cfg.ingestion,
         orders=cfg.orders,
         payments=cfg.payments,
         support=cfg.support,

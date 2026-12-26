@@ -16,7 +16,6 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -26,6 +25,9 @@ from .evidence import KINDS, UUID_RE, EvidenceError, Ledger, Quote, Record, Tool
 log = logging.getLogger(__name__)
 
 MAX_LIST = 50
+MAX_CANDIDATES = 5
+MAX_TENDERS = 10
+_TENDER_SUMS = frozenset({"captured_minor", "captures_seen_minor", "refunded_minor", "refunds_seen_minor"})
 _UUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 _PLAIN_CODE = re.compile(r"[a-z][a-z_]{0,63}", re.ASCII)
 
@@ -42,8 +44,12 @@ class RunItemArgs(RunArgs):
     record_id: str = Field(pattern=_UUID)
 
 
+class RecordArgs(_Args):
+    record_id: str = Field(pattern=_UUID)
+
+
 class RunItemsArgs(RunArgs):
-    outcome: Literal["matched", "variance", "proposed", "unmatched", "duplicate", "excluded"]
+    outcome: Literal["matched", "matched_with_variance", "proposed", "unmatched", "duplicate", "excluded"]
 
 
 class PayoutArgs(RunArgs):
@@ -77,9 +83,23 @@ class ToolSpec:
 
 RECON_TOOLS = (
     ToolSpec("get_run", "Read one reconciliation run: its status, times and how many records had each outcome.", RunArgs),
-    ToolSpec("get_run_item", "Read how one record came out of a run: outcome, amount, variance, age and match group.", RunItemArgs),
+    ToolSpec(
+        "get_run_item",
+        "Read how one record came out of a run and why: outcome, amount, reason, and the records it was matched or compared "
+        "with. A candidate without a failed check fitted, but went to another record; "
+        "an amount gap is as the matching rule compared the two.",
+        RunItemArgs,
+    ),
     ToolSpec("list_run_items", f"List up to {MAX_LIST} records of a run with one outcome, e.g. to look for a counterpart.", RunItemsArgs),
     ToolSpec("get_payout_decomposition", "Read what a payout is made of in a run: components, their sum and the residual.", PayoutArgs),
+)
+RECORD_TOOLS = (
+    ToolSpec(
+        "get_record",
+        "Read a record as it was imported (order, provider transaction, payout or bank line): amounts, dates, status and references. "
+        "A tender is read with the newest revision of its order, which can be later than the revision a run decided on.",
+        RecordArgs,
+    ),
 )
 COMMERCE_TOOLS = (
     ToolSpec("get_order", "Read an order placed in the store: totals, tenders, captures and refunds.", OrderArgs),
@@ -88,7 +108,7 @@ COMMERCE_TOOLS = (
         "get_payment_activity", "Read the captures and refunds of a payment of an order you have read, each with its status.", PaymentArgs
     ),
 )
-INVESTIGATION_TOOLS = RECON_TOOLS + COMMERCE_TOOLS
+INVESTIGATION_TOOLS = RECON_TOOLS + RECORD_TOOLS + COMMERCE_TOOLS
 SUPPORT_TOOLS = COMMERCE_TOOLS
 
 
@@ -283,17 +303,49 @@ class Toolbox:
         if it.get("kind") not in KINDS:
             return None
         rec = Record(str(it["kind"]), it.get("record_id")).code("outcome", it.get("outcome"))
-        rec.money("amount", it.get("amount_minor"), it.get("currency")).money("variance", it.get("variance_minor"), it.get("currency"))
+        rec.count("revision", it.get("revision"), "")
+        # What recon matches of a tender is what should have moved by now, not what the customer agreed to pay.
+        name = "captured_less_refunded" if rec.kind == "order_tender" else "amount"
+        rec.money(name, it.get("amount_minor"), it.get("currency")).money("variance", it.get("variance_minor"), it.get("currency"))
         return rec.count("age", it.get("age_days"), "days").link("group_id", it.get("group_id")).link("account_id", it.get("account_id"))
 
     async def _get_run_item(self, run_id: str, record_id: str) -> ToolResult:
         await self._in_scope(run_id)
-        # recon pages by record ID and has no route for one: start just below it and read one.
-        before = str(UUID(int=UUID(record_id).int - 1)) if UUID(record_id).int else ""
-        items = _list(_obj(await self._reader.run_items(self._scope, run_id, outcome="", after=before, limit=1)).get("items") or [])
-        if not items or items[0].get("record_id") != record_id or (rec := self._item(items[0])) is None:
-            raise NotFound("not in this run")
-        return result(f"recon:run/{run_id}/item/{record_id}", [rec])
+        body = _obj(await self._reader.run_item(self._scope, run_id, record_id))
+        it = _obj(body.get("item"))
+        rec = self._item(it)
+        if rec is None or rec.id != record_id:
+            raise EvidenceError("another record came back")
+        records, quotes = [rec], list[Quote]()
+        cur, trace = it.get("currency"), body.get("trace")
+        compared = _list(body.get("compared"))
+        matched = body.get("counterpart_count")
+        if trace is not None:
+            t = _obj(trace)
+            detail = _obj(t.get("detail"))
+            why = Record("decision_trace", t.get("id")).link("explains_record_id", t.get("subject_record_id"))
+            why.code("reason", t.get("reason")).count("matched_with", matched, "records")
+            if detail.get("tolerance_minor") is not None:
+                why.money("tolerance", detail["tolerance_minor"], cur)
+            if detail.get("tender") is not None:
+                for name, minor in _obj(detail["tender"]).items():
+                    if name not in _TENDER_SUMS:
+                        raise EvidenceError("an unknown sum")
+                    why.money(name.removesuffix("_minor"), minor, cur)
+            for i, c in enumerate(_list(detail.get("candidates") or [])[:MAX_CANDIDATES], 1):
+                why.link(f"candidate_{i}_record_id", c.get("record_id")).code(f"candidate_{i}_failed_check", c.get("failed"))
+                if c.get("amount_gap_minor") is not None:  # recon leaves it out where it compared no amounts
+                    why.money(f"candidate_{i}_amount_gap", c["amount_gap_minor"], cur)
+                why.count(f"candidate_{i}_time_apart", c.get("date_gap_hours"), "hours")
+            # A person in the tenant named the rule, so its name is their text.
+            if isinstance(t.get("rule_key"), str) and t["rule_key"]:
+                quotes.append(Quote("name of the matching rule", scrub(t["rule_key"], 100)))
+            records.append(why)
+        if (group := body.get("group")) is not None and _obj(group).get("directive_id"):
+            rec.code("matched_by", "decision_of_a_person")
+        records += [r for x in compared[:MAX_LIST] if x.get("record_id") != record_id and (r := self._item(x)) is not None]
+        more = len(compared) > MAX_LIST or (isinstance(matched, int) and matched > len(compared))
+        return result(f"recon:run/{run_id}/item/{record_id}", records, quotes, truncated=more)
 
     async def _list_run_items(self, run_id: str, outcome: str) -> ToolResult:
         await self._in_scope(run_id)
@@ -317,6 +369,73 @@ class Toolbox:
                 raise EvidenceError("component is not a code")
             rec.money(f"component_{name}", c.get("amount_minor"), cur).count(f"component_{name}_records", c.get("record_count"), "records")
         return result(f"recon:run/{run_id}/payout/{payout_id}", [rec])
+
+    # --------------------------------------------------------------------------------- ingestion
+
+    async def _get_record(self, record_id: str) -> ToolResult:
+        """The canonical record. Descriptions and counterparty names stay behind: they often name a customer."""
+        body = _obj(await self._reader.record(self._scope, record_id))
+        r = _obj(body.get("record"))
+        if r.get("merchant_id") != self._scope.merchant_id:
+            raise NotFound("a record of another merchant")
+        tender_id = body.get("tender_id")
+        kind, cur = r.get("kind"), r.get("currency")
+        rec = Record(str(kind), r.get("id"))
+        if record_id not in (rec.id, tender_id):
+            raise EvidenceError("another record came back")
+        rec.link("account_id", r.get("account_id")).code(
+            "is_latest_revision", "yes" if r.get("revision") == body.get("current_revision") else "no"
+        )
+        rec.count("revision", r.get("revision"), "")
+        quotes: list[Quote] = []
+        records, more = [rec], False
+
+        def quote(name: str, value: object) -> None:
+            if isinstance(value, str) and value:
+                quotes.append(Quote(f"{name} of {kind} {rec.id}", scrub(value, 200)))
+
+        if r.get("identity") != "synthetic":  # that one is a hash made here, not a reference
+            quote("external reference", r.get("external_id"))
+        match kind:
+            case "order":
+                o = _obj(r.get("order"))
+                rec.money("amount", o.get("amount_minor"), cur).time("ordered_at", o.get("ordered_at"))
+                quote("status", o.get("merchant_status"))
+                quote("payment reference", o.get("payment_reference"))
+                tenders = _list(o.get("tenders") or [])
+                more = len(tenders) > MAX_TENDERS
+                tenders.sort(key=lambda t: t.get("id") != tender_id)  # the one asked for is always among them
+                for t in tenders[:MAX_TENDERS]:
+                    # Not a fact of the order: only an order that the orders service showed opens its payment.
+                    tender = Record("order_tender", t.get("id")).link("in_order_record_id", rec.id).code("kind", t.get("kind"))
+                    tender.link("payment_intent_id", t.get("payment_intent_id")).link("provider_account_id", t.get("provider_account_id"))
+                    tender.money("tender_amount", t.get("amount_minor"), cur)
+                    tender.money("captured", t.get("captured_minor"), cur).money("refunded", t.get("refunded_minor"), cur)
+                    records.append(tender)
+            case "provider_transaction":
+                x = _obj(r.get("provider_transaction"))
+                rec.code("kind", x.get("kind")).time("occurred_at", x.get("occurred_at"))
+                for name in ("amount", "fee", "net"):
+                    rec.money(name, x.get(f"{name}_minor"), cur)
+                if x.get("source_amount_minor") is not None:
+                    rec.money("source_amount", x["source_amount_minor"], x.get("source_currency"))
+                rec.date("settlement_date", x.get("settlement_date"))
+                for name in ("payout_external_id", "order_reference", "payment_reference"):
+                    quote(name.replace("_", " "), x.get(name))
+            case "payout":
+                p = _obj(r.get("payout"))
+                rec.money("amount", p.get("amount_minor"), cur).code("status", p.get("status")).time("initiated_at", p.get("initiated_at"))
+                rec.date("arrival_date", p.get("arrival_date"))
+                if p.get("reported_member_count") is not None:
+                    rec.count("reported_members", p["reported_member_count"], "transactions")
+            case "bank_statement_line":
+                b = _obj(r.get("bank_statement_line"))
+                rec.money("amount", b.get("amount_minor"), cur).date("booked_date", b.get("booked_date"))
+                rec.date("value_date", b.get("value_date"))
+                quote("bank reference", b.get("bank_reference"))
+            case _:
+                raise EvidenceError("unknown record kind")
+        return result(f"ingestion:record/{rec.id}", records, quotes, truncated=more)
 
     # ---------------------------------------------------------------------------------- commerce
 

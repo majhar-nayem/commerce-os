@@ -19,9 +19,10 @@ from ai_service.main import JsonLines
 from evals import world as w
 
 TOKENS = {
-    f"AI_{n}_TOKEN": f"{n.lower()}-" + "x" * 32 for n in ("GATEWAY", "SERVICE", "EXCEPTIONS", "RECON", "ORDERS", "PAYMENTS", "SUPPORT")
+    f"AI_{n}_TOKEN": f"{n.lower()}-" + "x" * 32
+    for n in ("GATEWAY", "SERVICE", "EXCEPTIONS", "RECON", "INGESTION", "ORDERS", "PAYMENTS", "SUPPORT")
 }
-URLS = {f"AI_{n}_URL": f"http://{n.lower()}:8080/" for n in ("EXCEPTIONS", "RECON", "ORDERS", "PAYMENTS", "SUPPORT")}
+URLS = {f"AI_{n}_URL": f"http://{n.lower()}:8080/" for n in ("EXCEPTIONS", "RECON", "INGESTION", "ORDERS", "PAYMENTS", "SUPPORT")}
 DATABASES = {"AI_DATABASE_URL": "postgres://a", "AI_MAINT_DATABASE_URL": "postgres://b"}
 ENV = TOKENS | URLS | DATABASES | {"AI_PROVIDER": "anthropic", "AI_ANTHROPIC_API_KEY": "secret-value"}
 

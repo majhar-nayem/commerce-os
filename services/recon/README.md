@@ -83,8 +83,15 @@ Gateway-asserted identity (`X-Tenant-Id`, `X-Principal-Type`, `X-Principal-Id`);
 | `GET` | `/v1/runs/{id}` | viewer+ |
 | `POST` | `/v1/runs/{id}/cancel` | reconciler |
 | `GET` | `/v1/runs/{id}/items?outcome=&after=&limit=` | viewer+ |
+| `GET` | `/v1/runs/{id}/items/{record_id}` → why: the item, its match group, its decision trace and the records compared | viewer+ |
 | `GET` | `/v1/runs/{id}/payout-decompositions` | viewer+ |
 | `POST` | `/v1/scopes/{id}/directives` `{kind, subjects, subject_revisions?, justification, resolution_id?, revokes_directive_id?}` | approver (users only) |
+
+The explanation of an item names the rule-set version and the reason, and either what the record was matched with or
+its nearest candidates. A candidate has the check it `failed`, which is missing when it fitted but another record took
+it, and `amount_gap_minor`: how far apart the amounts are that the rule compares, missing when it did not compare them.
+A tolerance is given only for a match of a rule that has one, and an excluded record has no trace. `compared` holds the
+same run's items for the records named, at most 100 counterparts; `counterpart_count` says how many there were.
 
 A rule set (format 1):
 
