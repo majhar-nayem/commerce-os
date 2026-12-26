@@ -1,7 +1,7 @@
 """The ai service. AI_MODE picks what this process runs:
 
   api      the console and internal API (support assistance runs inside its request)
-  worker   the investigations, and the consumer of exceptions.v1
+  worker   the investigations, the consumer of exceptions.v1 and the outbox relay
   all      both (development, small installations)
 
 SIGTERM stops intake, lets work under way finish and exits.
@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 import httpx
 import uvicorn
 
-from . import config, consumer, http
+from . import config, consumer, http, relay
 from .anthropic_provider import AnthropicProvider
 from .clients import HttpReader
 from .fake_provider import Rules
@@ -132,8 +132,9 @@ async def serve(cfg: config.Config) -> None:
             parts.append(("worker", asyncio.create_task(service.run_worker(stop, cfg.work_interval_s, cfg.concurrency))))
             if cfg.kafka_brokers:
                 parts.append(("consumer", asyncio.create_task(consumer.run(pool, cfg.kafka_brokers, stop))))
+                parts.append(("relay", asyncio.create_task(relay.run(cfg.maint_database_url, cfg.kafka_brokers, stop))))
             else:
-                log.warning("AI_KAFKA_BROKERS is empty: accepted suggestions are not recorded")
+                log.warning("AI_KAFKA_BROKERS is empty: accepted suggestions are not recorded, and audit entries stay in the outbox")
         log.info("started mode=%s provider=%s model=%s", cfg.mode, cfg.provider, provider.model)
         results = await asyncio.gather(*(essential(n, t) for n, t in parts), return_exceptions=True)
         if failed := [r for r in results if isinstance(r, BaseException)]:
