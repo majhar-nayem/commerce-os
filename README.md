@@ -174,4 +174,4 @@ Each service's README ends with its own open points.
 
 ## License
 
-Meant to be Apache-2.0. The `LICENSE` file has not been added yet, so until it is, no license is granted.
+[Apache License 2.0](LICENSE). It covers the code, not the CommerceOS name.
