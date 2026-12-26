@@ -27,7 +27,9 @@ describe("amounts", () => {
 
   it("are read back from what a person types", () => {
     expect(parseMinor("1,000.00", "BDT")).toBe("100000");
+    expect(parseMinor("12,50,000", "BDT")).toBe("125000000");
     expect(parseMinor("0", "BDT")).toBe("0");
+    for (const comma of ["12,50", "1,5", ",500", "1,00,00"]) expect(parseMinor(comma, "BDT")).toBeUndefined();
     for (const bad of ["", "abc", "1.005", "1.2.3"]) {
       expect(parseMinor(bad, "BDT")).toBeUndefined();
     }

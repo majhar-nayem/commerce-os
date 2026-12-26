@@ -193,6 +193,14 @@ type StockItem struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
+// NamedItem is a stock item with the variant's product, SKU and status, as catalog last said them.
+type NamedItem struct {
+	StockItem
+	ProductID     string `json:"product_id"`
+	SKU           string `json:"sku"`
+	VariantStatus string `json:"variant_status"`
+}
+
 // CreateStockItem is the body of POST /v1/merchants/{merchant}/stock-items. Stock starts at zero and
 // arrives through movements.
 type CreateStockItem struct {

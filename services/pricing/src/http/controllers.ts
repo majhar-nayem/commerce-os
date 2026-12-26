@@ -129,6 +129,18 @@ export class PriceListController extends Console {
     return this.once(p, r, `price_list.version:${id}`, key, b, 201, (tx) => prices.createVersion(tx, p, id, b));
   }
 
+  /** What each variant costs now, by SKU, and which of them has no price. */
+  @Get("price-lists/:id/prices")
+  async current(@Who() p: Principal, @Param("id", new Id("price list")) id: string, @Query(new Zod(S.CurrentPrices)) q: S.CurrentPrices) {
+    return wire(await this.tx(p, (tx) => prices.currentPrices(tx, p, id, q)));
+  }
+
+  /** Some prices, from now on; the rest stay. */
+  @Post("price-lists/:id/changes")
+  change(@Who() p: Principal, @Param("id", new Id("price list")) id: string, @Body(new Zod(S.ChangePrices)) b: S.ChangePrices, @Headers("idempotency-key") key: string | undefined, @Res_() r: Reply) {
+    return this.once(p, r, `price_list.change:${id}`, key, b, 201, (tx) => prices.changePrices(tx, p, id, b));
+  }
+
   @Get("price-list-versions/:id")
   async getVersion(@Who() p: Principal, @Param("id", new Id("price-list version")) id: string) {
     return wire(await this.tx(p, (tx) => prices.getVersion(tx, p, id)));

@@ -792,6 +792,60 @@ caption {
   padding: 0.5rem 0.75rem;
 }
 
+/* ---- what is sold */
+.wide-form {
+  max-width: 44rem;
+}
+.plain-group {
+  display: contents;
+}
+.wide-form .table-wrap,
+dialog .table-wrap {
+  width: 100%;
+}
+.wide-form td input {
+  width: 100%;
+  min-width: 9rem;
+}
+/* Two fields and the button that takes them away, on one line where there is room. */
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 0.5rem;
+  align-items: end;
+  width: 100%;
+}
+.counterparts .pair label {
+  display: block;
+  padding: 0;
+}
+.amount-input {
+  width: 7.5rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.num .field-error {
+  white-space: normal;
+}
+.filters .check {
+  grid-template-columns: auto auto;
+  align-items: center;
+  min-height: 2.25rem;
+}
+/* What waits to be published stays in sight however long the list is. */
+.pending {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  background: var(--warn-bg);
+  border-left: 3px solid var(--warn);
+  padding: 0.6rem 0.9rem;
+}
+
 /* ---- a run */
 .counts {
   display: grid;
@@ -916,6 +970,10 @@ dialog::backdrop {
   .top nav {
     order: 1;
     width: 100%;
+  }
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
   }
 }
 

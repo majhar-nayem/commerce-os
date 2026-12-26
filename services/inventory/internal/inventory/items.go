@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/majhar-nayem/commerce-os/services/inventory/internal/store"
 )
+
+const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
 const itemCols = `id::text, merchant_id::text, variant_id::text, location_id::text, on_hand, reserved,
 	backorder_limit, low_stock_threshold, version, settings_version, updated_at`
@@ -145,14 +148,44 @@ func (s *Service) item(ctx context.Context, tx store.Tx, p Principal, id string,
 	return scanItem(tx.QueryRow(ctx, `SELECT `+itemCols+` FROM stock_items WHERE id = $1::uuid`, id))
 }
 
-// GetStockItem reads one stock item.
-func (s *Service) GetStockItem(ctx context.Context, tx store.Tx, p Principal, id string) (StockItem, error) {
-	return s.item(ctx, tx, p, id, false)
+// namedItems reads stock items with what the catalog replica says of their variants. An item is made only
+// for a variant the replica has, and it keeps every one, so the join loses nothing.
+const namedItems = `SELECT s.id::text, s.merchant_id::text, s.variant_id::text, s.location_id::text, s.on_hand, s.reserved,
+	s.backorder_limit, s.low_stock_threshold, s.version, s.settings_version, s.updated_at, v.product_id::text, v.sku, v.status
+	FROM stock_items s JOIN catalog_variants v ON v.tenant_id = s.tenant_id AND v.id = s.variant_id`
+
+func scanNamed(row pgx.Row) (NamedItem, error) {
+	var n NamedItem
+	it := &n.StockItem
+	err := row.Scan(&it.ID, &it.MerchantID, &it.VariantID, &it.LocationID, &it.OnHand, &it.Reserved, &it.BackorderLimit,
+		&it.LowStockThreshold, &it.Version, &it.SettingsVersion, &it.UpdatedAt, &n.ProductID, &n.SKU, &n.VariantStatus)
+	it.Available = it.OnHand + it.BackorderLimit - it.Reserved
+	return n, err
 }
 
-// ListStockItems pages a merchant's stock items by id, optionally for one variant or one location.
-func (s *Service) ListStockItems(ctx context.Context, tx store.Tx, p Principal, merchantID, variantID, locationID,
-	after string, limit int) ([]StockItem, error) {
+// GetStockItem reads one stock item.
+func (s *Service) GetStockItem(ctx context.Context, tx store.Tx, p Principal, id string) (NamedItem, error) {
+	it, err := s.item(ctx, tx, p, id, false)
+	if err != nil {
+		return NamedItem{}, err
+	}
+	return scanNamed(tx.QueryRow(ctx, namedItems+` WHERE s.id = $1::uuid`, it.ID))
+}
+
+// ItemFilter narrows a stock list. Every field is optional.
+type ItemFilter struct {
+	VariantID, ProductID, LocationID string
+	SKU                              string // part of a SKU, in any letter case
+	Level                            string // "low": at or below its threshold; "out": nothing available
+	After                            string // the last id of the previous page
+	Limit                            int
+}
+
+// likeText makes what somebody typed match itself inside a LIKE pattern.
+var likeText = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// ListStockItems pages a merchant's stock items by id.
+func (s *Service) ListStockItems(ctx context.Context, tx store.Tx, p Principal, merchantID string, f ItemFilter) ([]NamedItem, error) {
 	merchant, err := canonical(merchantID, "merchant")
 	if err != nil {
 		return nil, err
@@ -160,39 +193,53 @@ func (s *Service) ListStockItems(ctx context.Context, tx store.Tx, p Principal, 
 	if err := access(ctx, tx, p, merchant, "merchant", false); err != nil {
 		return nil, err
 	}
-	var variant, location, cursor *string
-	for _, f := range []struct {
-		in    string
-		out   **string
-		field string
-	}{{variantID, &variant, "variant_id"}, {locationID, &location, "location_id"}, {after, &cursor, "after"}} {
-		if f.in == "" {
+	// Filters are written into the query only when given, and the cursor is never "NULL or ...": a
+	// cached generic plan could otherwise not use them as index conditions. The ones on a level or a
+	// part of a SKU read a merchant's items along that index until the page is full.
+	where, args := ``, []any{tx.TenantID, merchant, zeroUUID, page(f.Limit)}
+	for _, x := range []struct{ in, field, cond string }{
+		{f.VariantID, "variant_id", ` AND s.variant_id = $%d::uuid`},
+		{f.ProductID, "product_id", ` AND v.product_id = $%d::uuid`},
+		{f.LocationID, "location_id", ` AND s.location_id = $%d::uuid`},
+	} {
+		if x.in == "" {
 			continue
 		}
-		v, err := requireUUID(f.in, f.field)
+		v, err := requireUUID(x.in, x.field)
 		if err != nil {
 			return nil, err
 		}
-		*f.out = &v
+		args = append(args, v)
+		where += fmt.Sprintf(x.cond, len(args))
 	}
-	// Filters are written into the query only when given, and the cursor is never "NULL or ...": a
-	// cached generic plan could otherwise not use them as index conditions.
-	where, args := ``, []any{tx.TenantID, merchant, cursor, page(limit)}
-	if variant != nil {
-		args = append(args, *variant)
-		where += fmt.Sprintf(` AND variant_id = $%d::uuid`, len(args))
+	if f.After != "" {
+		if args[2], err = requireUUID(f.After, "after"); err != nil {
+			return nil, err
+		}
 	}
-	if location != nil {
-		args = append(args, *location)
-		where += fmt.Sprintf(` AND location_id = $%d::uuid`, len(args))
+	if sku := strings.TrimSpace(f.SKU); sku != "" {
+		if err := text(sku, "sku", 100, true); err != nil {
+			return nil, err
+		}
+		args = append(args, "%"+likeText.Replace(sku)+"%")
+		where += fmt.Sprintf(` AND v.sku ILIKE $%d`, len(args))
 	}
-	rows, err := tx.Query(ctx, `SELECT `+itemCols+` FROM stock_items
-		 WHERE tenant_id = $1 AND merchant_id = $2::uuid AND id > coalesce($3::uuid, '00000000-0000-0000-0000-000000000000')`+where+`
-		 ORDER BY id LIMIT $4`, args...)
+	switch f.Level {
+	case "":
+	case "low": // as isLow has it
+		where += ` AND s.on_hand + s.backorder_limit - s.reserved <= s.low_stock_threshold`
+	case "out":
+		where += ` AND s.on_hand + s.backorder_limit - s.reserved <= 0`
+	default:
+		return nil, invalid("level is low or out")
+	}
+	rows, err := tx.Query(ctx, namedItems+`
+		 WHERE s.tenant_id = $1 AND s.merchant_id = $2::uuid AND s.id > $3::uuid`+where+`
+		 ORDER BY s.id LIMIT $4`, args...)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (StockItem, error) { return scanItem(r) })
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (NamedItem, error) { return scanNamed(r) })
 }
 
 // UpdateStockItem changes an item's backorder limit or low-stock threshold, from the settings version
@@ -357,22 +404,24 @@ func (s *Service) RecordMovement(ctx context.Context, tx store.Tx, p Principal, 
 }
 
 // ListMovements pages a stock item's ledger, oldest first (movement ids are time-ordered).
-func (s *Service) ListMovements(ctx context.Context, tx store.Tx, p Principal, id, after string, limit int) ([]Movement, error) {
+func (s *Service) ListMovements(ctx context.Context, tx store.Tx, p Principal, id, after string, newest bool, limit int) ([]Movement, error) {
 	it, err := s.item(ctx, tx, p, id, false)
 	if err != nil {
 		return nil, err
 	}
-	var cursor *string
+	cmp, dir := ">", ""
+	cursor := zeroUUID
+	if newest {
+		cmp, dir, cursor = "<", " DESC", "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	}
 	if after != "" {
-		c, err := requireUUID(after, "after")
-		if err != nil {
+		if cursor, err = requireUUID(after, "after"); err != nil {
 			return nil, err
 		}
-		cursor = &c
 	}
 	rows, err := tx.Query(ctx, `SELECT `+movementCols+` FROM stock_movements
-		 WHERE tenant_id = $1 AND stock_item_id = $2::uuid AND id > coalesce($3::uuid, '00000000-0000-0000-0000-000000000000')
-		 ORDER BY id LIMIT $4`, tx.TenantID, it.ID, cursor, page(limit))
+		 WHERE tenant_id = $1 AND stock_item_id = $2::uuid AND id `+cmp+` $3::uuid
+		 ORDER BY id`+dir+` LIMIT $4`, tx.TenantID, it.ID, cursor, page(limit))
 	if err != nil {
 		return nil, err
 	}

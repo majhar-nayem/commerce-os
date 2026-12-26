@@ -171,27 +171,44 @@ type Summary struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// ListProducts pages through a merchant's products by id. status filters when set; after is the last
-// id of the previous page.
-func (s *Service) ListProducts(ctx context.Context, tx store.Tx, p Principal, merchantID, status, after string, limit int) ([]Summary, error) {
+// ListFilter narrows a product list. Every field is optional.
+type ListFilter struct {
+	Status string
+	Text   string // part of a title, a handle or a variant's SKU, in any letter case
+	Newest bool   // the newest first; the oldest first otherwise
+	After  string // the last id of the previous page
+	Limit  int
+}
+
+// likeText makes what somebody typed match itself inside a LIKE pattern.
+var likeText = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// ListProducts pages through a merchant's products by id, which is the order they were made in.
+func (s *Service) ListProducts(ctx context.Context, tx store.Tx, p Principal, merchantID string, f ListFilter) ([]Summary, error) {
 	merchant, err := canonical(merchantID, "merchant")
 	if err != nil {
 		return nil, err
 	}
-	if status != "" {
-		if _, ok := productStatus[status]; !ok {
+	if f.Status != "" {
+		if _, ok := productStatus[f.Status]; !ok {
 			return nil, invalid("status must be draft, scheduled, published or archived")
 		}
 	}
-	if after != "" {
-		if after, err = canonical(after, "product"); err != nil {
+	if f.After != "" {
+		if f.After, err = canonical(f.After, "product"); err != nil {
 			return nil, invalid("after must be a product id")
 		}
 	}
-	if limit <= 0 {
-		limit = defaultListPage
+	f.Text = strings.TrimSpace(f.Text)
+	if f.Text != "" {
+		if err := text("q", f.Text, 1, 100); err != nil {
+			return nil, err
+		}
 	}
-	limit = min(limit, maxListPage)
+	if f.Limit <= 0 {
+		f.Limit = defaultListPage
+	}
+	f.Limit = min(f.Limit, maxListPage)
 	if err := access(ctx, tx, p, merchant, "merchant", false); err != nil {
 		return nil, err
 	}
@@ -199,16 +216,26 @@ func (s *Service) ListProducts(ctx context.Context, tx store.Tx, p Principal, me
 	// (products_by_merchant or products_by_merchant_status) rather than an OR the planner cannot use.
 	sql, args := `SELECT id::text, handle::text, title, status, version, updated_at FROM products WHERE merchant_id = $1::uuid`,
 		[]any{merchant}
-	if status != "" {
-		args = append(args, status)
+	if f.Status != "" {
+		args = append(args, f.Status)
 		sql += fmt.Sprintf(" AND status = $%d", len(args))
 	}
-	if after != "" {
-		args = append(args, after)
-		sql += fmt.Sprintf(" AND id > $%d::uuid", len(args))
+	if f.Text != "" {
+		// Read row by row along the same index until the page is full: a merchant's products, no more.
+		args = append(args, "%"+likeText.Replace(f.Text)+"%")
+		sql += fmt.Sprintf(` AND (title ILIKE $%[1]d OR handle::text ILIKE $%[1]d OR EXISTS (
+			SELECT 1 FROM variants v WHERE v.tenant_id = products.tenant_id AND v.product_id = products.id AND v.sku::text ILIKE $%[1]d))`, len(args))
 	}
-	args = append(args, limit)
-	sql += fmt.Sprintf(" ORDER BY id LIMIT $%d", len(args))
+	cmp, dir := ">", ""
+	if f.Newest {
+		cmp, dir = "<", " DESC"
+	}
+	if f.After != "" {
+		args = append(args, f.After)
+		sql += fmt.Sprintf(" AND id %s $%d::uuid", cmp, len(args))
+	}
+	args = append(args, f.Limit)
+	sql += fmt.Sprintf(" ORDER BY id%s LIMIT $%d", dir, len(args))
 	rows, err := tx.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err

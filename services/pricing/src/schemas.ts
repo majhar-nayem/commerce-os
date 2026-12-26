@@ -16,7 +16,8 @@ const TAX_CLASS = z.string().regex(/^[a-z_]{2,40}$/, "must be 2 to 40 lowercase 
 const PRIORITY = z.int().min(-1000).max(1000);
 
 const windowed = {
-  valid_from: INSTANT,
+  /** Left out: from now, by the service's clock rather than the caller's. */
+  valid_from: INSTANT.optional(),
   valid_until: INSTANT.nullable().optional(),
 };
 
@@ -46,6 +47,36 @@ export const CreatePriceListVersion = z.strictObject({ ...windowed, prices: PRIC
 export type CreatePriceListVersion = z.infer<typeof CreatePriceListVersion>;
 export const SetPrices = z.strictObject({ prices: PRICES });
 export type SetPrices = z.infer<typeof SetPrices>;
+
+/** A new price for some variants, or none (null); every other price stays as it is. */
+export const ChangePrices = z.strictObject({
+  /** The version in force that the caller saw; null when there was none. */
+  base_version_id: UUID.nullable(),
+  changes: z
+    .array(
+      z
+        .strictObject({ variant_id: UUID, amount_minor: MINOR.nullable(), compare_at_minor: MINOR.nullable().optional() })
+        .refine((p) => p.compare_at_minor === undefined || p.compare_at_minor === null || (p.amount_minor !== null && BigInt(p.compare_at_minor) > BigInt(p.amount_minor)), {
+          message: "compare_at_minor must be above amount_minor",
+          path: ["compare_at_minor"],
+        }),
+    )
+    .min(1)
+    .max(MAX_PRICES)
+    .refine((ps) => distinct(ps, (p) => p.variant_id), "each variant at most once"),
+});
+export type ChangePrices = z.infer<typeof ChangePrices>;
+
+export const CurrentPrices = z.strictObject({
+  product_id: UUID.optional(),
+  /** Part of a SKU, in any letter case. */
+  sku: z.string().trim().max(100).refine((v) => !v.includes("\u0000"), "must be text").optional(),
+  /** Only variants without a price here, their product on sale or still a draft. */
+  unpriced: z.literal("true").optional(),
+  after: UUID.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type CurrentPrices = z.infer<typeof CurrentPrices>;
 
 export const Publish = z.strictObject({ supersedes_version_id: UUID.optional() });
 export type Publish = z.infer<typeof Publish>;

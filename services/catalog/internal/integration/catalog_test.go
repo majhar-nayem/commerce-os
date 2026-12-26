@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -344,6 +345,31 @@ func TestProductLifecycle(t *testing.T) {
 	if len(list.body["products"].([]any)) != 1 || list.str("next_after") == "" {
 		t.Fatalf("list: %s", list.raw)
 	}
+
+	// The list finds by a part of a title, a handle or a SKU, and reads from either end.
+	mug := f.product("cup", map[string]any{"title": "Enamel mug", "variants": []map[string]any{{"sku": "CUP_100%"}}}).str("id")
+	for query, ids := range map[string][]string{
+		"":                                   {id, other.str("id"), mug},
+		"?order=newest":                      {mug, other.str("id"), id},
+		"?order=newest&limit=1&after=" + mug: {other.str("id")},
+		"?q=SHIRT":                           {id, other.str("id")},
+		"?q=enamel":                          {mug},
+		"?q=blue-m":                          {id},
+		"?q=_100%25":                         {mug}, // taken as it is written
+		"?q=%25":                             {mug},
+		"?q=shirt&status=published":          {},
+	} {
+		r := f.call(&f.reader, "GET", "/v1/merchants/"+f.merchant+"/products"+query, nil)
+		f.want(r, 200, "")
+		got := []string{}
+		for _, p := range r.body["products"].([]any) {
+			got = append(got, p.(map[string]any)["id"].(string))
+		}
+		if !slices.Equal(got, ids) {
+			t.Errorf("%q: got %v, want %v", query, got, ids)
+		}
+	}
+	f.want(f.call(&f.reader, "GET", "/v1/merchants/"+f.merchant+"/products?order=title", nil), 422, "invalid_request")
 }
 
 func TestAccess(t *testing.T) {

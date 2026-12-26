@@ -1,11 +1,9 @@
 // The orders of a merchant, and the two things about them that wait for a person: refunds that need
 // somebody else's yes, and parcels that left without being paid for.
-import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link, NavLink, useSearchParams } from "react-router";
-import { useSaid } from "../announce.js";
-import { api, query } from "../api.js";
-import { every } from "../cache.js";
+import { api } from "../api.js";
+import { More, usePages } from "../list.js";
 import { useMerchant } from "../merchant.js";
 import { APPROVERS, ORDER_MANAGERS, useMembers, useSession } from "../session.js";
 import type { Capture, OfOrder, OrderRow, Refund } from "../types.js";
@@ -33,36 +31,6 @@ function Head({ children }: { children: ReactNode }) {
     </>
   );
 }
-
-interface Page<T> {
-  items: T[];
-  next: string | null;
-}
-/** A list that grows by pages, the way orders and support give theirs. */
-export function usePages<T>(key: readonly unknown[], path: string, params: Record<string, string>) {
-  const q = useInfiniteQuery({
-    queryKey: [...key, path, params],
-    queryFn: ({ pageParam, signal }) => api<Page<T>>(`${path}${query({ ...params, limit: 50, after: pageParam })}`, { signal }),
-    initialPageParam: "",
-    getNextPageParam: (last) => last.next ?? undefined,
-    placeholderData: keepPreviousData,
-    refetchInterval: every(30_000),
-  });
-  const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
-  useSaid(q.data === undefined || q.isPlaceholderData ? undefined : rows.length === 0 ? "Nothing to show" : `${rows.length} shown`, [JSON.stringify(params), rows.length].join());
-  return { q, rows };
-}
-
-export const More = ({ q, n }: { q: { hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage: () => Promise<unknown> }; n: number }) => (
-  <p className="quiet table-foot">
-    {n} shown.{" "}
-    {q.hasNextPage && (
-      <Button busy={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
-        Show more
-      </Button>
-    )}
-  </p>
-);
 
 /** As the services take a number: what somebody reads out over the phone, in capitals. */
 export const orderNumber = (text: string): string | undefined => {

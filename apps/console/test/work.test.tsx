@@ -38,8 +38,10 @@ const posted = (sent: ReturnType<typeof open>, path: string) => sent.filter((s) 
 describe("where somebody starts", () => {
   it.each([
     ["reconciler", "Exceptions", ["Exceptions", "Reconciliation", "Orders"]],
-    ["support_agent", "Tickets", ["Orders", "Tickets"]],
-    ["order_manager", "Orders", ["Orders"]],
+    ["support_agent", "Tickets", ["Orders", "Tickets", "Catalog", "Stock"]],
+    ["order_manager", "Orders", ["Orders", "Catalog", "Stock"]],
+    ["merchandiser", "Catalog", ["Orders", "Catalog", "Stock"]],
+    ["inventory_manager", "Stock", ["Orders", "Catalog", "Stock"]],
   ])("a %s starts at %s and is shown what they may open", async (role, heading, links) => {
     open("/", { ...base(), "GET me": as(role), [`GET merchants/${M}/orders`]: { items: [], next: null }, [`GET merchants/${M}/tickets`]: { items: [], next: null } });
     await screen.findByRole("heading", { name: heading, level: 1 });

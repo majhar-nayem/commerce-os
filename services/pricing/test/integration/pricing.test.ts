@@ -218,6 +218,67 @@ describe("console rules", () => {
     expect(sent).toMatchObject({ versionId: version, priority: rows[0]!.priority, customerGroupId: "" });
   });
 
+  it("reads what every variant costs now, and changes some of it in one step", async () => {
+    const retail = await console_("POST", `/v1/merchants/${M}/price-lists`, { name: "Outlet", currency: "EUR", prices_include_tax: true });
+    const L = `/v1/price-lists/${retail.body.id}`;
+    const read = async (q = "") => (await console_("GET", `${L}/prices${q}`, undefined, VIEWER)).body;
+    const change = (base_version_id: string | null, changes: object[], who = MERCH, extra = {}) => console_("POST", `${L}/changes`, { base_version_id, changes }, who, extra);
+
+    // Nothing is priced yet: both variants are there, without a price.
+    expect(await read()).toMatchObject({ version: null, next: null, items: [{ sku: "TEE-M", variant_id: VB, product_id: PRODUCT, amount_minor: null }, { sku: "TEE-S", amount_minor: null }] });
+    const first = await change(null, [{ variant_id: VA, amount_minor: "2000" }]);
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    expect(first.body).toMatchObject({ status: "published", superseded_version_id: null, valid_until: null });
+    const base = first.body.id as string;
+    expect(await read("?unpriced=true")).toMatchObject({ version: { id: base }, items: [{ sku: "TEE-M" }] });
+    expect(await read("?limit=1")).toMatchObject({ items: [{ sku: "TEE-M" }], next: VB });
+    expect(await read(`?limit=1&after=${VB}`)).toMatchObject({ items: [{ sku: "TEE-S", amount_minor: "2000" }], next: null });
+    expect((await read("?sku=e-s")).items).toHaveLength(1);
+    expect((await read("?sku=%25")).items).toEqual([]);
+    expect((await read(`?product_id=${uuidv7()}`)).items).toEqual([]);
+
+    // One price changes, the other stays, and the version in force before is retired in the same step.
+    const key = { "idempotency-key": uuidv7() };
+    const second = await change(base, [{ variant_id: VB, amount_minor: "900", compare_at_minor: "1200" }], MERCH, key);
+    expect(second.body).toMatchObject({ superseded_version_id: base });
+    expect((await change(base, [{ variant_id: VB, amount_minor: "900", compare_at_minor: "1200" }], MERCH, key)).body.id).toBe(second.body.id);
+    expect((await read()).items.map((i: { amount_minor: string }) => i.amount_minor)).toEqual(["900", "2000"]);
+    expect(new Date(second.body.valid_from).getTime()).toBeGreaterThanOrEqual(new Date(first.body.valid_from).getTime());
+
+    // Who read the old prices is told, and changes nothing. Of two at once, one wins.
+    const stale = await change(base, [{ variant_id: VA, amount_minor: "1" }]);
+    expect(stale.status).toBe(409);
+    expect(stale.body).toMatchObject({ code: "version_conflict", current_version_id: second.body.id });
+    const both = await Promise.all(["1900", "1800"].map((amount_minor) => change(second.body.id, [{ variant_id: VA, amount_minor }])));
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+
+    // A price can go; a wrong one is refused whole.
+    const now = (await read()).version.id;
+    expect((await change(now, [{ variant_id: VA, amount_minor: null }])).status).toBe(201);
+    const after = await read();
+    expect(after.items.map((i: { amount_minor: string | null }) => i.amount_minor)).toEqual(["900", null]);
+    expect((await change(after.version.id, [{ variant_id: uuidv7(), amount_minor: "5" }])).body.code).toBe("unknown_variant");
+    expect((await change(after.version.id, [{ variant_id: uuidv7(), amount_minor: null }])).body.code).toBe("unknown_variant");
+    // A list in force without any price would shadow every other list of its currency.
+    expect((await change(after.version.id, [{ variant_id: VB, amount_minor: null }])).body.code).toBe("no_prices");
+    expect((await change(after.version.id, [{ variant_id: VB, amount_minor: "5", compare_at_minor: "5" }])).status).toBe(400);
+    expect((await change(after.version.id, [{ variant_id: VB, amount_minor: "5" }], VIEWER)).status).toBe(403);
+    expect((await change(after.version.id, [{ variant_id: VB, amount_minor: "5" }], OUTSIDER)).status).toBe(404);
+    expect((await read()).version.id).toBe(after.version.id);
+  });
+
+  it("changes prices only up to where the next version begins", async () => {
+    const made = await console_("POST", `/v1/merchants/${M}/price-lists`, { name: "Season", currency: "EUR", prices_include_tax: true });
+    const L = `/v1/price-lists/${made.body.id}`;
+    const later = await console_("POST", `${L}/versions`, { valid_from: "2090-01-01T00:00:00Z", prices: [{ variant_id: VA, amount_minor: "3000" }] });
+    expect((await console_("POST", `/v1/price-list-versions/${later.body.id}/publish`, {})).status).toBe(200);
+    const first = await console_("POST", `${L}/changes`, { base_version_id: null, changes: [{ variant_id: VA, amount_minor: "10" }] });
+    expect(first.body).toMatchObject({ status: "published", valid_until: "2090-01-01T00:00:00.000Z" });
+    const second = await console_("POST", `${L}/changes`, { base_version_id: first.body.id, changes: [{ variant_id: VA, amount_minor: "11" }] });
+    expect(second.body).toMatchObject({ status: "published", valid_until: "2090-01-01T00:00:00.000Z" });
+    expect((await console_("GET", `${L}/prices`)).body).toMatchObject({ version: { id: second.body.id }, upcoming: { id: later.body.id } });
+  });
+
   it("refuses a price for a variant the merchant's catalog does not have", async () => {
     const r = await console_("POST", `/v1/price-lists/${list}/versions`, { valid_from: "2030-01-01T00:00:00Z", prices: [{ variant_id: uuidv7(), amount_minor: "1" }] });
     expect(r.status).toBe(422);
@@ -261,6 +322,13 @@ describe("console rules", () => {
     expect((await console_("GET", `/v1/promotions/${promoCode}/codes`, undefined, VIEWER)).status).toBe(403);
     const codes = await console_("GET", `/v1/promotions/${promoCode}/codes`);
     expect(codes.body).toMatchObject({ codes: [expect.objectContaining({ code: "SAVE5", single_use: true })], next_after: null });
+    // The list says who gets each and what it gives now; one that has not begun gives nothing yet.
+    const later = await console_("POST", `/v1/merchants/${M}/promotions`, { name: "Someday", stacking_class: "exclusive" });
+    const lv = await console_("POST", `/v1/promotions/${later.body.id}/versions`, { valid_from: "2090-01-01T00:00:00Z", kind: "free_shipping", scope: "shipping" });
+    expect((await console_("POST", `/v1/promotion-versions/${lv.body.id}/publish`, {})).status).toBe(200);
+    const all = (await console_("GET", `/v1/merchants/${M}/promotions`, undefined, VIEWER)).body.items;
+    expect(all.map((p: { name: string; automatic: boolean; in_force: object | null }) => [p.name, p.automatic, p.in_force === null])).toEqual([["Ten off", true, false], ["Five dollars", false, false], ["Someday", true, true]]);
+    expect(all[0].in_force).toMatchObject({ id: av.body.id, kind: "percent_off", percent: "0.1", valid_until: null });
   });
 });
 

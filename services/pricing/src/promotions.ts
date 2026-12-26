@@ -44,8 +44,17 @@ export async function createPromotion(tx: Tx, p: Principal, merchantID: string, 
 
 export async function listPromotions(tx: Tx, p: Principal, merchantID: string) {
   await authorize(tx, p, merchantID, "read", "merchant");
-  const res = await tx.query<PromotionRow>(`SELECT ${COLUMNS} FROM promotions WHERE merchant_id = $1::uuid ORDER BY priority DESC, id`, [merchantID]);
-  return { items: res.rows };
+  const res = await tx.query<PromotionRow & { automatic: boolean }>(
+    `SELECT ${COLUMNS}, NOT EXISTS (SELECT 1 FROM promotion_codes c WHERE c.tenant_id = promotions.tenant_id AND c.promotion_id = promotions.id) AS automatic
+       FROM promotions WHERE merchant_id = $1::uuid ORDER BY priority DESC, id`,
+    [merchantID],
+  );
+  const running = await tx.query<VersionDetail & { promotion_id: string }>(
+    `SELECT promotion_id::text, ${DETAIL} FROM promotion_versions WHERE promotion_id = ANY($1::uuid[]) AND status = 'published' AND valid_during @> $2::timestamptz`,
+    [res.rows.map((r) => r.id), new Date()],
+  );
+  const now = new Map(running.rows.map((v) => [v.promotion_id, versionDetail(v.promotion_id, v)]));
+  return { items: res.rows.map((r) => ({ ...r, in_force: now.get(r.id) ?? null })) };
 }
 
 interface VersionDetail {

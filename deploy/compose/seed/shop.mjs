@@ -3,7 +3,7 @@
 // looks at what is there first, so an interrupted seed goes on where it stopped.
 import { randomUUID } from "node:crypto";
 import { rename, writeFile } from "node:fs/promises";
-import { api, me, until } from "./api.mjs";
+import { api, me, person, until } from "./api.mjs";
 import { help } from "./help.mjs";
 import { CATEGORIES, GOODS, priceOf, stockOf, variantsOf } from "./goods.mjs";
 
@@ -106,7 +106,7 @@ export async function shop() {
   for (const v of variants) {
     const item =
       items.find((i) => i.variant_id === v.id) ??
-      (await until("inventory to know the variants", () => post(`${of}/stock-items`, { variant_id: v.id, location_id: store_room.id })));
+      (await until("inventory to know the variants", () => post(`${of}/stock-items`, { variant_id: v.id, location_id: store_room.id, low_stock_threshold: 5 })));
     if (item.version === 1 && v.stock > 0) await post(`/v1/stock-items/${item.id}/movements`, { kind: "receive", quantity: v.stock, reference: "opening-stock", reason: "opening stock" });
   }
 
@@ -120,6 +120,8 @@ export async function shop() {
     await post(`/v1/rule-set-versions/${draft.id}/activate`, {});
   }
 
+  await person("nasrin", "merchandiser", merchant.id);
+  await person("jamal", "inventory_manager", merchant.id);
   await help(merchant.id);
 
   // Found by search with its price: every event has been through.

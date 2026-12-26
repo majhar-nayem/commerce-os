@@ -20,3 +20,21 @@ export function endOfDay(day: string, zone: string): string {
   }
   return new Date(at - 1_000).toISOString();
 }
+
+/** The instant a clock on the wall somewhere shows a day and a time: "2026-12-26", "09:30". */
+export function instantIn(zone: string, day: string, time = "00:00"): string {
+  const wall = Date.parse(`${day}T${time}:00Z`);
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const shown = (at: number): number => {
+    const p = Object.fromEntries(parts.formatToParts(at).map((x) => [x.type, x.value]));
+    return Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:00Z`);
+  };
+  // The first guess can sit on the other side of a clock change; the second then knows the offset there.
+  let at = wall - (shown(wall) - wall);
+  at -= shown(at) - wall;
+  // A time the clocks skip (a midnight, in some zones) is one just after them, never the day before.
+  while (shown(at) < wall) {
+    at += 900_000;
+  }
+  return new Date(at).toISOString();
+}

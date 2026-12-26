@@ -44,9 +44,9 @@ Console: gateway-asserted identity (`X-Gateway-Token`, `X-Tenant-Id`, `X-Princip
 | Endpoint | |
 |---|---|
 | `POST /v1/merchants/{m}/locations` · `GET …` · `PATCH /v1/locations/{id}` | Warehouses and stores (pickup only for stores; Idempotency-Key required on create) |
-| `POST /v1/merchants/{m}/stock-items` · `GET …?variant_id&location_id&after` | Stock item per variant and location |
+| `POST /v1/merchants/{m}/stock-items` · `GET …?variant_id&product_id&location_id&sku&level=low\|out&after` | Stock item per variant and location, each with its SKU and product from the catalog replica. `low` is at or under its own threshold, `out` is nothing left to sell; `sku` is a part of one, any case. Both look through the merchant's items |
 | `GET /v1/stock-items/{id}` · `PATCH /v1/stock-items/{id}` | Read; change backorder limit and low-stock threshold (`settings_version` in the body) |
-| `POST /v1/stock-items/{id}/movements` · `GET …` | Receive, adjust (signed, with a reason) or restock a return (with its reference); the ledger page |
+| `POST /v1/stock-items/{id}/movements` · `GET …` | Receive, adjust (signed, with a reason) or restock a return (with its reference); the ledger page, `?order=newest` for the last first |
 | `POST /v1/merchants/{m}/transfers` | Move units between two locations of one variant |
 | `GET /v1/reservations/{id}` | A reservation, for the console |
 | `GET /v1/storefront/availability?merchant_id=…&variant_id=…` | In stock and pickup stores for up to 50 of the shop's variants |
