@@ -35,14 +35,18 @@ const MAX = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 const trace = (c: { tenantID: string } & RequestInfo): Trace => ({ tenantID: c.tenantID, correlationID: c.correlationID, causationID: c.requestID });
 
 /** Newest first: IDs are UUIDv7, so a page starts below the last ID of the one before. */
-async function listOrders(tx: Tx, by: "merchant_id" | "customer_id", id: string, q: S.ListOrders): Promise<unknown> {
+async function listOrders(tx: Tx, by: "merchant_id" | "customer_id", id: string, q: S.FindOrders): Promise<unknown> {
   const params: unknown[] = [id, q.after ?? MAX, q.limit];
-  if (q.status !== undefined) {
-    params.push(q.status);
+  const where: string[] = [];
+  for (const [column, value] of [["order_status", q.status], ["order_number", q.order_number]] as const) {
+    if (value !== undefined) {
+      params.push(value);
+      where.push(`AND ${column} = $${params.length}`);
+    }
   }
   const res = await tx.query<{ id: string }>(
     `SELECT id::text, merchant_id::text, order_number, currency, total_minor, order_status, payment_status, fulfilment_status, placed_at
-       FROM orders WHERE ${by} = $1::uuid AND id < $2::uuid ${q.status === undefined ? "" : "AND order_status = $4"}
+       FROM orders WHERE ${by} = $1::uuid AND id < $2::uuid ${where.join(" ")}
       ORDER BY id DESC LIMIT $3`,
     params,
   );
@@ -149,7 +153,7 @@ export class ConsoleController extends Base {
   }
 
   @Get("merchants/:m/orders")
-  list(@Who() p: Principal, @Param("m", MERCHANT) m: string, @Query(new Zod(S.ListOrders)) q: S.ListOrders) {
+  list(@Who() p: Principal, @Param("m", MERCHANT) m: string, @Query(new Zod(S.FindOrders)) q: S.FindOrders) {
     return this.read(p, async (tx) => {
       await authorize(tx, p, m, "read", "merchant");
       return listOrders(tx, "merchant_id", m, q);
