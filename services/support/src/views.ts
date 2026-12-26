@@ -132,7 +132,8 @@ export async function listTickets(tx: Tx, keys: Keys, tenantID: string, merchant
     params.push(v);
     where.push(sql(`$${params.length}`));
   };
-  if (q.status !== undefined) add((n) => `t.status = ${n}`, q.status);
+  if (q.status === "unfinished") where.push("t.status IN ('new', 'open', 'pending', 'on_hold')");
+  else if (q.status !== undefined) add((n) => `t.status = ${n}`, q.status);
   if (q.priority !== undefined) add((n) => `t.priority = ${n}`, q.priority);
   if (q.team !== undefined) add((n) => `t.team = ${n}`, q.team);
   if (q.tag !== undefined) add((n) => `${n} = ANY(t.tags)`, q.tag);

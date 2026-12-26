@@ -70,7 +70,7 @@ merchant). API keys may use the `GET`s (not the requester's address), search, an
 
 | Route | |
 |---|---|
-| `GET merchants/{m}/tickets`, `POST merchants/{m}/tickets/search` | the queue; by email, number, customer or order number |
+| `GET merchants/{m}/tickets`, `POST merchants/{m}/tickets/search` | the queue (`?status=unfinished` for what still needs somebody); by email, number, customer or order number |
 | `POST merchants/{m}/tickets` | for somebody on the phone, or from an integration |
 | `GET tickets/{id}`, `/requester`, `/evidence` | the ticket; the address (recorded); the live panel |
 | `PATCH tickets/{id}`, `POST …/status`, `…/assign` | optional `version`: 409 when the ticket has moved on |

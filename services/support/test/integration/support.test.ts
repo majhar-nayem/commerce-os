@@ -660,6 +660,9 @@ describe("the life of a ticket", () => {
     const listed = async (q: string) => (ok(await staff(AGENT, "GET", `merchants/${M}/tickets?${q}`)).items as { id: string }[]).map((x) => x.id);
     expect(await listed("priority=urgent&tag=vip&assignee=none")).toContain(t.id);
     expect(await listed("tag=late")).not.toContain(t.id);
+    expect(await listed("status=unfinished")).toContain(t.id);
+    ok(await staff(AGENT, "POST", `tickets/${t.id}/status`, { status: "solved" }));
+    expect(await listed("status=unfinished")).not.toContain(t.id);
   });
 
   it("an agent takes a free ticket, and only a lead takes one away", async () => {
