@@ -12,8 +12,8 @@ docker compose -p commerceos down -v        # stop and delete the data
 Then open http://localhost:3001 for the shop and http://localhost:3000 for the console. A stack filled by an older version may lack
 people or data that newer pages expect: start it with new data (`down -v`). The first run writes random secrets to `.env` here (ignored by git,
 readable by you only); `DEMO_PASSWORD` in it is the password of the demo people: `amina`
-(admin), `rahim` (reconciler) and `farida` (approver) of Demo Shop, `imran` (order manager) and
-`salma` (support agent) of Taant Ghar. Shoppers have accounts of their own: open one in
+(admin), `rahim` (reconciler) and `farida` (approver) of Demo Shop, `imran` (order manager),
+`salma` (support agent), `nasrin` (merchandiser) and `jamal` (inventory manager) of Taant Ghar. Shoppers have accounts of their own: open one in
 the shop with any address, and find its letter at http://localhost:8025, where all mail stays.
 
 | | |

@@ -66,6 +66,16 @@
       "id": "00000000-0000-4000-8000-000000000005",
       "username": "imran", "email": "imran@demo.test", "emailVerified": true, "enabled": true, "firstName": "Imran", "lastName": "Demo",
       "credentials": [{ "type": "password", "value": "${DEMO_PASSWORD}", "temporary": false }]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "username": "nasrin", "email": "nasrin@demo.test", "emailVerified": true, "enabled": true, "firstName": "Nasrin", "lastName": "Demo",
+      "credentials": [{ "type": "password", "value": "${DEMO_PASSWORD}", "temporary": false }]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "username": "jamal", "email": "jamal@demo.test", "emailVerified": true, "enabled": true, "firstName": "Jamal", "lastName": "Demo",
+      "credentials": [{ "type": "password", "value": "${DEMO_PASSWORD}", "temporary": false }]
     }
   ]
 }
