@@ -1,0 +1,254 @@
+# The reconciliation part of CommerceOS on one machine: platform, ingestion, recon, exceptions, the
+# edge and the console, with what they need. For trying it out and for end-to-end tests, not for
+# production: one broker, one database server, plain HTTP on localhost. Start it with ./up.sh.
+name: commerceos
+
+x-service: &service
+  restart: unless-stopped
+  networks: [inside]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+
+x-replica: &replica
+  <<: *service
+  image: commerceos/tenancy-replica:compose
+  depends_on:
+    databases: { condition: service_completed_successfully }
+    topics: { condition: service_completed_successfully }
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run ./up.sh}
+      POSTGRES_INITDB_ARGS: --locale=C.UTF-8
+    command: [postgres, -c, max_connections=300]
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: while the image sets itself up the server listens on its socket only.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 2s
+      retries: 60
+    networks: [inside]
+
+  databases:
+    image: postgres:18
+    entrypoint: [bash, /databases.sh]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PLATFORM_DATABASE_PASSWORD: ${PLATFORM_DATABASE_PASSWORD}
+      INGESTION_DATABASE_PASSWORD: ${INGESTION_DATABASE_PASSWORD}
+      RECON_DATABASE_PASSWORD: ${RECON_DATABASE_PASSWORD}
+      EXCEPTIONS_DATABASE_PASSWORD: ${EXCEPTIONS_DATABASE_PASSWORD}
+    volumes:
+      - ../../db:/db:ro
+      - ./databases.sh:/databases.sh:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [inside]
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes: [kafka:/var/lib/kafka/data]
+    healthcheck:
+      test: [CMD, /opt/kafka/bin/kafka-broker-api-versions.sh, --bootstrap-server, localhost:9092]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    networks: [inside]
+
+  topics:
+    image: apache/kafka:3.9.1
+    entrypoint: [bash, /create-topics.sh]
+    volumes: [./create-topics.sh:/create-topics.sh:ro]
+    depends_on:
+      kafka: { condition: service_healthy }
+    networks: [inside]
+
+  redis:
+    <<: *service
+    image: redis:8
+    user: redis
+    command: [redis-server, --save, "", --appendonly, "no"]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 30
+
+  # The object store shared by ingestion, recon and exceptions; the services run as this user.
+  objects:
+    image: postgres:18
+    entrypoint: [chown, "65532:65532", /objects]
+    volumes: [objects:/objects]
+    network_mode: none
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: [start-dev, --import-realm]
+    environment:
+      # Browsers use localhost:8081; the services use keycloak:8080. Tokens always name the first.
+      KC_HOSTNAME: http://localhost:8081
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      CONSOLE_CLIENT_SECRET: ${CONSOLE_CLIENT_SECRET}
+      DEMO_PASSWORD: ${DEMO_PASSWORD}
+    volumes: [./realm.json:/opt/keycloak/data/import/realm.json:ro]
+    ports: ["127.0.0.1:8081:8080"]
+    healthcheck:
+      test: [CMD, bash, -c, "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 3s
+      retries: 60
+    networks: [inside, outside]
+
+  platform:
+    <<: *service
+    image: commerceos/platform:compose
+    build: { context: ../.., dockerfile: services/platform/Dockerfile }
+    environment:
+      NODE_ENV: development # the identity provider is plain HTTP here
+      PLATFORM_DATABASE_URL: postgres://platform_app:${PLATFORM_DATABASE_PASSWORD}@postgres:5432/platform
+      PLATFORM_MAINT_DATABASE_URL: postgres://platform_maint:${PLATFORM_DATABASE_PASSWORD}@postgres:5432/platform
+      PLATFORM_KAFKA_BROKERS: kafka:9092
+      PLATFORM_GATEWAY_TOKEN: ${PLATFORM_GATEWAY_TOKEN}
+      PLATFORM_BOOTSTRAP_TOKEN: ${PLATFORM_BOOTSTRAP_TOKEN}
+      PLATFORM_API_KEY_PEPPER: ${PLATFORM_API_KEY_PEPPER}
+      PLATFORM_API_KEY_ENV: test
+      PLATFORM_OIDC_ISSUER: http://localhost:8081/realms/commerceos
+      PLATFORM_OIDC_AUDIENCE: commerceos
+      PLATFORM_OIDC_JWKS_URL: http://keycloak:8080/realms/commerceos/protocol/openid-connect/certs
+    depends_on:
+      databases: { condition: service_completed_successfully }
+      topics: { condition: service_completed_successfully }
+
+  ingestion-replica:
+    <<: *replica
+    build: { context: ../.., dockerfile: services/tenancy-replica/Dockerfile }
+    environment:
+      TENANCY_REPLICA_SERVICE: ingestion
+      TENANCY_REPLICA_DATABASE_URL: postgres://ingestion_maint:${INGESTION_DATABASE_PASSWORD}@postgres:5432/ingestion
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  recon-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: recon
+      TENANCY_REPLICA_DATABASE_URL: postgres://recon_maint:${RECON_DATABASE_PASSWORD}@postgres:5432/recon
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  exceptions-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: exceptions
+      TENANCY_REPLICA_DATABASE_URL: postgres://exceptions_maint:${EXCEPTIONS_DATABASE_PASSWORD}@postgres:5432/exceptions
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+
+  ingestion:
+    <<: *service
+    image: commerceos/ingestion:compose
+    build: { context: ../.., dockerfile: services/ingestion/Dockerfile }
+    environment:
+      INGESTION_DATABASE_URL: postgres://ingestion_app:${INGESTION_DATABASE_PASSWORD}@postgres:5432/ingestion
+      INGESTION_RELAY_DATABASE_URL: postgres://ingestion_maint:${INGESTION_DATABASE_PASSWORD}@postgres:5432/ingestion
+      INGESTION_KAFKA_BROKERS: kafka:9092
+      INGESTION_OBJECT_DIR: /objects
+      INGESTION_HASH_KEY: ${INGESTION_HASH_KEY}
+      INGESTION_GATEWAY_TOKEN: ${INGESTION_GATEWAY_TOKEN}
+    volumes: [objects:/objects]
+    tmpfs: [/tmp]
+    depends_on: &data
+      databases: { condition: service_completed_successfully }
+      topics: { condition: service_completed_successfully }
+      objects: { condition: service_completed_successfully }
+
+  recon:
+    <<: *service
+    image: commerceos/recon:compose
+    build: { context: ../.., dockerfile: services/recon/Dockerfile }
+    environment:
+      RECON_DATABASE_URL: postgres://recon_app:${RECON_DATABASE_PASSWORD}@postgres:5432/recon
+      RECON_MAINT_DATABASE_URL: postgres://recon_maint:${RECON_DATABASE_PASSWORD}@postgres:5432/recon
+      RECON_KAFKA_BROKERS: kafka:9092
+      RECON_OBJECT_DIR: /objects
+      RECON_GATEWAY_TOKEN: ${RECON_GATEWAY_TOKEN}
+      RECON_DEBOUNCE: 3s # a run starts soon after an import, for somebody watching
+    volumes: [objects:/objects]
+    tmpfs: [/tmp]
+    depends_on: *data
+
+  exceptions:
+    <<: *service
+    image: commerceos/exceptions:compose
+    build: { context: ../.., dockerfile: services/exceptions/Dockerfile }
+    environment:
+      EXCEPTIONS_DATABASE_URL: postgres://exceptions_app:${EXCEPTIONS_DATABASE_PASSWORD}@postgres:5432/exceptions
+      EXCEPTIONS_MAINT_DATABASE_URL: postgres://exceptions_maint:${EXCEPTIONS_DATABASE_PASSWORD}@postgres:5432/exceptions
+      EXCEPTIONS_KAFKA_BROKERS: kafka:9092
+      EXCEPTIONS_OBJECT_DIR: /objects
+      EXCEPTIONS_GATEWAY_TOKEN: ${EXCEPTIONS_GATEWAY_TOKEN}
+      EXCEPTIONS_RECON_URL: http://recon:8080
+      EXCEPTIONS_RECON_GATEWAY_TOKEN: ${RECON_GATEWAY_TOKEN}
+    volumes: [objects:/objects:ro]
+    depends_on: *data
+
+  edge:
+    <<: *service
+    image: commerceos/edge:compose
+    build: { context: ../.., dockerfile: services/edge/Dockerfile }
+    environment:
+      EDGE_PUBLIC_URL: http://localhost:3000
+      EDGE_REDIS_URL: redis://redis:6379
+      EDGE_SESSION_KEY: ${EDGE_SESSION_KEY}
+      EDGE_OIDC_ISSUER: http://localhost:8081/realms/commerceos
+      EDGE_OIDC_DISCOVERY_URL: http://keycloak:8080/realms/commerceos/.well-known/openid-configuration
+      EDGE_OIDC_CLIENT_ID: console
+      EDGE_OIDC_CLIENT_SECRET: ${CONSOLE_CLIENT_SECRET}
+      EDGE_PLATFORM_URL: http://platform:8080
+      EDGE_PLATFORM_GATEWAY_TOKEN: ${PLATFORM_GATEWAY_TOKEN}
+      EDGE_INGESTION_URL: http://ingestion:8080
+      EDGE_INGESTION_GATEWAY_TOKEN: ${INGESTION_GATEWAY_TOKEN}
+      EDGE_RECON_URL: http://recon:8080
+      EDGE_RECON_GATEWAY_TOKEN: ${RECON_GATEWAY_TOKEN}
+      EDGE_EXCEPTIONS_URL: http://exceptions:8080
+      EDGE_EXCEPTIONS_GATEWAY_TOKEN: ${EXCEPTIONS_GATEWAY_TOKEN}
+    ports: ["127.0.0.1:3000:8080"]
+    depends_on:
+      redis: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    networks: [inside, outside]
+
+  # Fills the demo through the public API, then exits. Safe to run again.
+  seed:
+    <<: *service
+    restart: "no"
+    image: node:24
+    command: [node, /seed.mjs]
+    environment:
+      DEMO_PASSWORD: ${DEMO_PASSWORD}
+      PLATFORM_BOOTSTRAP_TOKEN: ${PLATFORM_BOOTSTRAP_TOKEN}
+    volumes: [./seed.mjs:/seed.mjs:ro]
+    depends_on: [edge, platform, ingestion, recon, exceptions]
+    profiles: [seed]
+
+networks:
+  # Nothing in here reaches the internet, or is reached from outside but through a published port.
+  inside: { internal: true }
+  outside: {}
+
+volumes:
+  postgres:
+  kafka:
+  objects:
