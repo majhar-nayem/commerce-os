@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { Problem } from "./api.js";
 import { say } from "./announce.js";
@@ -162,6 +162,22 @@ export function useAction<V, R>(fn: (v: V) => Promise<R>, opts: { done?: (r: R, 
     },
     onSettled: () => cache.invalidateQueries({ refetchType: "active" }),
   });
+}
+
+/**
+ * The version an edit is based on: the one that was there when it began, so a change somebody made
+ * meanwhile is refused and shown, not written over. Once it was shown, the edit goes on from that one.
+ */
+export function useBase<V>(began: V, field: string): { base: V; refused: (e: Error) => void } {
+  const [base, set] = useState(began);
+  return {
+    base,
+    refused: (e) => {
+      if (e instanceof Problem && e.code === "version_conflict" && field in e.extra) {
+        set(e.extra[field] as V);
+      }
+    },
+  };
 }
 
 export function ActionError({ error }: { error: Error | null }) {

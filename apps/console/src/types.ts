@@ -510,3 +510,155 @@ export interface Assistance {
     citations: { claim_id: string; kind: string; field: string; shown: string }[];
   };
 }
+
+// ---------------------------------------------------------------------------- what is sold
+
+export interface ProductRow {
+  id: string;
+  handle: string;
+  title: string;
+  status: string;
+  version: number;
+  updated_at: string;
+}
+
+export interface Variant {
+  id: string;
+  sku: string;
+  option_values: string[];
+  status: "active" | "archived";
+  tax_class: string;
+  weight_grams: number | null;
+  barcode?: string;
+}
+
+export interface Product extends ProductRow {
+  merchant_id: string;
+  description: string;
+  publish_at: string | null;
+  attributes: Record<string, unknown>;
+  options: string[];
+  variants: Variant[];
+  media: { id: string; object_key: string; content_type: string; alt_text: string }[];
+  categories: Category[];
+}
+
+export interface Category {
+  id: string;
+  path: string;
+  name: string;
+}
+
+export interface PriceList {
+  id: string;
+  name: string;
+  currency: string;
+  prices_include_tax: boolean;
+  priority: number;
+}
+
+export interface InForce {
+  id: string;
+  status: "draft" | "published" | "retired";
+  valid_from: string;
+  valid_until: string | null;
+}
+
+export interface PriceListDetail extends PriceList {
+  versions: (InForce & { price_count: number })[];
+}
+
+/** What a variant costs now in one list; without an amount it cannot be bought in that currency. */
+export interface PriceRow {
+  variant_id: string;
+  product_id: string;
+  sku: string;
+  variant_status: string;
+  amount_minor: string | null;
+  compare_at_minor: string | null;
+}
+
+export interface CurrentPrices {
+  price_list_id: string;
+  currency: string;
+  version: InForce | null;
+  /** Prepared earlier: it begins as it was written, whatever is changed before. */
+  upcoming: InForce | null;
+  items: PriceRow[];
+  next: string | null;
+}
+
+export interface PromotionRow {
+  id: string;
+  name: string;
+  stacking_class: string;
+  priority: number;
+  total_usage_limit: number | null;
+  per_customer_limit: number | null;
+  used_count: number;
+  /** It has no code, so every cart that fits gets it. */
+  automatic: boolean;
+}
+
+/** As the list gives them: with what runs now. */
+export type ListedPromotion = PromotionRow & { in_force: PromotionVersion | null };
+
+export interface PromotionVersion extends InForce {
+  kind: string;
+  scope: string;
+  /** A share of one, exact: "0.1" is 10%. */
+  percent: string | null;
+  amount_minor: string | null;
+  currency: string | null;
+  conditions: { eligibility?: Record<string, unknown>; applies_to?: { variant_ids: string[] }; buy_quantity?: number; get_quantity?: number };
+}
+
+export interface Promotion extends PromotionRow {
+  versions: PromotionVersion[];
+}
+
+export interface PromotionCode {
+  id: string;
+  code: string;
+  single_use: boolean;
+  status: string;
+}
+
+export interface Location {
+  id: string;
+  code: string;
+  name: string;
+  kind: "warehouse" | "store";
+  country: string;
+  pickup_enabled: boolean;
+  status: "active" | "inactive";
+}
+
+export interface StockItem {
+  id: string;
+  variant_id: string;
+  product_id: string;
+  sku: string;
+  variant_status: string;
+  location_id: string;
+  on_hand: number;
+  reserved: number;
+  available: number;
+  backorder_limit: number;
+  low_stock_threshold: number | null;
+  settings_version: number;
+}
+
+export interface Movement {
+  id: string;
+  kind: string;
+  quantity: number;
+  delta_on_hand: number;
+  delta_reserved: number;
+  on_hand_after: number;
+  reserved_after: number;
+  reference: string | null;
+  reason: string | null;
+  actor: string;
+  recorded_at: string;
+}

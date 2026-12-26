@@ -239,3 +239,25 @@ export const ticketEvent = lookup({
   reply_not_delivered: "A reply was not delivered",
   reply_never_confirmed: "Nobody knows whether a reply arrived",
 });
+
+// ---------------------------------------------------------------------------- what is sold
+
+export const productStatus = lookup({ draft: "Draft", scheduled: "Goes on sale later", published: "On sale", archived: "Withdrawn" });
+export const PRODUCT_STATUSES = ["published", "scheduled", "draft", "archived"];
+/** The attributes the shop shows under these names; any other one it shows under its own. */
+export const ATTRIBUTES: Record<string, string> = { material: "Material", made_in: "Made in", care: "Care", size: "Size", brand: "Brand" };
+export const versionStatus = lookup({ draft: "Draft", published: "Published", retired: "Replaced" });
+export const locationKind = lookup({ warehouse: "Warehouse", store: "Shop" });
+export const movement = lookup({
+  receive: "Received",
+  adjust: "Corrected",
+  reserve: "Held for an order",
+  release: "No longer held",
+  expire: "No longer held: the shopper did not finish",
+  ship: "Shipped",
+  return_restock: "Returned goods, back on the shelf",
+  transfer_out: "Moved to another place",
+  transfer_in: "Came from another place",
+});
+
+export const stacking = lookup({ stackable: "Together with other promotions", best_of: "Only the best of its kind", exclusive: "Never with another promotion" });

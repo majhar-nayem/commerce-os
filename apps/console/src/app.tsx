@@ -2,19 +2,25 @@ import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Announcer, useFocusKept } from "./announce.js";
 import { MerchantContext } from "./merchant.js";
+import { Categories } from "./pages/categories.js";
 import { ExceptionPage } from "./pages/exception.js";
 import { Exceptions } from "./pages/exceptions.js";
 import { Invite } from "./pages/invite.js";
 import { RunPage } from "./pages/run.js";
 import { OrderPage } from "./pages/order.js";
 import { Orders, PendingRefunds, UnpaidParcels } from "./pages/orders.js";
+import { Prices } from "./pages/prices.js";
+import { ProductPage } from "./pages/product.js";
+import { NewProduct, Products } from "./pages/products.js";
+import { NewPromotion, PromotionPage, Promotions } from "./pages/promotions.js";
 import { Runs } from "./pages/runs.js";
 import { Settings } from "./pages/settings.js";
+import { Places, Stock, StockItemPage } from "./pages/stock.js";
 import { SupportSetup } from "./pages/support-setup.js";
 import { TicketPage } from "./pages/ticket.js";
 import { Tickets } from "./pages/tickets.js";
 import type { Merchant } from "./types.js";
-import { AGENTS, RECON_READERS, SessionGate, signOut, useSession } from "./session.js";
+import { AGENTS, MERCHANDISERS, ORDER_MANAGERS, RECON_READERS, SessionGate, SHOP_STAFF, signOut, STOCK_MANAGERS, useSession } from "./session.js";
 import { ActionError, Button, Center, Empty, useAction, useTitle } from "./ui.js";
 
 export function App() {
@@ -43,6 +49,17 @@ export function App() {
             <Route path="tickets" element={<Tickets />} />
             <Route path="tickets/setup" element={<SupportSetup />} />
             <Route path="tickets/:id" element={<ByID page={TicketPage} />} />
+            <Route path="catalog" element={<Products />} />
+            <Route path="catalog/new" element={<NewProduct />} />
+            <Route path="catalog/products/:id" element={<ByID page={ProductPage} />} />
+            <Route path="catalog/categories" element={<Categories />} />
+            <Route path="catalog/prices" element={<Prices />} />
+            <Route path="catalog/promotions" element={<Promotions />} />
+            <Route path="catalog/promotions/new" element={<NewPromotion />} />
+            <Route path="catalog/promotions/:id" element={<ByID page={PromotionPage} />} />
+            <Route path="stock" element={<Stock />} />
+            <Route path="stock/locations" element={<Places />} />
+            <Route path="stock/:id" element={<ByID page={StockItemPage} />} />
             <Route path="*" element={<NotFound />} />
           </Route>
           <Route path="/settings/*" element={<Settings />} />
@@ -80,7 +97,14 @@ function ByID({ page: Page }: { page: () => ReactNode }) {
 function Landing() {
   const { can } = useSession();
   const { merchant } = useParams();
-  return <Navigate to={can(RECON_READERS, merchant) ? "exceptions" : can(AGENTS, merchant) ? "tickets" : "orders"} replace />;
+  const work = [
+    [RECON_READERS, "exceptions"],
+    [AGENTS, "tickets"],
+    [ORDER_MANAGERS, "orders"],
+    [MERCHANDISERS, "catalog"],
+    [STOCK_MANAGERS, "stock"],
+  ] as const;
+  return <Navigate to={work.find(([roles]) => can(roles, merchant))?.[1] ?? "orders"} replace />;
 }
 
 function MerchantPages() {
@@ -180,6 +204,12 @@ function Shell() {
               )}
               <NavLink to={`/m/${current.id}/orders`}>Orders</NavLink>
               {can(AGENTS, current.id) && <NavLink to={`/m/${current.id}/tickets`}>Tickets</NavLink>}
+              {can(SHOP_STAFF, current.id) && (
+                <>
+                  <NavLink to={`/m/${current.id}/catalog`}>Catalog</NavLink>
+                  <NavLink to={`/m/${current.id}/stock`}>Stock</NavLink>
+                </>
+              )}
             </>
           )}
           <NavLink to="/settings">Settings</NavLink>

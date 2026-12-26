@@ -3,12 +3,13 @@ import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useSaid } from "../announce.js";
 import { api } from "../api.js";
+import { More, usePages } from "../list.js";
 import { useMerchant } from "../merchant.js";
 import { AGENTS, LEADS, useMembers, useSession } from "../session.js";
 import type { Ticket, TicketRow } from "../types.js";
 import { ActionError, Button, Dialog, Empty, ErrorNote, Field, Loading, rowKeys, showMissing, Tag, Time, useAction, useIdempotencyKey, useTitle } from "../ui.js";
 import { plain, PRIORITIES, TICKET_STATUSES, ticketStatus } from "../words.js";
-import { More, orderNumber, usePages } from "./orders.js";
+import { orderNumber } from "./orders.js";
 
 export const ticketTone = (s: string) => ({ new: "warn", open: "info", solved: "good", closed: "good" })[s] as "warn" | "info" | "good" | undefined;
 export const priorityTone = (p: string) => ({ urgent: "bad", high: "warn" })[p] as "bad" | "warn" | undefined;

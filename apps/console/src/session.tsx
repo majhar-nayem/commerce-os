@@ -34,6 +34,10 @@ export const RECEIVERS = ["order_manager", "fulfilment_operator", "inventory_man
 /** May see who a shopper is. */
 export const CONTACT_READERS = ["order_manager", "fulfilment_operator", "support_agent", "support_lead", "admin"];
 export const AGENTS = ["support_agent", "support_lead", "admin"];
+export const MERCHANDISERS = ["merchandiser", "admin"];
+export const STOCK_MANAGERS = ["inventory_manager", "admin"];
+/** Whose work touches what the shop sells; anybody else with a role can still open those pages. */
+export const SHOP_STAFF = ["merchandiser", "inventory_manager", "order_manager", "fulfilment_operator", "support_agent", "support_lead", "admin"];
 export const LEADS = ["support_lead", "admin"];
 
 export const canWith = (me: Me) => (roles: readonly string[], merchantID?: string) =>
