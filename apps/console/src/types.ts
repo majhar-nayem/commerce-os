@@ -267,3 +267,246 @@ export interface AuditEntry {
   details: Record<string, unknown>;
   hash: string;
 }
+
+// ---------------------------------------------------------------------------- orders
+
+export interface OrderRow {
+  id: string;
+  order_number: string;
+  currency: string;
+  total_minor: string;
+  order_status: string;
+  payment_status: string;
+  fulfilment_status: string;
+  placed_at: string;
+}
+
+export interface OrderLine {
+  line_no: number;
+  sku: string;
+  title: string;
+  quantity: number;
+  unit_price_minor: string;
+  total_minor: string;
+  fulfilled_qty: number;
+  cancelled_qty: number;
+  returned_qty: number;
+}
+
+export interface Tender {
+  tender_index: number;
+  kind: string;
+  amount_minor: string;
+  authorised_minor: string;
+  captured_minor: string;
+  refunded_minor: string;
+  voided: boolean;
+}
+
+export interface Refund {
+  id: string;
+  order_id: string;
+  source: string;
+  return_id: string | null;
+  destination: string;
+  amount_minor: string;
+  reason: string;
+  requested_by: string;
+  requires_approval: boolean;
+  approved_by: string | null;
+  status: string;
+  created_at: string;
+  allocations: { id: string; amount_minor: string; status: string; failure_code: string | null; outcome_unknown_at: string | null }[];
+}
+
+export interface OrderReturn {
+  id: string;
+  status: string;
+  method: string;
+  reason: string;
+  resolution: string | null;
+  rejection_reason: string | null;
+  requested_by: string;
+  requested_at: string;
+  lines: { line_no: number; quantity: number; received_qty: number; restock: boolean | null }[];
+}
+
+export interface Capture {
+  shipment_id: string;
+  order_id: string;
+  amount_minor: string;
+  status: string;
+  failure_code: string | null;
+  outcome_unknown_at: string | null;
+  created_at: string;
+}
+
+/** What a list over many orders says of each row's order. */
+export interface OfOrder {
+  order_number: string;
+  currency: string;
+}
+
+export interface Happened {
+  kind: string;
+  actor: string;
+  payload: Record<string, unknown>;
+  occurred_at: string;
+}
+
+export interface Order extends OrderRow {
+  merchant_id: string;
+  customer_id: string | null;
+  tax_inclusive: boolean;
+  subtotal_minor: string;
+  discount_minor: string;
+  shipping_minor: string;
+  tax_minor: string;
+  fulfilment_method: string | null;
+  lines: OrderLine[];
+  tenders: Tender[];
+  refundable_minor: string;
+  returnable_until: string | null;
+  cancellation: { status: string; reason_code: string | null; refusal_code: string | null; requested_at: string } | null;
+  returns: OrderReturn[];
+  refunds: Refund[];
+  shipments: { shipment_id: string; recorded_at: string; lines: { line_no: number; quantity: number }[] }[];
+  captures: Capture[];
+  timeline: Happened[];
+}
+
+export type Contact = { erased: true } | { erased: false; contact: { email: string; name: string; phone?: string; address?: Record<string, string> } };
+
+// ---------------------------------------------------------------------------- support
+
+/** Numbers that can grow without end (number, version) arrive as text. */
+export interface Ticket {
+  id: string;
+  number: string;
+  merchant_id: string;
+  channel: string;
+  status: string;
+  priority: string;
+  subject: string;
+  customer_id: string | null;
+  has_email: boolean;
+  assignee_user_id: string | null;
+  team: string | null;
+  tags: string[];
+  language: string | null;
+  merged_into_id: string | null;
+  follow_up_of_id: string | null;
+  created_at: string;
+  updated_at: string;
+  version: string;
+}
+export type TicketRow = Ticket & { due_at?: string | null };
+
+export interface Message {
+  id: string;
+  direction: "inbound" | "outbound" | "internal_note";
+  author_id: string | null;
+  drafted_by: string | null;
+  body: string;
+  redactions: number;
+  attachments: unknown[];
+  superseded: boolean;
+  sender_verified: boolean | null;
+  auto_submitted: boolean;
+  delivery: string | null;
+  created_at: string;
+}
+
+export interface TicketAction {
+  id: string;
+  kind: string;
+  goodwill: boolean;
+  order_id: string;
+  requested_by: string;
+  status: string;
+  reason_code: string | null;
+  requested_at: string;
+}
+
+export interface TicketDetail extends Ticket {
+  merged_ticket_ids: string[];
+  follow_up_ids: string[];
+  messages: Message[];
+  truncated: boolean;
+  links: { ticket_id: string; kind: string; ref_id: string }[];
+  sla_clocks: { id: string; metric: string; status: string; due_at: string }[];
+  actions: TicketAction[];
+  csat: { score: number; comment: string | null; received_at: string } | null;
+  timeline: Happened[];
+}
+
+export interface Step {
+  step: string;
+  source: string;
+  ref_id: string | null;
+  status: "ok" | "not_found" | "unavailable" | "not_connected";
+  read_at: string;
+  data: unknown;
+}
+
+export interface Evidence {
+  steps: Step[];
+  truncated: boolean;
+  customer_orders: { order_id: string; order_number: string; order_status: string; placed_at: string }[];
+}
+
+/** An order as its owner shows it to support: a part that is not there is not known. */
+export interface SeenOrder extends OrderRow {
+  lines: OrderLine[];
+  tenders: Tender[];
+  refunds?: Pick<Refund, "id" | "source" | "amount_minor" | "status" | "allocations">[];
+  returns?: Pick<OrderReturn, "id" | "status" | "lines">[];
+}
+
+export interface MacroAction {
+  type: string;
+  status?: string;
+  priority?: string;
+  tag?: string;
+  user_id?: string;
+}
+export interface Macro {
+  id: string;
+  merchant_id: string | null;
+  name: string;
+  body_template: string;
+  actions: MacroAction[];
+  active: boolean;
+}
+
+export interface SupportSettings {
+  business_hours: { id: string; name: string; timezone: string; /** Open from and to, in minutes since Monday 00:00. */ week: [number, number][]; holidays: string[] }[];
+  sla_policies: { id: string; name: string; active: boolean; targets: { priority: string; channel: string; first_response_minutes: number; next_response_minutes: number; resolution_minutes: number }[] }[];
+  routing_rules: { id: string; position: number; name: string; strategy: string; target_team: string | null; target_user_id: string | null; active: boolean }[];
+  teams: { team: string; user_id: string; active: boolean }[];
+  macros: Macro[];
+  mailboxes: { id: string; name: string; address: string; active: boolean }[];
+}
+
+interface Text {
+  text: string;
+}
+/** What ai answered: its words, and where the figures in them come from. */
+export interface Assistance {
+  id: string;
+  drafted_by: string;
+  status: "completed" | "refused" | "failed";
+  failure_code?: string | null;
+  missing_evidence: unknown[];
+  older_messages_left_out: boolean;
+  result?: {
+    category?: string;
+    priority?: string;
+    reason?: Text;
+    summary?: Text;
+    open_questions?: Text[];
+    body?: Text;
+    check_before_sending?: Text[];
+    citations: { claim_id: string; kind: string; field: string; shown: string }[];
+  };
+}

@@ -89,7 +89,8 @@ export type StaffTicket = z.infer<typeof StaffTicket>;
 export const ListTickets = z.strictObject({
   after: UUID.optional(),
   limit: LIMIT,
-  status: z.enum(["new", "open", "pending", "on_hold", "solved", "closed", "merged"]).optional(),
+  /** Or "unfinished": every one that still needs somebody. */
+  status: z.enum(["unfinished", "new", "open", "pending", "on_hold", "solved", "closed", "merged"]).optional(),
   priority: PRIORITY.optional(),
   team: TEAM.optional(),
   tag: TAG.optional(),

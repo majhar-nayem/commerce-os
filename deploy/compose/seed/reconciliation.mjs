@@ -1,6 +1,6 @@
 // The merchant whose books are looked at: "Demo Shop" with three accounts, a reconciler and an
 // approver, a rule set, and two weeks of files with a few things wrong in them.
-import { api, EDGE, send, token, until } from "./api.mjs";
+import { api, person, until } from "./api.mjs";
 
 // ------------------------------------------------------------------------------------------- files
 
@@ -93,19 +93,8 @@ export async function reconciliation() {
   const psp = await account("psp", "demo-psp", "Generic PSP");
   const bank = await account("bank", "demo-bank", "City Bank current account");
 
-  const users = (await api("/v1/users")).body.users;
-  for (const [name, display, role] of [["rahim", "Rahim Demo", "reconciler"], ["farida", "Farida Demo", "approver"]]) {
-    let user = users.find((u) => u.email === `${name}@demo.test`);
-    if (!user) {
-      user = (await api("/v1/users", { method: "POST", body: { email: `${name}@demo.test`, display_name: display } })).body.user;
-    }
-    if (user.status === "invited") {
-      // A new link each time: one from an interrupted run was shown once, and is gone.
-      const { invitation } = (await api(`/v1/users/${user.id}/invitation`, { method: "POST", body: {} })).body;
-      await send(`${EDGE}/v1/invitations/accept`, { method: "POST", token: await token(name), body: { token: invitation.token } });
-    }
-    await api("/v1/role-bindings", { method: "POST", ok: [409], body: { principal_type: "user", principal_id: user.id, role, merchant_id: merchant.id } });
-  }
+  await person("rahim", "reconciler", merchant.id);
+  await person("farida", "approver", merchant.id);
   console.log(`merchant ${merchant.name}, three accounts, a reconciler and an approver`);
 
   // recon and ingestion learn of the merchant from platform's events: ask until they have.

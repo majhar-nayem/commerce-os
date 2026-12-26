@@ -470,7 +470,7 @@ describe("shipping and capture (S7)", () => {
     await ship(p.id, [[1, 2]]);
     await card.declineCapture(1);
     const failed = (await staff(MANAGER, "GET", `/v1/merchants/${M}/captures/failed`)).body.items.find((c: { order_id: string }) => c.order_id === p.id);
-    expect(failed).toMatchObject({ status: "failed", failure_code: "card_declined", attempt: 1 });
+    expect(failed).toMatchObject({ status: "failed", failure_code: "card_declined", attempt: 1, order_number: (await detail(p.id)).order_number, currency: "BDT" });
     expect((await staff(AGENT, "POST", `/v1/captures/${failed.shipment_id}/retry`)).status).toBe(403);
     expect((await staff(MANAGER, "POST", `/v1/captures/${failed.shipment_id}/retry`)).body).toMatchObject({ status: "requested", attempt: 2 });
     await card.declineCapture(1); // a late copy of the first answer
@@ -599,7 +599,7 @@ describe("refunds (INV-O-3, INV-O-5)", () => {
     expect(r.status).toBe(403); // an approver does not ask
     const g = await ask(MANAGER, p.id, 100n, { goodwill: true });
     expect(g.body).toMatchObject({ status: "pending_approval", source: "goodwill" });
-    expect((await staff(APPROVER, "GET", `/v1/merchants/${M}/refunds/pending`)).body.items.map((x: { id: string }) => x.id)).toContain(g.body.id);
+    expect((await staff(APPROVER, "GET", `/v1/merchants/${M}/refunds/pending`)).body.items.find((x: { id: string }) => x.id === g.body.id)).toMatchObject({ order_number: (await detail(p.id)).order_number, currency: "BDT" });
     expect((await staff(MANAGER, "POST", `/v1/refunds/${g.body.id}/approve`)).status).toBe(403);
     await admin.query(`UPDATE replica_role_bindings SET role = 'admin' WHERE principal_id = $1`, [MANAGER]);
     expect((await staff(MANAGER, "POST", `/v1/refunds/${g.body.id}/approve`)).body.code).toBe("four_eyes");
@@ -970,6 +970,11 @@ describe("access", () => {
     } while (after !== "");
     expect(seen).toEqual(ids);
     expect((await staff(MANAGER, "GET", `/v1/merchants/${M}/orders?limit=3&status=placed`)).body.items).toHaveLength(3);
+    const { order_number: number } = (await staff(MANAGER, "GET", `/v1/orders/${ids[2]}`)).body;
+    const numbered = async (q: string) => (await staff(MANAGER, "GET", `/v1/merchants/${M}/orders?${q}`)).body.items.map((o: { id: string }) => o.id);
+    expect(await numbered(`order_number=${number.toLowerCase()}`)).toEqual([ids[2]]);
+    expect(await numbered(`order_number=${number}&status=cancelled`)).toEqual([]);
+    expect((await staff(MANAGER, "GET", `/v1/merchants/${M}/orders?order_number=%25`)).status).toBe(400);
     expect((await staff(STRANGER, "GET", `/v1/merchants/${M}/orders`)).status).toBe(404);
   });
 });

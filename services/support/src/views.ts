@@ -99,7 +99,7 @@ export async function staffView(tx: Tx, keys: Keys, tenantID: string, id: string
     follow_up_ids: followUps.rows.map((r) => r.id),
     messages,
     truncated,
-    links: await linksOf(tx, ids),
+    links: await linksOf(tx, [id]), // a merge carried over what its source had
     sla_clocks: clocks.rows,
     actions: await actionsOf(tx, ids),
     csat:
@@ -132,7 +132,8 @@ export async function listTickets(tx: Tx, keys: Keys, tenantID: string, merchant
     params.push(v);
     where.push(sql(`$${params.length}`));
   };
-  if (q.status !== undefined) add((n) => `t.status = ${n}`, q.status);
+  if (q.status === "unfinished") where.push("t.status IN ('new', 'open', 'pending', 'on_hold')");
+  else if (q.status !== undefined) add((n) => `t.status = ${n}`, q.status);
   if (q.priority !== undefined) add((n) => `t.priority = ${n}`, q.priority);
   if (q.team !== undefined) add((n) => `t.team = ${n}`, q.team);
   if (q.tag !== undefined) add((n) => `${n} = ANY(t.tags)`, q.tag);
@@ -234,7 +235,7 @@ export async function aiView(tx: Tx, keys: Keys, tenantID: string, merchantID: s
     /** Older messages were left out. */
     truncated: truncated || newest.length < all.length,
     messages: newest,
-    links: (await linksOf(tx, ids)).map((l) => ({ kind: l.kind, ref_id: l.ref_id })),
+    links: (await linksOf(tx, [id])).map((l) => ({ kind: l.kind, ref_id: l.ref_id })),
   };
 }
 

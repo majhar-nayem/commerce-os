@@ -1,25 +1,7 @@
 // The console in a browser against every real service: sign in at the identity provider, work an
 // exception to its end with two people, and scan each page for accessibility faults.
-import { AxeBuilder } from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
-
-const password = process.env.DEMO_PASSWORD ?? "";
-
-async function signIn(page: Page, who: string): Promise<void> {
-  await page.getByRole("link", { name: "Sign in" }).click();
-  await page.getByLabel("Username or email").fill(who);
-  await page.locator("input[type=password]").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
-}
-
-async function accessible(page: Page): Promise<void> {
-  const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
-  expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
-}
-
-test.beforeAll(() => {
-  expect(password, "DEMO_PASSWORD, from deploy/compose/.env").not.toBe("");
-});
+import { expect, test } from "@playwright/test";
+import { accessible, signIn } from "./people";
 
 test("two people settle an exception, and the next run agrees", async ({ browser }) => {
   const rahim = await (await browser.newContext()).newPage();

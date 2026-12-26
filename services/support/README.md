@@ -58,7 +58,7 @@ ai, dispatcher ──/internal/v1──► the masked thread, articles; a ticket
 | No card number is stored (INV-SUP-4) | the redactor, before sealing; its version is on every message |
 | Messages are never edited (INV-SUP-1) | append-only for the application role; a note is superseded once, by its author |
 | A person sends every reply, an AI draft too (INV-SUP-3) | API keys are refused; the database checks the sender is the signed-in user, and that only such a message is delivered |
-| A merge is final and shows nobody another's messages (INV-SUP-2) | leads only, same requester only; the database allows a live target of the same merchant |
+| A merge is final and shows nobody another's messages (INV-SUP-2) | leads only, same requester only; the database allows a live target of the same merchant. The source's links are added to the target, where they can be acted on or removed |
 | Money moves only in orders (SUP-2) | a command that names a user; no table or macro holds an amount |
 | No clock breaches early or twice | the database checks the due time, and the worker works under the ticket's lock |
 | Personal data | sealed (AES-256-GCM, bound to tenant, row and field); an address is found by a keyed hash; none in events, logs or stored answers; each look at an address is recorded |
@@ -70,7 +70,7 @@ merchant). API keys may use the `GET`s (not the requester's address), search, an
 
 | Route | |
 |---|---|
-| `GET merchants/{m}/tickets`, `POST merchants/{m}/tickets/search` | the queue; by email, number, customer or order number |
+| `GET merchants/{m}/tickets`, `POST merchants/{m}/tickets/search` | the queue (`?status=unfinished` for what still needs somebody); by email, number, customer or order number |
 | `POST merchants/{m}/tickets` | for somebody on the phone, or from an integration |
 | `GET tickets/{id}`, `/requester`, `/evidence` | the ticket; the address (recorded); the live panel |
 | `PATCH tickets/{id}`, `POST …/status`, `…/assign` | optional `version`: 409 when the ticket has moved on |

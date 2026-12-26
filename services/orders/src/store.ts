@@ -164,7 +164,7 @@ export interface Refund {
 const REFUND = `r.id::text, r.order_id::text, r.idempotency_key, r.source, r.return_id::text, r.destination, r.amount_minor, r.reason,
   r.requested_by::text, r.requires_approval, r.approved_by::text, r.status, r.created_at`;
 
-async function withAllocations(tx: Tx, rows: Omit<Refund, "allocations">[]): Promise<Refund[]> {
+async function withAllocations<R extends Omit<Refund, "allocations">>(tx: Tx, rows: R[]): Promise<(R & Pick<Refund, "allocations">)[]> {
   if (rows.length === 0) {
     return [];
   }
@@ -186,10 +186,16 @@ export async function loadRefund(tx: Tx, id: string): Promise<Refund | undefined
   return (await withAllocations(tx, res.rows))[0];
 }
 
+/** What a list over many orders says of each row's order: an amount means nothing without its currency. */
+export interface OfOrder {
+  order_number: string;
+  currency: string;
+}
+
 /** Refunds waiting for a second person, oldest first. */
-export async function pendingRefunds(tx: Tx, merchantID: string, after: string | undefined, limit: number): Promise<Refund[]> {
-  const res = await tx.query<Omit<Refund, "allocations">>(
-    `SELECT ${REFUND} FROM order_refunds r JOIN orders o ON o.tenant_id = r.tenant_id AND o.id = r.order_id
+export async function pendingRefunds(tx: Tx, merchantID: string, after: string | undefined, limit: number): Promise<(Refund & OfOrder)[]> {
+  const res = await tx.query<Omit<Refund, "allocations"> & OfOrder>(
+    `SELECT ${REFUND}, o.order_number, o.currency FROM order_refunds r JOIN orders o ON o.tenant_id = r.tenant_id AND o.id = r.order_id
       WHERE r.status = 'pending_approval' AND o.merchant_id = $1::uuid AND r.id > $2::uuid
       ORDER BY r.id LIMIT $3`,
     [merchantID, after ?? "00000000-0000-0000-0000-000000000000", limit],
@@ -271,9 +277,9 @@ export async function loadCapture(tx: Tx, shipmentID: string): Promise<Capture |
 }
 
 /** Goods that left without being paid for: a person has to retry or chase them. */
-export async function failedCaptures(tx: Tx, merchantID: string, after: string | undefined, limit: number): Promise<Capture[]> {
-  const res = await tx.query<Capture>(
-    `SELECT ${CAPTURE} FROM order_captures c JOIN orders o ON o.tenant_id = c.tenant_id AND o.id = c.order_id
+export async function failedCaptures(tx: Tx, merchantID: string, after: string | undefined, limit: number): Promise<(Capture & OfOrder)[]> {
+  const res = await tx.query<Capture & OfOrder>(
+    `SELECT ${CAPTURE}, o.order_number, o.currency FROM order_captures c JOIN orders o ON o.tenant_id = c.tenant_id AND o.id = c.order_id
       WHERE c.status = 'failed' AND o.merchant_id = $1::uuid AND c.shipment_id > $2::uuid
       ORDER BY c.shipment_id LIMIT $3`,
     [merchantID, after ?? "00000000-0000-0000-0000-000000000000", limit],

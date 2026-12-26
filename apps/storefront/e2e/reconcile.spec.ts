@@ -49,7 +49,8 @@ test("an order, its payment, the payout and the bank's deposit agree", async ({ 
   expect((await request.post(`${SANDBOX}/sandbox/payouts`)).status()).toBe(201);
   const file = async (name: string) => (await request.get(`${SANDBOX}/sandbox/${name}`)).text();
   const [transactions, payouts, statement] = await Promise.all([file("transactions.csv"), file("payouts.csv"), file("bank-statement.csv")]);
-  const captures = transactions.trim().split("\n").slice(1);
+  const rows = transactions.trim().split("\n").slice(1);
+  const captures = rows.filter((row) => row.includes(",capture,"));
   expect(captures.at(-1)).toContain(",capture,430.00,-12.47,417.53,");
 
   const as = await admin(request);
@@ -63,13 +64,13 @@ test("an order, its payment, the payout and the bank's deposit agree", async ({ 
 
   const { scopes } = await as.get<{ scopes: { id: string; name: string }[] }>(`/v1/scopes?merchant_id=${merchant}`);
   const scope = scopes.find((s) => s.name === "Online shop")?.id ?? "";
-  // Each capture with its order, each payout with its deposit and its captures: nothing is left over.
+  // Each capture with its order and each refund with its capture, each payout with its deposit and its captures: nothing is left over.
   await expect
     .poll(
       async () => {
         const { runs } = await as.get<{ runs: Run[] }>(`/v1/scopes/${scope}/runs?limit=20`);
         const last = runs[0];
-        return last?.status === "completed" ? { ...last.counts, enough: (last.counts.Matched ?? 0) >= captures.length * 2 } : last?.status;
+        return last?.status === "completed" ? { ...last.counts, enough: (last.counts.Matched ?? 0) >= rows.length + captures.length } : last?.status;
       },
       { timeout: 45_000, intervals: [1_000] },
     )

@@ -660,6 +660,9 @@ describe("the life of a ticket", () => {
     const listed = async (q: string) => (ok(await staff(AGENT, "GET", `merchants/${M}/tickets?${q}`)).items as { id: string }[]).map((x) => x.id);
     expect(await listed("priority=urgent&tag=vip&assignee=none")).toContain(t.id);
     expect(await listed("tag=late")).not.toContain(t.id);
+    expect(await listed("status=unfinished")).toContain(t.id);
+    ok(await staff(AGENT, "POST", `tickets/${t.id}/status`, { status: "solved" }));
+    expect(await listed("status=unfinished")).not.toContain(t.id);
   });
 
   it("an agent takes a free ticket, and only a lead takes one away", async () => {
@@ -692,6 +695,24 @@ describe("merging (INV-SUP-2)", () => {
     // The customer still holds the old link: what they write reaches the ticket it lives on in.
     expect(ok(await write(b, "Hello?"), 201).ticket_id).toBe(a.id);
     expect(ok(await shop(a.customer, "GET", `tickets/${a.id}`)).messages).toHaveLength(3);
+  });
+
+  it("what the source was about can be acted on, and removed, on the target", async () => {
+    const a = await ticket();
+    const b = await ticket({ customer: a.customer });
+    const [order, dropped] = [uuidv7(), uuidv7()];
+    await consume(orderEvent(order, { customer: a.customer }));
+    await consume(orderEvent(dropped, { customer: a.customer }));
+    for (const [id, ref] of [[b.id, order], [b.id, dropped], [a.id, dropped]] as const) {
+      ok(await staff(AGENT, "POST", `tickets/${id}/links`, { kind: "order", ref_id: ref }));
+    }
+    ok(await staff(AGENT, "DELETE", `tickets/${a.id}/links/order/${dropped}`));
+    ok(await staff(LEAD, "POST", `tickets/${b.id}/merge`, { into: a.id }));
+    const links = async () => (await detail(a.id)).links.map((l: { ref_id: string }) => l.ref_id);
+    expect(await links()).toEqual([order]); // one that was removed there does not come back
+    ok(await staff(AGENT, "POST", `tickets/${a.id}/actions`, { kind: "cancel", order_id: order, reason_code: "customer_request" }), 202);
+    ok(await staff(AGENT, "DELETE", `tickets/${a.id}/links/order/${order}`));
+    expect(await links()).toEqual([]);
   });
 
   it("two opposite merges at once leave one ticket standing", async () => {
@@ -1010,7 +1031,9 @@ describe("actions", () => {
     ok(await staff(LEAD, "POST", `tickets/${from.id}/merge`, { into: into.id }));
     await consume(refundEvent(b.id, from.order, "requested"));
     await consume(refundEvent(b.id, from.order, "completed", "completed"));
-    expect((await detail(into.id)).actions).toMatchObject([{ id: b.id, status: "done" }]);
+    const there = await detail(into.id);
+    expect(there.actions).toMatchObject([{ id: b.id, status: "done" }]);
+    expect(there.links.map((l: { kind: string }) => l.kind).sort()).toEqual(["order", "order_refund"]);
   });
 
   it("orders may tell of an order in any sequence, and a record that makes no sense is skipped", async () => {

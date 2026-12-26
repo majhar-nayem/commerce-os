@@ -14,7 +14,7 @@ import { emailHash, normaliseEmail, seal } from "./pii.js";
 import { redact, REDACTOR_VERSION } from "./redactor.js";
 import { nextInTeam, route } from "./routing.js";
 import { Clocks, policyFor } from "./sla.js";
-import { change, link, lockFinal, mustLock, note, requireLive, requireVersion, TICKET, type Channel, type Priority, type Status, type Ticket } from "./store.js";
+import { change, link, linksOf, lockFinal, mustLock, note, requireLive, requireVersion, TICKET, type Channel, type Priority, type Status, type Ticket } from "./store.js";
 
 export type Keys = Pick<Config, "piiKeys" | "lookupKey">;
 
@@ -515,7 +515,16 @@ export async function merge(tx: Tx, tr: Trace, p: Principal, sourceID: string, t
   await events.statusChanged(tx, tr, merged, source.status);
   await note(tx, tr, merged, "merged", actor, { into: target.id });
   await note(tx, tr, target, "merged_in", actor, { from: source.id });
-  return { source: merged, target };
+  // The work goes on there, so what the source was about can be acted on and removed there. The source keeps
+  // its own, as history. A link somebody removed from the target stays removed.
+  let now = target;
+  const had = new Set((await tx.query<{ l: string }>(`SELECT kind || ref_id AS l FROM ticket_links WHERE ticket_id = $1::uuid`, [target.id])).rows.map((x) => x.l));
+  for (const l of await linksOf(tx, [source.id])) {
+    if (!had.has(l.kind + l.ref_id)) {
+      now = await link(tx, tr, now, l.kind, l.ref_id, p.id, actor);
+    }
+  }
+  return { source: merged, target: now };
 }
 
 /** Links the customer's own order when the message named one; anybody else's is not linked (WF-34 A6). */

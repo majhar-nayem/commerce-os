@@ -196,14 +196,23 @@ export function rowKeys(e: KeyboardEvent<HTMLElement>): void {
   }
 }
 
-/** A key for a write that may be repeated: the same content keeps its key, so a retry is not a second one. */
-export function useIdempotencyKey(): (content: unknown) => string {
+/**
+ * A key for a write that may be repeated: the same content keeps its key, so a retry is not a second one.
+ * Where the same may be meant twice, say spent() once the answer is there. Never tell the two apart by
+ * what a fresh read shows: after a lost answer that shows the first one, and the retry would be a second.
+ */
+export function useIdempotencyKey(): ((content: unknown) => string) & { spent: () => void } {
   const last = useRef<{ content: string; key: string }>(undefined);
-  return (content) => {
+  const keyFor = (content: unknown): string => {
     const c = JSON.stringify(content);
     if (last.current?.content !== c) {
       last.current = { content: c, key: crypto.randomUUID() };
     }
     return last.current.key;
   };
+  return Object.assign(keyFor, {
+    spent: () => {
+      last.current = undefined;
+    },
+  });
 }

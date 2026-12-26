@@ -205,6 +205,9 @@ export async function buildApp(d: AppDeps) {
     }
     if (req.method !== "GET") {
       requireSameOrigin(req);
+    } else if (!["same-origin", "none", undefined].includes(req.headers["sec-fetch-site"] as string | undefined)) {
+      // Some reads are recorded in the reader's name: a link on another site must not make one.
+      throw new Problem(403, "cross_origin", "this request did not come from the console");
     }
     return sessions.accessToken(id, (t) => signIn.renew(t));
   }

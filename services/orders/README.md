@@ -65,7 +65,7 @@ Console (`/v1`, gateway token and asserted identity):
 
 | Route | Who |
 |---|---|
-| `GET merchants/{m}/orders`, `GET orders/{id}` | any role for the merchant |
+| `GET merchants/{m}/orders` (`?status=`, `?order_number=`), `GET orders/{id}` | any role for the merchant |
 | `GET orders/{id}/contact` | order, support and fulfilment roles |
 | `POST orders/{id}/cancel` (202) | `order_manager`, `admin` |
 | `POST orders/{id}/returns`, `returns/{id}/approve`, `reject`, `settle` | `order_manager`, `admin` |

@@ -119,3 +119,7 @@ export const ListOrders = z.strictObject({
   status: z.enum(["placed", "cancellation_pending", "cancelled", "completed"]).optional(),
 });
 export type ListOrders = z.infer<typeof ListOrders>;
+
+/** Staff also look one up by the number the shopper reads out. */
+export const FindOrders = ListOrders.extend({ order_number: z.string().trim().toUpperCase().regex(/^[A-Z0-9-]{4,32}$/, "must be an order number").optional() });
+export type FindOrders = z.infer<typeof FindOrders>;
