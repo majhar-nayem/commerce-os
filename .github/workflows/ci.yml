@@ -50,7 +50,7 @@ jobs:
           docker run --rm -v "$PWD":/src:ro node:24 bash -euo pipefail -c '
             mkdir /work && cd /src
             tar --exclude=node_modules --exclude=dist -cf - package.json pnpm-workspace.yaml pnpm-lock.yaml \
-              tsconfig.base.json libs/ts contracts/gen/ts contracts/money services/exceptions services/platform services/pricing services/checkout services/orders services/support | tar -xf - -C /work
+              tsconfig.base.json libs/ts contracts/gen/ts contracts/money apps/console services/edge services/exceptions services/platform services/pricing services/checkout services/orders services/support | tar -xf - -C /work
             cd /work
             npm install --global --silent --no-fund --no-audit pnpm@9.15.9
             pnpm install --frozen-lockfile --ignore-scripts --reporter=silent
@@ -190,6 +190,34 @@ jobs:
       - run: ./services/platform/scripts/integration.sh
       - name: image builds
         run: docker build -f services/platform/Dockerfile -t commerceos/platform:ci .
+
+  edge-integration:
+    name: edge integration (Redis, fake identity provider and services)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./services/edge/scripts/integration.sh
+      - name: image builds
+        run: docker build -f services/edge/Dockerfile -t commerceos/edge:ci .
+
+  stack:
+    name: the whole stack, in a browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: start it and fill it through the API
+        run: ./deploy/compose/up.sh
+      - name: browser tests
+        run: ./apps/console/scripts/e2e.sh
+      - name: logs of the services
+        if: failure()
+        run: docker compose --project-directory deploy/compose logs --no-color --tail 200
 
   pricing-integration:
     name: pricing integration (PostgreSQL 18)
