@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ingestionv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/ingestion/v1"
+	"github.com/majhar-nayem/commerce-os/libs/go/objectstore"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/parse"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/profile"
 	"github.com/majhar-nayem/commerce-os/libs/go/records/snapshot"
@@ -303,24 +304,29 @@ func (s *Service) commit(ctx context.Context, tx store.Tx, imp store.Import, opt
 		return err
 	}
 
+	// Revisions were announced above, before the commit that contains them.
+	return s.announce(ctx, tx, imp, meta, counts, objectstore.Object{Key: snap.key, SHA256: snap.hash})
+}
+
+// announce ends every commit: the next commit sequence number, and ImportCommitted.
+func (s *Service) announce(ctx context.Context, tx store.Tx, imp store.Import, meta events.Meta, counts store.Counts, snap objectstore.Object) error {
 	if err := tx.LockCommitTail(ctx); err != nil {
 		return err
 	}
-	seq, at, err := tx.Commit(ctx, imp.ID, counts, snap.hash, snap.key)
+	seq, at, err := tx.Commit(ctx, imp.ID, counts, snap.SHA256, snap.Key)
 	if err != nil {
 		return err
 	}
 	committed, err := events.Event(meta, events.TopicImports, events.TypeImportCommitted, &ingestionv1.ImportCommitted{
 		ImportId: imp.ID, MerchantId: imp.MerchantID, ProviderAccountId: imp.AccountID,
-		SourceKind: events.SourceKind(imp.SourceKind), CommitSeq: seq, SnapshotHash: hex.EncodeToString(snap.hash),
-		SnapshotUri: snap.key, RowsTotal: int32(counts.Rows), RecordsCreated: int32(counts.Created),
+		SourceKind: events.SourceKind(imp.SourceKind), CommitSeq: seq, SnapshotHash: hex.EncodeToString(snap.SHA256),
+		SnapshotUri: snap.Key, RowsTotal: int32(counts.Rows), RecordsCreated: int32(counts.Created),
 		RecordsUnchanged: int32(counts.Unchanged), RecordsRevised: int32(counts.Revised),
 		ErrorCount: int32(counts.Errors), CommittedAt: timestamppb.New(at),
 	})
 	if err != nil {
 		return err
 	}
-	// Revisions were announced above, before the commit that contains them.
 	return tx.AppendOutbox(ctx, committed)
 }
 

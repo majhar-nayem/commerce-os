@@ -167,6 +167,25 @@ SELECT pg_temp.expect_fail('a revision cannot drop a tender an earlier revision 
      VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000bc', '2026-12-05 10:00+00',
        1, 'provider', '00000000-0000-7000-8000-0000000000d1', 'pi_1', 10000, 5000, 500, 'BDT')$q$);
 
+-- The commerceos connector (migration 0004): each order version waits, then belongs to one import.
+INSERT INTO commerceos_order_versions (tenant_id, order_id, version, merchant_id, event_id, payload, payment_intents, stored_values)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000e01', 1, '00000000-0000-7000-8000-0000000000a1',
+  '00000000-0000-7000-8000-000000000e09', '{}', '{}', '{}');
+SELECT pg_temp.expect_fail('an order version is kept once',
+  $q$INSERT INTO commerceos_order_versions (tenant_id, order_id, version, merchant_id, event_id, payload, payment_intents, stored_values)
+     VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000e01', 1, '00000000-0000-7000-8000-0000000000a1',
+       '00000000-0000-7000-8000-000000000e08', '{}', '{}', '{}')$q$);
+SELECT pg_temp.expect_fail('a settled order version names its import',
+  $q$UPDATE commerceos_order_versions SET status = 'imported', payload = NULL$q$);
+SELECT pg_temp.expect_fail('an order version keeps its content until it is settled',
+  $q$UPDATE commerceos_order_versions SET payload = NULL$q$);
+INSERT INTO imports (tenant_id, id, merchant_id, provider_account_id, source, source_kind, requested_by)
+VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-000000000e0f', '00000000-0000-7000-8000-0000000000a1',
+  '00000000-0000-7000-8000-0000000000d9', 'event_stream', 'orders', 'test');
+UPDATE commerceos_order_versions SET status = 'imported', payload = NULL, import_id = '00000000-0000-7000-8000-000000000e0f';
+SELECT pg_temp.expect_fail('a stored-value account is a gift card or store credit',
+  $q$INSERT INTO commerceos_stored_values VALUES ('00000000-0000-7000-8000-00000000000a', '00000000-0000-7000-8000-0000000000c9', 'points')$q$);
+
 -- Built-in CSV profiles are seeded by migration 0002, each with the hash of its definition.
 SELECT pg_temp.expect_eq('the built-in profiles are seeded with one version each',
   (SELECT count(*) FROM csv_profiles p JOIN csv_profile_versions v ON v.profile_id = p.id
@@ -209,6 +228,12 @@ SELECT pg_temp.expect_fail('record partitions are not created more than a year a
   $q$SELECT ensure_record_partitions('orders', ARRAY[(current_date + interval '2 years')::date])$q$);
 SELECT pg_temp.expect_fail('at most 12 months per call',
   $q$SELECT ensure_record_partitions('orders', ARRAY(SELECT ('2005-01-01'::date + make_interval(months => i))::date FROM generate_series(0, 12) i))$q$);
+SELECT pg_temp.expect_fail('the runtime role cannot rewrite an order version''s number',
+  $q$UPDATE commerceos_order_versions SET version = 9$q$);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000b';
+SELECT pg_temp.expect_eq('another tenant sees no waiting orders', (SELECT count(*) FROM commerceos_order_versions), 0);
+SET app.tenant_id = '00000000-0000-7000-8000-00000000000a';
+SELECT pg_temp.expect_eq('a tenant sees its own order versions', (SELECT count(*) FROM commerceos_order_versions), 1);
 SELECT pg_temp.expect_fail('the runtime role still cannot run DDL', $q$CREATE TABLE forged_partition (id int)$q$);
 RESET app.tenant_id;
 RESET ROLE;

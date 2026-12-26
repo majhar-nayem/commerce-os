@@ -45,6 +45,28 @@ type Order struct {
 	MerchantStatus   string    `json:"merchant_status"`
 	PaymentReference *string   `json:"payment_reference,omitempty"`
 	CustomerRefHash  []byte    `json:"customer_ref_hash,omitempty"`
+	// Tenders say how a first-party order was paid; an imported order has none (Part 05 §5.14.12).
+	Tenders []Tender `json:"tenders,omitempty"`
+}
+
+// Tender kinds (order_tenders.tender_kind).
+const (
+	TenderProvider    = "provider"
+	TenderGiftCard    = "gift_card"
+	TenderStoreCredit = "store_credit"
+)
+
+// Tender is one way an order was paid, with what was captured and refunded on it so far. A provider
+// tender names its account and payment intent, any other its stored-value account.
+type Tender struct {
+	Index             int    `json:"tender_index"`
+	Kind              string `json:"kind"`
+	ProviderAccountID string `json:"provider_account_id,omitempty"`
+	PaymentIntentID   string `json:"payment_intent_id,omitempty"` // cos_payment_intent_id at the provider
+	StoredValueID     string `json:"stored_value_id,omitempty"`
+	Amount            int64  `json:"amount_minor"`
+	Captured          int64  `json:"captured_minor"`
+	Refunded          int64  `json:"refunded_minor"`
 }
 
 // ProviderTransaction is one movement on a provider balance, signed by kind (M1.5).

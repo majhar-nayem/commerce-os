@@ -133,7 +133,8 @@ func (s *Service) load(ctx context.Context, p Principal, accountID, profileID st
 	if _, err := uuid.Parse(accountID); err != nil {
 		return loaded{}, &InvalidError{Code: "invalid_account_id", Detail: "account_id must be a UUID"}
 	}
-	if _, err := uuid.Parse(profileID); err != nil {
+	builtIn := profileID == "" // an import of the commerceos connector has no profile
+	if _, err := uuid.Parse(profileID); err != nil && !builtIn {
 		return loaded{}, &InvalidError{Code: "invalid_profile_id", Detail: "profile_id must be a UUID"}
 	}
 	var l loaded
@@ -159,6 +160,13 @@ func (s *Service) load(ctx context.Context, p Principal, accountID, profileID st
 		}
 		if write && !acc.Active {
 			return &InvalidError{Code: "account_disabled", Detail: "the account is disabled"}
+		}
+		if builtIn {
+			l = loaded{account: acc}
+			return nil
+		}
+		if write && acc.Provider == StoreProvider && acc.Kind == "order_source" {
+			return &InvalidError{Code: "account_is_built_in", Detail: "the store's own orders arrive by themselves; nothing can be imported into their account"}
 		}
 		pv, err := tx.GetProfileVersion(ctx, profileID, version)
 		if errors.Is(err, store.ErrNotFound) {
@@ -199,6 +207,9 @@ func (s *Service) parseOptions(tenantID string, l loaded) (parse.Options, error)
 // Upload stores the raw file, records the import and processes it (WF-06 steps 1-4). A dry run
 // parses the body without storing or committing anything (WF-06 A3).
 func (s *Service) Upload(ctx context.Context, p Principal, req UploadRequest) (Result, error) {
+	if req.ProfileID == "" {
+		return Result{}, &InvalidError{Code: "invalid_profile_id", Detail: "profile_id must be a UUID"}
+	}
 	l, err := s.load(ctx, p, req.AccountID, req.ProfileID, req.ProfileVersion, WriteRoles, true)
 	if err != nil {
 		return Result{}, err

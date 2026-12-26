@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -96,6 +97,12 @@ func (s *Store) EnsurePartitions(ctx context.Context, tenantID, table string, mo
 func Retryable(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && (pg.Code == "40P01" || pg.Code == "40001" || pg.Code == "55P03")
+}
+
+// RefusesData reports a refusal of the data itself (SQLSTATE class 22 or 23): sending it again changes nothing.
+func RefusesData(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "22") || strings.HasPrefix(pg.Code, "23"))
 }
 
 // IsCheckViolation reports a CHECK-style refusal (SQLSTATE 23514).

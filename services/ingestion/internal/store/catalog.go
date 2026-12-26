@@ -10,6 +10,7 @@ import (
 type Account struct {
 	ID         string
 	MerchantID string
+	Provider   string
 	Kind       string // psp | wallet | bank | order_source
 	Currency   string // empty when the account is not single-currency
 	Active     bool
@@ -21,9 +22,9 @@ func (tx Tx) GetAccount(ctx context.Context, id string) (Account, error) {
 	var currency *string
 	var status string
 	err := tx.QueryRow(ctx, `
-		SELECT id::text, merchant_id::text, account_kind, currency, status
+		SELECT id::text, merchant_id::text, provider, account_kind, currency, status
 		  FROM replica_provider_accounts WHERE id = $1`, id).
-		Scan(&a.ID, &a.MerchantID, &a.Kind, &currency, &status)
+		Scan(&a.ID, &a.MerchantID, &a.Provider, &a.Kind, &currency, &status)
 	if err != nil {
 		return Account{}, notFound(err)
 	}

@@ -1,4 +1,5 @@
-// Command ingestion runs the ingestion service: the import API and the outbox relay.
+// Command ingestion runs the ingestion service: the import API, the outbox relay and the built-in commerceos
+// connector.
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/majhar-nayem/commerce-os/libs/go/objectstore"
 	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
+	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/commerceos"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/config"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/httpapi"
 	"github.com/majhar-nayem/commerce-os/services/ingestion/internal/importer"
@@ -72,7 +74,7 @@ func run(log *slog.Logger) error {
 
 	var wg sync.WaitGroup
 	if cfg.RelayDatabaseURL != "" {
-		// One connection per shard (each holds its shard's session lock) plus headroom.
+		// One connection per shard (each holds its shard's session lock), the connector's lookup and headroom.
 		relayPool, err := newPool(ctx, cfg.RelayDatabaseURL, "svc_maintenance", outbox.Shards+2)
 		if err != nil {
 			return err
@@ -87,6 +89,19 @@ func run(log *slog.Logger) error {
 		relay := &outbox.Relay{Pool: relayPool, Producer: client, Log: log}
 		wg.Go(func() { relay.Run(ctx) })
 		log.Info("outbox relay started", "shards", outbox.Shards)
+
+		cons, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.ConsumerGroup(commerceos.Group),
+			kgo.ConsumeTopics(commerceos.Topics...), kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll(),
+			// A new deployment reads what the topics still hold: orders placed before it are orders too.
+			kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+		if err != nil {
+			return err
+		}
+		defer cons.CloseAllowingRebalance() // Close would wait forever for the last poll's rebalance block
+		consumer := &commerceos.Consumer{Client: allowRebalance{cons}, Store: svc, Log: log}
+		wg.Go(func() { consumer.Run(ctx) })
+		wg.Go(func() { svc.RunStores(ctx, relayPool, cfg.StoreInterval) })
+		log.Info("commerceos connector started", "interval", cfg.StoreInterval.String())
 	}
 
 	errc := make(chan error, 1)
@@ -110,6 +125,15 @@ func run(log *slog.Logger) error {
 	wg.Wait()
 	log.Info("stopped")
 	return err
+}
+
+// allowRebalance lets a rebalance proceed between polls (BlockRebalanceOnPoll keeps a partition from
+// moving while its records are being processed and committed).
+type allowRebalance struct{ *kgo.Client }
+
+func (c allowRebalance) PollFetches(ctx context.Context) kgo.Fetches {
+	c.Client.AllowRebalance()
+	return c.Client.PollRecords(ctx, 500) // a backlog must not outlast the group's rebalance timeout
 }
 
 // newPool connects as a login role and switches every connection to the group role it runs as.
