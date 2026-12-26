@@ -46,9 +46,17 @@ test("two people settle an exception, and the next run agrees", async ({ browser
     ["System", "exceptions.resolution.applied"],
     ["Amina", "ingestion.import.uploaded"],
   ] as const) {
-    // An entry reaches the log a moment after the act, so an early page is loaded again.
+    // An entry reaches the log a moment after the act, so an early page is loaded again; one from the
+    // seed may have been followed by more than a page of others.
+    const row = amina.getByRole("row", { name: what }).filter({ hasText: who }).first();
+    const older = amina.getByRole("button", { name: "Show older" });
     await expect(async () => {
-      const row = amina.getByRole("row", { name: what }).filter({ hasText: who }).first();
+      await expect(amina.locator("tbody tr").first()).toBeVisible();
+      while (!(await row.isVisible()) && (await older.isVisible())) {
+        const shown = await amina.locator("tbody tr").count();
+        await older.click();
+        await expect.poll(() => amina.locator("tbody tr").count()).toBeGreaterThan(shown);
+      }
       if (!(await row.isVisible())) {
         await amina.reload();
       }
