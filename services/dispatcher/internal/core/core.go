@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/store"
 )
 
@@ -47,6 +48,20 @@ func Conflict(code, format string, a ...any) *Error {
 type Principal struct {
 	Type string // "user" or "api_key"
 	ID   string
+	// For the audit log: the request it came with, and from where (empty when not known).
+	CorrelationID string
+	ClientIP      string
+}
+
+// Audit records what a person did, in the transaction that does it (WF-15). details never hold a URL, a
+// secret, a text somebody wrote or a recipient. An empty merchantID means the whole tenant.
+func Audit(ctx context.Context, tx store.Tx, p Principal, merchantID, action, subject, id string, details map[string]any) error {
+	row, err := outbox.AuditEvent("dispatcher", outbox.Meta{TenantID: tx.TenantID, MerchantID: merchantID, CorrelationID: p.CorrelationID},
+		outbox.Audit{ActorType: p.Type, ActorID: p.ID, ClientIP: p.ClientIP, Action: action, Subject: subject, SubjectID: id, Details: details})
+	if err != nil {
+		return err
+	}
+	return tx.AppendOutbox(ctx, row)
 }
 
 // Roles that may work with each part (Part 05 §5.4).

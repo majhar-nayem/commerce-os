@@ -8,6 +8,7 @@ import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
 import * as OC from "@commerceos/contracts/orders/v1/commands";
 import * as OE from "@commerceos/contracts/orders/v1/events";
 import * as SE from "@commerceos/contracts/support/v1/events";
+import { AuditRecordedSchema } from "@commerceos/contracts/platform/v1/events";
 import { newPool, Relay, type Pool, type Publisher } from "@commerceos/runtime";
 import type { FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
@@ -1239,6 +1240,29 @@ describe("what other services read", () => {
     refused(await thread({ "x-on-behalf-of": AGENT }, "dispatcher"), 403, "forbidden");
     refused(await internal("ai", `tickets/${t.id}`), 403, "forbidden");
     refused(await internal("dispatcher", `tickets/${t.id}`, { "x-merchant-id": M2 }), 404, "not_found");
+  });
+
+  it("the audit log says where a person called from, as the gateway saw it (WF-15)", async () => {
+    const last = async () => {
+      const r = await admin.query<{ payload: Buffer }>(`SELECT payload FROM outbox_events WHERE tenant_id = $1 AND topic = 'platform.audit.v1' ORDER BY id DESC LIMIT 1`, [T]);
+      return fromBinary(AuditRecordedSchema, fromBinary(EnvelopeSchema, r.rows[0]?.payload ?? new Uint8Array()).data);
+    };
+    const from = { "x-client-ip": "203.0.113.9" };
+    const t = await ticket();
+    ok(await staff(AGENT, "GET", `tickets/${t.id}/requester`, undefined, from));
+    expect(await last()).toMatchObject({ action: "support.ticket.requester_viewed", actorId: AGENT, subjectId: t.id, clientIp: "203.0.113.9" });
+    ok(await staff(LEAD, "POST", "support/macros", { merchant_id: M, name: "Where from", body_template: "Hello" }, from), 201);
+    expect(await last()).toMatchObject({ action: "support.macro.created", actorId: LEAD, clientIp: "203.0.113.9" });
+    ok(await staff(AGENT, "GET", `tickets/${t.id}/requester`, undefined, { "x-client-ip": "not an address" }));
+    expect((await last()).clientIp).toBe("");
+    // Without a gateway token anybody could be the caller, so nobody is believed.
+    const direct = await buildApi({ pool, maint, svc: services(cfg), cfg: { ...cfg, gatewayToken: "" }, log, ready: async () => undefined });
+    try {
+      expect((await direct.inject({ method: "GET", url: `/v1/tickets/${t.id}/requester`, headers: { ...as(AGENT), ...from } })).statusCode).toBe(200);
+      expect(await last()).toMatchObject({ subjectId: t.id, clientIp: "" });
+    } finally {
+      await direct.close();
+    }
   });
 
   it("the relay publishes every event, and none of them, nor the log, holds personal data", async () => {

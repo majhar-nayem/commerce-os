@@ -4,7 +4,8 @@ import type { DescMessage, MessageInitShape } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import * as E from "@commerceos/contracts/orders/v1/events";
 import * as P from "@commerceos/contracts/payments/v1/commands";
-import { appendOutbox, envelope, type Meta, type Producer, type Tx } from "@commerceos/runtime";
+import { appendOutbox, auditRow, envelope, type AuditEntry, type Meta, type Producer, type Tx } from "@commerceos/runtime";
+import type { Actor } from "./model.js";
 import type { Order, Refund, Return } from "./store.js";
 
 export const ORDERS: Producer = { source: "orders", topic: "orders.v1" };
@@ -160,6 +161,29 @@ export const commandRefused = (tx: Tx, t: Trace, merchantID: string, c: { id: st
     reasonCode,
     sourceId: c.sourceID,
   });
+
+// ---------------------------------------------------------------------------- audit (WF-15)
+
+/** One entry for what a member of staff did, in its transaction; a shopper's own act leaves none. Never what anybody typed. */
+export async function audit(tx: Tx, t: Trace, merchantID: string, by: Actor, e: AuditEntry): Promise<void> {
+  if (by.audit !== undefined) {
+    await appendOutbox(tx, [auditRow(ORDERS.source, meta(t, merchantID), by.audit, { ...e, details: { ...e.details, ...by.via } })]);
+  }
+}
+
+export const auditRefund = (tx: Tx, t: Trace, o: Order, by: Actor, what: "requested" | "approved" | "rejected" | "retried", r: Refund, more: Record<string, unknown> = {}) =>
+  audit(tx, t, o.merchant_id, by, {
+    action: `refund.${what}`,
+    subjectType: "refund",
+    subjectID: r.id,
+    details: { order_id: o.id, amount_minor: r.amount_minor, currency: o.currency, requires_approval: r.requires_approval, source: r.source, destination: r.destination, ...more },
+  });
+
+export const auditReturn = (tx: Tx, t: Trace, o: Order, by: Actor, what: "requested" | "approved" | "rejected" | "received" | "inspected" | "settled", returnID: string, more: Record<string, unknown> = {}) =>
+  audit(tx, t, o.merchant_id, by, { action: `return.${what}`, subjectType: "return", subjectID: returnID, details: { order_id: o.id, ...more } });
+
+/** A return's lines, at most 100 of them. */
+export const auditLines = (lines: readonly object[]) => ({ line_count: lines.length, lines: lines.slice(0, 100) });
 
 // ---------------------------------------------------------------------------- commands to payments
 // Keyed by the payment, so payments sees one payment's commands in the order orders decided them.

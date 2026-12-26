@@ -135,6 +135,6 @@ export async function retire(tx: Tx, k: Kind, published: Version): Promise<Versi
   return { ...v, status: "retired" };
 }
 
-export function versionView(v: Version): Record<string, unknown> {
+export function versionView(v: Version) {
   return { id: v.id, status: v.status, valid_from: v.validFrom.toISOString(), valid_until: iso(v.validUntil) };
 }

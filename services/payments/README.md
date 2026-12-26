@@ -35,6 +35,7 @@ the row up and finishes it.
 | No card data, no secrets (INV-PAY-3) | The client secret is passed to checkout once per create call and is never stored or logged. Provider calls log codes and request IDs only. Raw webhook bodies go to the object store, not the database, with every `client_secret` removed. |
 | Webhooks cannot lie | The signature covers the body and is at most five minutes old; an event is recorded once. All a webhook can cause is a retrieve. Webhooks have their own port, the only one to expose. |
 | Real money is a decision | A live key is refused unless `PAYMENTS_ALLOW_LIVE=true`. The provider's URL can be changed only in development and test. |
+| Every write is on record (WF-15) | Only services call payments, so its entries name the service that asked, over HTTP or as a command: `refund.requested`, `capture.requested`, `payment_intent.void_requested`, each in the transaction that writes the request down, with amount, source, attempt and order. One entry per request; a repeat or a refusal leaves none. No entry: creating and cancelling a payment (part of a shopper's checkout), the refund of a payment without an order (payments does that by itself), webhooks, and the provider's answers, which are events. |
 | Tenant isolation | Tenant work runs as `app_rw` under forced RLS. Only the workers' search for due rows crosses tenants, as `svc_maintenance`, with IDs, status and due time granted and no amounts. |
 
 ## API

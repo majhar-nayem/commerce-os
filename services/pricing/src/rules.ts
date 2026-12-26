@@ -7,7 +7,7 @@ import { appendOutbox, sqlState, type Tx } from "@commerceos/runtime";
 import { authorize, MERCHANDISERS } from "./access.js";
 import * as E from "./events.js";
 import { conflict, notFound, type Principal } from "./model.js";
-import { meta } from "./prices.js";
+import { audit, meta } from "./prices.js";
 import type * as S from "./schemas.js";
 import { bounds, findVersion, publish, TAX_RULE_VERSIONS, versionView, type Version } from "./versions.js";
 
@@ -38,7 +38,16 @@ export async function createTaxRegion(tx: Tx, p: Principal, merchantID: string, 
        VALUES (app_current_tenant(), $1, $2, $3, $4, $5) RETURNING ${REGION_COLUMNS}`,
       [merchantID, b.country, b.subdivision, b.rounding_level, b.rounding_mode],
     );
-    return res.rows[0];
+    const r = res.rows[0] as RegionRow;
+    await appendOutbox(tx, [
+      audit(p, merchantID, {
+        action: "tax_region.created",
+        subjectType: "tax_region",
+        subjectID: r.id,
+        details: { country: r.country, subdivision: r.subdivision, rounding_level: r.rounding_level, rounding_mode: r.rounding_mode },
+      }),
+    ]);
+    return r;
   } catch (err) {
     if (sqlState(err) === "23505") {
       throw conflict("region_exists", "the merchant already has a tax region for that country and subdivision");
@@ -50,7 +59,21 @@ export async function createTaxRegion(tx: Tx, p: Principal, merchantID: string, 
 export async function setRounding(tx: Tx, p: Principal, id: string, b: S.SetRounding) {
   const r = await region(tx, id);
   await authorize(tx, p, r.merchant_id, MERCHANDISERS, "tax region");
-  await tx.query(`UPDATE tax_regions SET rounding_level = $2, rounding_mode = $3 WHERE id = $1::uuid`, [id, b.rounding_level, b.rounding_mode]);
+  const res = await tx.query<Pick<RegionRow, "rounding_level" | "rounding_mode">>(
+    `UPDATE tax_regions SET rounding_level = $2, rounding_mode = $3 WHERE id = $1::uuid RETURNING old.rounding_level, old.rounding_mode`,
+    [id, b.rounding_level, b.rounding_mode],
+  );
+  const was = res.rows[0];
+  if (was?.rounding_level !== b.rounding_level || was.rounding_mode !== b.rounding_mode) {
+    await appendOutbox(tx, [
+      audit(p, r.merchant_id, {
+        action: "tax_region.rounding_changed",
+        subjectType: "tax_region",
+        subjectID: id,
+        details: { ...b, previous_rounding_level: was?.rounding_level, previous_rounding_mode: was?.rounding_mode },
+      }),
+    ]);
+  }
   return getTaxRegion(tx, p, id);
 }
 
@@ -111,6 +134,14 @@ export async function createTaxRuleVersion(tx: Tx, p: Principal, regionID: strin
      SELECT app_current_tenant(), $1::uuid, c, r, s FROM unnest($2::text[], $3::numeric[], $4::boolean[]) AS x (c, r, s)`,
     [id, b.rates.map((x) => x.tax_class), b.rates.map((x) => x.rate), b.rates.map((x) => x.applies_to_shipping)],
   );
+  await appendOutbox(tx, [
+    audit(p, r.merchant_id, {
+      action: "tax_rule_version.created",
+      subjectType: "tax_rule_version",
+      subjectID: id,
+      details: { tax_region_id: r.id, valid_from: w.from, valid_until: w.until, rates: b.rates.map((x) => ({ tax_class: x.tax_class, rate: x.rate })) },
+    }),
+  ]);
   return getTaxRuleVersion(tx, p, id);
 }
 
@@ -135,6 +166,18 @@ export async function publishTaxRuleVersion(tx: Tx, p: Principal, id: string, b:
       validUntil: E.ts(out.version.validUntil),
       supersededVersionId: out.superseded?.id ?? "",
       rates: rs.map((x) => ({ taxClass: x.tax_class, rate: x.rate, appliesToShipping: x.applies_to_shipping })),
+    }),
+    audit(p, r.merchant_id, {
+      action: "tax_rule_version.published",
+      subjectType: "tax_rule_version",
+      subjectID: v.id,
+      details: {
+        tax_region_id: r.id,
+        superseded_version_id: out.superseded?.id ?? null,
+        valid_from: v.validFrom,
+        valid_until: v.validUntil,
+        rates: rs.map((x) => ({ tax_class: x.tax_class, rate: x.rate })),
+      },
     }),
   ]);
   return { ...(await getTaxRuleVersion(tx, p, id)), superseded_version_id: out.superseded?.id ?? null };
@@ -192,7 +235,9 @@ export async function createShippingZone(tx: Tx, p: Principal, merchantID: strin
       `INSERT INTO shipping_zones (tenant_id, merchant_id, name, countries) VALUES (app_current_tenant(), $1, $2, $3::char(2)[]) RETURNING id::text`,
       [merchantID, b.name, b.countries],
     );
-    return getShippingZone(tx, p, (res.rows[0] as { id: string }).id);
+    const id = (res.rows[0] as { id: string }).id;
+    await appendOutbox(tx, [audit(p, merchantID, { action: "shipping_zone.created", subjectType: "shipping_zone", subjectID: id, details: { countries: b.countries } })]);
+    return getShippingZone(tx, p, id);
   } catch (err) {
     if (sqlState(err) === "23505") {
       throw conflict("name_taken", "the merchant already has a shipping zone with that name");
@@ -226,8 +271,25 @@ export async function createShippingRate(tx: Tx, p: Principal, zoneID: string, b
      VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6, $7) RETURNING ${RATE_COLUMNS}`,
     [zoneID, b.name, b.currency, b.amount_minor, b.min_weight_grams, b.max_weight_grams ?? null, b.free_over_minor ?? null],
   );
-  return rateView(res.rows[0] as RateRow);
+  const r = res.rows[0] as RateRow;
+  await appendOutbox(tx, [rateAudit(p, z, r, "created")]);
+  return rateView(r);
 }
+
+const rateAudit = (p: Principal, z: ZoneRow, r: RateRow, what: "created" | "retired") =>
+  audit(p, z.merchant_id, {
+    action: `shipping_rate.${what}`,
+    subjectType: "shipping_rate",
+    subjectID: r.id,
+    details: {
+      zone_id: z.id,
+      currency: r.currency,
+      amount_minor: r.amount_minor,
+      free_over_minor: r.free_over_minor,
+      min_weight_grams: r.min_weight_grams,
+      max_weight_grams: r.max_weight_grams,
+    },
+  });
 
 export async function retireShippingRate(tx: Tx, p: Principal, rateID: string) {
   const res = await tx.query<RateRow>(`SELECT ${RATE_COLUMNS} FROM shipping_rates WHERE id = $1::uuid FOR UPDATE`, [rateID]);
@@ -241,6 +303,7 @@ export async function retireShippingRate(tx: Tx, p: Principal, rateID: string) {
     return rateView(r); // retiring twice changes nothing
   }
   const out = await tx.query<RateRow>(`UPDATE shipping_rates SET retired_at = now() WHERE id = $1::uuid RETURNING ${RATE_COLUMNS}`, [rateID]);
+  await appendOutbox(tx, [rateAudit(p, z, r, "retired")]);
   return rateView(out.rows[0] as RateRow);
 }
 

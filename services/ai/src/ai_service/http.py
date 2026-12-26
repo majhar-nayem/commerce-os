@@ -27,6 +27,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .answers import Task
+from .audit import client_ip
 from .evidence import UUID_RE
 from .service import Person, Problem, Service
 from .store import Settings
@@ -116,7 +117,8 @@ class Access:
         tenant, principal = ident("x-tenant-id"), ident("x-principal-id")
         match req.headers.get("x-principal-type"):
             case "user":
-                return Person(tenant, principal, corr)
+                # Only the gateway can say where a request came from.
+                return Person(tenant, principal, corr, client_ip(req.headers.get("x-client-ip", "")) if self.gateway else "")
             case "api_key":
                 raise Problem(403, "forbidden", "a person asks for this: API keys may not")
             case _:

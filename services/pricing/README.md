@@ -19,7 +19,7 @@ checkout ──/internal/v1─────► binding quote (stored + hash) ◄�
                          promotion_redemptions, stored_value_entries
 catalog.products.v1 ──► catalog replica (variants on sale, tax class, weight)
 outbox ──► pricing.v1: version activations (catalog's search index shows them), code redemptions,
-           stored-value movements
+           stored-value movements; platform.audit.v1: what staff changed
 ```
 
 - **Engine** (`src/engine`): a pure function of its inputs. Prices are exact integers of minor units
@@ -57,6 +57,7 @@ outbox ──► pricing.v1: version activations (catalog's search index shows t
 | What a quote cites never changes (INV-P-6) | frozen versions (0001) and frozen parents (0002) |
 | Stored value never overdraws, entries are idempotent by source (INV-P-7) | account CHECKs; 0002's trigger refuses a duplicate before it moves anything |
 | One published version of a rule in force at a time | exclusion constraints; publish answers 409 naming the clash |
+| Every write is on record (WF-15) | Each write of the console leaves one audit entry in its own transaction: `price_list.created`, `.prices_changed` (with old and new prices), `price_list_version.created`, `.prices_set`, `.published`, `tax_region.created`, `.rounding_changed`, `tax_rule_version.created`, `.published`, `shipping_zone.created`, `shipping_rate.created`, `.retired`, `promotion.created`, `promotion_version.created`, `.published`, `.retired`, `promotion_code.created`, `.disabled`, `gift_card.issued`. An entry names at most 100 variants and gives the full count. It never holds a name, a tax source note, a promotion code or any part of a gift card's code: the log cannot be erased, and a code is worth money. Refused and repeated requests, and writes that change nothing, leave none. Nor do the internal routes: they act for a shopper's checkout or an order, and what a person decided there is on record in the service that asked. |
 
 A replay can never count twice. 0001's triggers apply their effect BEFORE INSERT, which runs before the
 unique check, so an `INSERT … ON CONFLICT DO NOTHING` that met an existing row used to skip the row but
@@ -131,4 +132,3 @@ the catalog replica's version ordering and poison handling, and tenant isolation
 - Per-customer promotion limits do not apply to guests (no customer id); issuance caps and approval for
   large gift cards; a boot check that every `code_key_ref` in use is still configured (a dropped key
   makes its cards unknown); rate limits on storefront quotes are the edge's.
-- Audit events to `platform.audit.v1`.

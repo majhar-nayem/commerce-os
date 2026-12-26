@@ -14,6 +14,8 @@ export interface Principal extends RequestInfo {
   tenantID: string;
   type: "user" | "api_key";
   id: string;
+  /** The caller's address as the edge saw it; "" when not known. */
+  clientIP: string;
 }
 
 /** Another CommerceOS service calling an internal route for one tenant. */

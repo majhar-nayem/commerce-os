@@ -127,7 +127,14 @@ export async function retryCapture(tx: Tx, t: Trace, p: Principal, shipmentID: s
     `UPDATE order_captures SET status = 'requested', failure_code = NULL, outcome_unknown_at = NULL, final = $2 WHERE shipment_id = $1::uuid RETURNING attempt`,
     [shipmentID, final],
   );
-  await events.capture(tx, t, o, c.payment_intent_id, { shipmentID, attempt: res.rows[0]?.attempt ?? c.attempt + 1, amount: c.amount_minor, final });
-  await note(tx, o.id, "capture_retried", staff(p.id), { shipment_id: shipmentID, amount_minor: c.amount_minor });
+  const attempt = res.rows[0]?.attempt ?? c.attempt + 1;
+  await events.capture(tx, t, o, c.payment_intent_id, { shipmentID, attempt, amount: c.amount_minor, final });
+  await note(tx, o.id, "capture_retried", staff(p), { shipment_id: shipmentID, amount_minor: c.amount_minor });
+  await events.audit(tx, t, o.merchant_id, staff(p), {
+    action: "capture.retried",
+    subjectType: "capture",
+    subjectID: shipmentID,
+    details: { order_id: o.id, amount_minor: c.amount_minor, currency: o.currency, attempt },
+  });
   return (await loadCapture(tx, shipmentID)) ?? c;
 }

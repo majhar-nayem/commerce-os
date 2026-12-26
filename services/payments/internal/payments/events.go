@@ -42,6 +42,28 @@ func emit(ctx context.Context, tx store.Tx, i Intent, correlationID, typ string,
 	return tx.AppendOutbox(ctx, row)
 }
 
+// audit records what another service asked for, in the transaction that writes the request down (WF-15).
+func audit(ctx context.Context, tx store.Tx, i Intent, a Ask, action, subject, id string, details map[string]any) error {
+	row, err := outbox.AuditEvent(Source, outbox.Meta{TenantID: tx.TenantID, MerchantID: i.MerchantID, CorrelationID: a.CorrelationID},
+		outbox.Audit{ActorType: "service", ActorID: a.Requester, Action: action, Subject: subject, SubjectID: id, Details: details})
+	if err != nil {
+		return err
+	}
+	return tx.AppendOutbox(ctx, row)
+}
+
+// auditRequest records a new capture or refund.
+func auditRequest(ctx context.Context, tx store.Tx, k kind, i Intent, a Ask, r Request) error {
+	details := map[string]any{"payment_intent_id": i.ID, "order_id": i.OrderID, "source_id": r.SourceID, "attempt": r.Attempt,
+		"amount_minor": minor(r.Amount), "currency": r.Currency}
+	if k.name == captures.name {
+		details["final"] = r.Final
+	} else {
+		details["reason_code"] = r.Reason
+	}
+	return audit(ctx, tx, i, a, k.name+".requested", k.name, r.ID, details)
+}
+
 func paymentMsg(i Intent) *paymentsv1.Payment {
 	return &paymentsv1.Payment{PaymentIntentId: i.ID, CheckoutId: deref(i.CheckoutID), OrderId: deref(i.OrderID),
 		ProviderAccountId: i.AccountID, ProviderIntentId: deref(i.ProviderIntentID), Currency: i.Currency,

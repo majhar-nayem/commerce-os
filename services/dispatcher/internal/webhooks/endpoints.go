@@ -146,8 +146,16 @@ func (s *Service) Create(ctx context.Context, tx store.Tx, p core.Principal, mer
 		VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9) RETURNING `+endpointCols,
 		tx.TenantID, id.String(), merchantID, *in.URL, in.Description, in.EventTypes, sealed, ref, p.ID)
 	e, err := one(rows, err, scanEndpoint, "endpoint")
+	if err != nil {
+		return e, err
+	}
 	e.Secret = secret
-	return e, err
+	return e, audit(ctx, tx, p, e, "webhook_endpoint.created", map[string]any{"event_types": e.EventTypes})
+}
+
+// audit records a change of an endpoint.
+func audit(ctx context.Context, tx store.Tx, p core.Principal, e Endpoint, action string, details map[string]any) error {
+	return core.Audit(ctx, tx, p, deref(e.MerchantID), action, "webhook_endpoint", e.ID, details)
 }
 
 // room makes sure one more endpoint may be in use. Counting takes turns, so two at once cannot both be the
@@ -251,7 +259,42 @@ func (s *Service) Update(ctx context.Context, tx store.Tx, p core.Principal, id 
 		       updated_at = now(), version = version + 1
 		 WHERE tenant_id = $1 AND id = $2 RETURNING `+endpointCols,
 		tx.TenantID, e.ID, in.URL, in.Description, in.EventTypes, in.Status, reason)
-	return one(rows, err, scanEndpoint, "endpoint")
+	now, err := one(rows, err, scanEndpoint, "endpoint")
+	if err != nil {
+		return now, err
+	}
+	return now, auditUpdate(ctx, tx, p, e, now)
+}
+
+// auditUpdate names the fields that changed; an update that changed none leaves no entry.
+func auditUpdate(ctx context.Context, tx store.Tx, p core.Principal, was, now Endpoint) error {
+	var changed []string
+	details := map[string]any{}
+	if now.URL != was.URL {
+		changed = append(changed, "url")
+	}
+	if now.Description != was.Description {
+		changed = append(changed, "description")
+	}
+	if !slices.Equal(now.EventTypes, was.EventTypes) {
+		changed = append(changed, "event_types")
+		details["event_types"], details["previous_event_types"] = now.EventTypes, was.EventTypes
+	}
+	if now.Status != was.Status {
+		changed = append(changed, "status")
+		details["status"], details["previous_status"] = now.Status, was.Status
+	}
+	if deref(now.DisabledReason) != deref(was.DisabledReason) && now.Status == was.Status { // disabled by the service, now by a person
+		changed = append(changed, "disabled_reason")
+	}
+	if now.FailureStreak != was.FailureStreak { // forgotten
+		changed = append(changed, "failure_streak")
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	details["changed"] = changed
+	return audit(ctx, tx, p, now, "webhook_endpoint.updated", details)
 }
 
 // Rotate replaces the secret and returns the new one, this once. For overlapHours the old one signs too, so
@@ -298,9 +341,11 @@ func (s *Service) Rotate(ctx context.Context, tx store.Tx, p core.Principal, id 
 		                                         THEN greatest(now() + make_interval(hours => $5), previous_secret_expires_at) END,
 		       secret_ciphertext = $3, secret_key_id = $4, updated_at = now(), version = version + 1
 		 WHERE tenant_id = $1 AND id = $2 RETURNING `+endpointCols, tx.TenantID, e.ID, sealed, ref, hours, old, oldRef)
-	e, err = one(rows, err, scanEndpoint, "endpoint")
+	if e, err = one(rows, err, scanEndpoint, "endpoint"); err != nil {
+		return e, err
+	}
 	e.Secret = secret
-	return e, err
+	return e, audit(ctx, tx, p, e, "webhook_endpoint.secret_rotated", map[string]any{"overlap_hours": hours})
 }
 
 // keep returns the secrets that go on signing after a rotation, as they are sealed: the current one until

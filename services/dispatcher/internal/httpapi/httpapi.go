@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/core"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/messages"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/store"
@@ -117,7 +118,11 @@ func (a *API) console(h handler) http.Handler {
 		w.Header().Set("X-Correlation-Id", corr)
 		w.Header().Set("Cache-Control", "no-store") // an answer may hold a secret
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-		h(w, r, caller{tenant: tenant, principal: core.Principal{Type: typ, ID: principal}})
+		p := core.Principal{Type: typ, ID: principal, CorrelationID: corr}
+		if a.GatewayToken != "" { // only the gateway can say where a request came from
+			p.ClientIP = outbox.AuditIP(r.Header.Get("X-Client-Ip"))
+		}
+		h(w, r, caller{tenant: tenant, principal: p})
 	})
 }
 

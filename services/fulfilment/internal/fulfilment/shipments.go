@@ -201,7 +201,11 @@ func (s *Service) pack(ctx context.Context, tx store.Tx, f Order, p Principal, a
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return "", err
 	}
-	return id, start(ctx, tx, f)
+	if err := start(ctx, tx, f); err != nil {
+		return "", err
+	}
+	return id, audit(ctx, tx, p, f.MerchantID, "shipment.packed", "shipment", id, map[string]any{"order_id": f.OrderID, "fulfilment_order_id": f.ID,
+		"location_id": f.LocationID, "carrier_account_id": account, "service": in.Service, "weight_g": in.WeightG, "lines": in.Lines})
 }
 
 func (f Order) statusWord() string {
@@ -244,9 +248,11 @@ func (s *Service) Void(ctx context.Context, tenantID string, p Principal, id, co
 		case sh.Status != labelCreated || sh.HandoverRequested || sh.InventoryRef != "":
 			return conflict("already_handed_over", "the parcel has left, or is being handed over")
 		}
-		_, err := tx.Exec(ctx, `UPDATE shipments SET void_requested_at = now(), last_error_code = NULL, attempts = 0, next_attempt_at = now() + $3::interval
-			 WHERE tenant_id = $1 AND id = $2::uuid`, tx.TenantID, id, claimFor.String())
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE shipments SET void_requested_at = now(), last_error_code = NULL, attempts = 0, next_attempt_at = now() + $3::interval
+			 WHERE tenant_id = $1 AND id = $2::uuid`, tx.TenantID, id, claimFor.String()); err != nil {
+			return err
+		}
+		return audit(ctx, tx, p, f.MerchantID, "shipment.void_requested", "shipment", sh.ID, map[string]any{"order_id": f.OrderID, "fulfilment_order_id": f.ID})
 	})
 }
 
@@ -263,9 +269,11 @@ func (s *Service) Ship(ctx context.Context, tenantID string, p Principal, id, co
 		case !f.live():
 			return conflict("not_open", "the fulfilment order is %s", f.statusWord())
 		}
-		_, err := tx.Exec(ctx, `UPDATE shipments SET handover_requested_at = now(), handover_requested_by = $3, last_error_code = NULL, attempts = 0,
-			       next_attempt_at = now() + $4::interval WHERE tenant_id = $1 AND id = $2::uuid`, tx.TenantID, id, p.ID, claimFor.String())
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE shipments SET handover_requested_at = now(), handover_requested_by = $3, last_error_code = NULL, attempts = 0,
+			       next_attempt_at = now() + $4::interval WHERE tenant_id = $1 AND id = $2::uuid`, tx.TenantID, id, p.ID, claimFor.String()); err != nil {
+			return err
+		}
+		return audit(ctx, tx, p, f.MerchantID, "shipment.ship_requested", "shipment", sh.ID, map[string]any{"order_id": f.OrderID, "fulfilment_order_id": f.ID})
 	})
 }
 
@@ -487,7 +495,8 @@ func (s *Service) voidLabel(ctx context.Context, call clients.Call, f Order, p S
 	})
 }
 
-// Label opens a parcel's label for the member of staff who prints it.
+// Label opens a parcel's label for the member of staff who prints it. It shows where a shopper lives, so each
+// look is in the audit log, before the label is opened.
 func (s *Service) Label(ctx context.Context, tenantID string, p Principal, id string) (contentType string, data []byte, err error) {
 	if id, err = canonical(id, "shipment"); err != nil {
 		return "", nil, err
@@ -501,12 +510,15 @@ func (s *Service) Label(ctx context.Context, tenantID string, p Principal, id st
 		if err != nil {
 			return err
 		}
-		return authorize(ctx, tx, p, merchant, "shipment", packers)
+		if err := authorize(ctx, tx, p, merchant, "shipment", packers); err != nil {
+			return err
+		}
+		if sh.LabelStatus != labelReady || sh.Status == voided {
+			return conflict("no_label", "the parcel has no label")
+		}
+		return audit(ctx, tx, p, merchant, "shipment.label_opened", "shipment", sh.ID, map[string]any{"fulfilment_order_id": sh.OrderID})
 	}); err != nil {
 		return "", nil, err
-	}
-	if sh.LabelStatus != labelReady || sh.Status == voided {
-		return "", nil, conflict("no_label", "the parcel has no label")
 	}
 	r, err := s.Objects.Open(ctx, sh.LabelKey)
 	if err != nil {
@@ -521,7 +533,6 @@ func (s *Service) Label(ctx context.Context, tenantID string, p Principal, id st
 	if err != nil {
 		return "", nil, err
 	}
-	s.Log.Info("label opened", "shipment_id", id, "by", p.ID) // it shows an address
 	typ, body, _ := bytes.Cut(plain, []byte("\n"))
 	return string(typ), body, nil
 }

@@ -8,6 +8,25 @@ export const plain = (code: string): string => {
 
 const lookup = (table: Record<string, string>) => (code: string): string => table[code] ?? plain(code);
 
+/** The services that write to the audit log, and what a person calls that part of the system. */
+const PARTS: Record<string, string> = {
+  platform: "People and settings",
+  catalog: "Catalog",
+  pricing: "Prices and promotions",
+  inventory: "Stock",
+  orders: "Orders",
+  payments: "Payments",
+  fulfilment: "Fulfilment",
+  support: "Support",
+  dispatcher: "Messages and webhooks",
+  ingestion: "Imports",
+  recon: "Reconciliation",
+  exceptions: "Exceptions",
+  ai: "AI",
+};
+export const AUDITED = Object.keys(PARTS);
+export const auditedPart = lookup(PARTS);
+
 export const exceptionType = lookup({
   unmatched_order: "Order without a payment",
   unmatched_capture: "Payment without an order",

@@ -129,7 +129,11 @@ func (s *Service) CreateStockItem(ctx context.Context, tx store.Tx, p Principal,
 	if err := e.crossings(map[string]before{it.ID: was}, map[string]StockItem{it.ID: it}); err != nil {
 		return StockItem{}, err
 	}
-	return it, e.flush(ctx, tx)
+	if err := e.flush(ctx, tx); err != nil {
+		return StockItem{}, err
+	}
+	return it, audit(ctx, tx, p, m, merchant, "stock_item.created", "stock_item", it.ID, map[string]any{"variant_id": variant,
+		"location_id": location, "backorder_limit": it.BackorderLimit, "low_stock_threshold": it.LowStockThreshold})
 }
 
 // item reads one stock item for a console principal.
@@ -290,7 +294,23 @@ func (s *Service) UpdateStockItem(ctx context.Context, tx store.Tx, p Principal,
 	if err := e.crossings(map[string]before{it.ID: beforeOf(old)}, map[string]StockItem{it.ID: it}); err != nil {
 		return StockItem{}, err
 	}
-	return it, e.flush(ctx, tx)
+	if err := e.flush(ctx, tx); err != nil {
+		return StockItem{}, err
+	}
+	changed := []string{}
+	if it.BackorderLimit != old.BackorderLimit {
+		changed = append(changed, "backorder_limit")
+	}
+	was, now := old.LowStockThreshold, it.LowStockThreshold
+	if (was == nil) != (now == nil) || was != nil && *was != *now {
+		changed = append(changed, "low_stock_threshold")
+	}
+	if len(changed) == 0 {
+		return it, nil
+	}
+	return it, audit(ctx, tx, p, m, it.MerchantID, "stock_item.updated", "stock_item", it.ID, map[string]any{"changed": changed,
+		"backorder_limit": it.BackorderLimit, "previous_backorder_limit": old.BackorderLimit,
+		"low_stock_threshold": now, "previous_low_stock_threshold": was})
 }
 
 // insertMovement writes one non-reservation movement; its trigger applies it under the item's row lock.
@@ -362,6 +382,21 @@ func validQuantity(q int64, signed bool) error {
 	return nil
 }
 
+// movementAction is what the audit log calls a movement a person records.
+var movementAction = map[string]string{
+	"receive":        "stock_item.received",
+	"adjust":         "stock_item.adjusted",
+	"return_restock": "stock_item.restocked",
+}
+
+// auditMovement records one movement on its stock item. The reason and the reference are what somebody
+// typed: they stay in the ledger, under the movement's id.
+func auditMovement(ctx context.Context, tx store.Tx, p Principal, m Meta, it StockItem, mv Movement) error {
+	return audit(ctx, tx, p, m, it.MerchantID, movementAction[mv.Kind], "stock_item", it.ID, map[string]any{"movement_id": mv.ID,
+		"variant_id": it.VariantID, "location_id": it.LocationID, "quantity": mv.DeltaOnHand,
+		"on_hand": mv.OnHandAfter, "previous_on_hand": mv.OnHandAfter - mv.DeltaOnHand})
+}
+
 // RecordMovement receives stock, adjusts it (a count correction, damage, shrinkage: signed, with a
 // reason), or puts returned goods back. Reservation movements come only from the reservation calls.
 func (s *Service) RecordMovement(ctx context.Context, tx store.Tx, p Principal, m Meta, id string, in RecordMovement) (MovementResult, error) {
@@ -393,14 +428,21 @@ func (s *Service) RecordMovement(ctx context.Context, tx store.Tx, p Principal, 
 		return MovementResult{}, err
 	}
 	if in.Kind == "return_restock" {
-		res, _, err := restockOnce(ctx, tx, m, it.ID, in.Quantity, in.Reference, in.Reason, p.actor())
-		return res, err
+		res, replayed, err := restockOnce(ctx, tx, m, it.ID, in.Quantity, in.Reference, in.Reason, p.actor())
+		if err != nil || replayed {
+			return res, err
+		}
+		return res, auditMovement(ctx, tx, p, m, it, res.Movements[0])
 	}
 	mv, err := insertMovement(ctx, tx, it.ID, in.Kind, in.Quantity, in.Reference, in.Reason, p.actor())
 	if err != nil {
 		return MovementResult{}, err
 	}
-	return announce(ctx, tx, m, it.MerchantID, []Movement{mv})
+	res, err := announce(ctx, tx, m, it.MerchantID, []Movement{mv})
+	if err != nil {
+		return MovementResult{}, err
+	}
+	return res, auditMovement(ctx, tx, p, m, it, mv)
 }
 
 // ListMovements pages a stock item's ledger, oldest first (movement ids are time-ordered).
@@ -471,14 +513,23 @@ func (s *Service) Transfer(ctx context.Context, tx store.Tx, p Principal, m Meta
 	order := []string{from, to}
 	slices.Sort(order)
 	var moves []Movement
+	movementIDs := map[string]string{} // by stock item
 	for _, id := range order {
 		mv, err := insertMovement(ctx, tx, id, kinds[id], in.Quantity, in.Reference, "", p.actor())
 		if err != nil {
 			return MovementResult{}, err
 		}
 		moves = append(moves, mv)
+		movementIDs[id] = mv.ID
 	}
-	return announce(ctx, tx, m, merchant, moves)
+	res, err := announce(ctx, tx, m, merchant, moves)
+	if err != nil {
+		return MovementResult{}, err
+	}
+	// One request, one entry: on the item the units left.
+	return res, audit(ctx, tx, p, m, merchant, "stock_item.transferred", "stock_item", from, map[string]any{
+		"variant_id": src.VariantID, "quantity": in.Quantity, "to_stock_item_id": to, "from_location_id": src.LocationID,
+		"to_location_id": dst.LocationID, "out_movement_id": movementIDs[from], "in_movement_id": movementIDs[to]})
 }
 
 // Restock puts returned units back (the orders service's restock decision for a received return). It

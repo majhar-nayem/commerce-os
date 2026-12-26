@@ -84,6 +84,8 @@ type Ask struct {
 	Reason     string
 	Final      bool
 	OrderID    string
+	// CorrelationID ties the audit entry to the request.
+	CorrelationID string
 }
 
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
@@ -210,7 +212,10 @@ func (s *Service) RequestRefund(ctx context.Context, tenantID string, a Ask) (Re
 				attempt, provider_idempotency_key, amount_minor, currency, reason_code, next_attempt_at)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, $8, $9, $10, now()) RETURNING `+refundCols,
 			tenantID, i.MerchantID, i.ID, a.Requester, a.SourceID, a.Attempt, a.key(refunds), a.Amount, a.Currency, a.Reason))
-		return err
+		if err != nil {
+			return err
+		}
+		return auditRequest(ctx, tx, refunds, i, a, out)
 	})
 	if err == nil {
 		s.Wake()
@@ -246,7 +251,10 @@ func (s *Service) RequestCapture(ctx context.Context, tenantID string, a Ask) (R
 		if store.SQLState(err) == "23514" { // captures_within_authorised
 			return refuse(http.StatusUnprocessableEntity, "exceeds_authorised", "more than what is authorised and not already being captured")
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return auditRequest(ctx, tx, captures, i, a, out)
 	})
 	if err == nil {
 		s.Wake()
@@ -280,6 +288,12 @@ func (s *Service) RequestVoid(ctx context.Context, tenantID string, a Ask) (View
 		}
 		if i.OrderID == nil { // a payment without an order is cancelled, and refunded, by Cancel
 			return refuse(http.StatusConflict, "no_order", "name the order this payment belongs to")
+		}
+		if i.CancelRequestedAt == nil { // asked again, nothing changes
+			if err := audit(ctx, tx, i, a, "payment_intent.void_requested", "payment_intent", i.ID, map[string]any{"order_id": i.OrderID,
+				"reason_code": a.Reason, "authorised_minor": minor(i.Authorised), "captured_minor": minor(i.Captured), "currency": i.Currency}); err != nil {
+				return err
+			}
 		}
 		if i, err = requestCancel(ctx, tx, i, a.Reason); err != nil {
 			return err

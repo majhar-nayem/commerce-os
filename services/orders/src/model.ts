@@ -3,6 +3,8 @@
 //   a service     checkout, fulfilment, support and others, with the service token (internal routes)
 //   a shopper     the storefront, through the edge, with the customer it signed in
 
+import type { AuditActor } from "@commerceos/runtime";
+
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface RequestInfo {
@@ -14,6 +16,8 @@ export interface Principal extends RequestInfo {
   tenantID: string;
   type: "user" | "api_key";
   id: string;
+  /** The caller's address as the edge saw it; "" when not known. */
+  clientIP: string;
 }
 
 /** Another CommerceOS service calling an internal route for one tenant. */
@@ -32,9 +36,13 @@ export interface Shopper extends RequestInfo {
 export interface Actor {
   id: string;
   label: string;
+  /** Staff only: how the audit log names them (WF-15). A shopper's own acts are on the order's timeline. */
+  audit?: AuditActor;
+  /** The service whose command carried the request, and its own ID for it. */
+  via?: { source_service: string; source_id?: string };
 }
 
-export const staff = (id: string): Actor => ({ id, label: `staff:${id}` });
+export const staff = (p: AuditActor): Actor => ({ id: p.id, label: `staff:${p.id}`, audit: p });
 export const customer = (id: string): Actor => ({ id, label: `customer:${id}` });
 
 export class ApiError extends Error {

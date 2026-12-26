@@ -126,7 +126,7 @@ func (s *shop) stock(item, variant string, available, version int64) []byte {
 // catalogEvents replays everything the API has announced for the tenant.
 func (s *shop) catalogEvents() {
 	s.t.Helper()
-	rows, err := s.admin.Query(context.Background(), `SELECT payload FROM outbox_events WHERE tenant_id = $1 ORDER BY id`, s.tenant)
+	rows, err := s.admin.Query(context.Background(), `SELECT payload FROM outbox_events WHERE tenant_id = $1 AND topic = $2 ORDER BY id`, s.tenant, catalog.Topic)
 	if err != nil {
 		s.t.Fatal(err)
 	}

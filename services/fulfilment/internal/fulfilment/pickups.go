@@ -101,7 +101,11 @@ func (s *Service) Ready(ctx context.Context, tenantID string, p Principal, id st
 		if err != nil {
 			return nil, err
 		}
-		return nil, emit(ctx, tx, f, correlationID, TypePickupReady, &fulfilmentv1.PickupReady{Pickup: msg})
+		if err := emit(ctx, tx, f, correlationID, TypePickupReady, &fulfilmentv1.PickupReady{Pickup: msg}); err != nil {
+			return nil, err
+		}
+		return nil, audit(ctx, tx, p, f.MerchantID, "pickup.made_ready", "pickup", pk.ID, map[string]any{"order_id": f.OrderID,
+			"fulfilment_order_id": f.ID, "location_id": f.LocationID, "collect_by": by.UTC().Format(time.RFC3339)})
 	})
 }
 
@@ -124,10 +128,13 @@ func (s *Service) Collect(ctx context.Context, tenantID string, p Principal, id,
 		case done: // or on its way: a repeat learns how far it is, but only with the right code
 			return nil, nil
 		}
-		_, err := tx.Exec(ctx, `UPDATE pickups SET handover_requested_at = now(), verified_by = $3, verified_by_staff = $4, last_error_code = NULL,
+		if _, err := tx.Exec(ctx, `UPDATE pickups SET handover_requested_at = now(), verified_by = $3, verified_by_staff = $4, last_error_code = NULL,
 			       attempts = 0, next_attempt_at = now() + $5::interval WHERE tenant_id = $1 AND id = $2::uuid`,
-			tx.TenantID, pk.ID, verifiedBy, p.ID, claimFor.String())
-		return nil, err
+			tx.TenantID, pk.ID, verifiedBy, p.ID, claimFor.String()); err != nil {
+			return nil, err
+		}
+		return nil, audit(ctx, tx, p, f.MerchantID, "pickup.collect_requested", "pickup", pk.ID, map[string]any{"order_id": f.OrderID,
+			"fulfilment_order_id": f.ID, "location_id": f.LocationID, "verified_by": verifiedBy})
 	})
 	if err != nil {
 		return v, err

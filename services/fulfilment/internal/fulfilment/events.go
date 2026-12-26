@@ -36,6 +36,16 @@ func emit(ctx context.Context, tx store.Tx, f Order, correlationID, typ string, 
 	return tx.AppendOutbox(ctx, row)
 }
 
+// audit records what a person did, in the transaction that does it (WF-15).
+func audit(ctx context.Context, tx store.Tx, p Principal, merchantID, action, subject, id string, details map[string]any) error {
+	row, err := outbox.AuditEvent(Source, outbox.Meta{TenantID: tx.TenantID, MerchantID: merchantID, CorrelationID: p.CorrelationID},
+		outbox.Audit{ActorType: p.Type, ActorID: p.ID, ClientIP: p.ClientIP, Action: action, Subject: subject, SubjectID: id, Details: details})
+	if err != nil {
+		return err
+	}
+	return tx.AppendOutbox(ctx, row)
+}
+
 func lineMsgs(ls []Line) []*fulfilmentv1.Line {
 	out := make([]*fulfilmentv1.Line, 0, len(ls))
 	for _, l := range ls {

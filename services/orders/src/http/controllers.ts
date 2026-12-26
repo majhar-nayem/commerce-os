@@ -10,7 +10,7 @@ import { inTenant, type Tx } from "@commerceos/runtime";
 import type { FastifyReply } from "fastify";
 import { authorize, CONTACT_READERS, hasAnyRole, MANAGERS, type Need } from "../access.js";
 import { loadCancellation, requestCancellation } from "../cancellation.js";
-import type { Trace } from "../events.js";
+import { audit, type Trace } from "../events.js";
 import { idempotent } from "../idempotency.js";
 import { customer, forbidden, notFound, staff, wire, type Principal, type RequestInfo, type ServiceCaller } from "../model.js";
 import { open } from "../pii.js";
@@ -165,13 +165,14 @@ export class ConsoleController extends Base {
     return this.read(p, async (tx) => detail(tx, await this.orderFor(tx, p, id, "read", false), this.d.cfg.returnWindowMs));
   }
 
-  /** Who the shopper is. Only for the roles that need it, and each look is on the order's timeline. */
+  /** Who the shopper is. Only for the roles that need it, and each look is on the order's timeline and in the audit log. */
   @Get("orders/:id/contact")
   contact(@Who() p: Principal, @Param("id", ORDER) id: string) {
     return this.tx(p, async (tx) => {
       requireUser(p);
-      await this.orderFor(tx, p, id, CONTACT_READERS, false);
-      await tx.query(`INSERT INTO order_events (tenant_id, order_id, kind, actor) VALUES (app_current_tenant(), $1::uuid, 'contact_viewed', $2)`, [id, staff(p.id).label]);
+      const o = await this.orderFor(tx, p, id, CONTACT_READERS, false);
+      await tx.query(`INSERT INTO order_events (tenant_id, order_id, kind, actor) VALUES (app_current_tenant(), $1::uuid, 'contact_viewed', $2)`, [id, staff(p).label]);
+      await audit(tx, trace(p), o.merchant_id, staff(p), { action: "order.contact_viewed", subjectType: "order", subjectID: id });
       return contactOf(this.d, tx, p.tenantID, id);
     });
   }
@@ -179,12 +180,12 @@ export class ConsoleController extends Base {
   @Post("orders/:id/cancel")
   @HttpCode(202)
   cancel(@Who() p: Principal, @Param("id", ORDER) id: string, @Body(new Zod(S.Cancel)) b: S.Cancel) {
-    return this.tx(p, async (tx) => requestCancellation(tx, trace(p), await this.orderFor(tx, p, id, MANAGERS, true), staff(p.id), b.reason_code));
+    return this.tx(p, async (tx) => requestCancellation(tx, trace(p), await this.orderFor(tx, p, id, MANAGERS, true), staff(p), b.reason_code));
   }
 
   @Post("orders/:id/returns")
   createReturn(@Who() p: Principal, @Param("id", ORDER) id: string, @Body(new Zod(S.CreateReturn)) b: S.CreateReturn, @Headers("idempotency-key") key: string | undefined, @Res({ passthrough: true }) r: FastifyReply) {
-    return this.once(p, r, `return.create:${id}`, key, b, async (tx) => createReturn(tx, trace(p), await this.orderFor(tx, p, id, MANAGERS, true), staff(p.id), b, this.d.cfg.returnWindowMs));
+    return this.once(p, r, `return.create:${id}`, key, b, async (tx) => createReturn(tx, trace(p), await this.orderFor(tx, p, id, MANAGERS, true), staff(p), b, this.d.cfg.returnWindowMs));
   }
 
   @Post("returns/:id/approve")

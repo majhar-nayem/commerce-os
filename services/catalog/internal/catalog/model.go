@@ -46,9 +46,10 @@ type Principal struct {
 	ID   string
 }
 
-// Meta is request metadata copied into events.
+// Meta is request metadata copied into events and audit entries.
 type Meta struct {
 	CorrelationID string
+	ClientIP      string // for the audit log; empty when not known
 }
 
 // Error is a refusal the caller can act on; the HTTP adapter turns it into a problem document.

@@ -116,6 +116,9 @@ export async function createRefund(tx: Tx, t: Trace, o: Order, n: NewRefund): Pr
   const refund = await mustRefund(tx, id);
   await note(tx, o.id, "refund_requested", n.actor, { refund_id: id, source: n.source, amount_minor: n.amount, requires_approval: refund.requires_approval });
   await events.refundEvent(tx, t, o, "requested", refund);
+  if (n.source !== "return") {
+    await events.auditRefund(tx, t, o, n.actor, "requested", refund); // a return's refund is in the entry of its settling
+  }
   return refund.status === "approved" ? send(tx, t, o, refund) : refund;
 }
 
@@ -177,8 +180,9 @@ export async function approveRefund(tx: Tx, t: Trace, p: Principal, refundID: st
   }
   await tx.query(`UPDATE order_refunds SET status = 'approved', approved_by = $2::uuid WHERE id = $1::uuid`, [r.id, p.id]);
   const approved = await mustRefund(tx, r.id);
-  await note(tx, o.id, "refund_approved", staff(p.id), { refund_id: r.id });
+  await note(tx, o.id, "refund_approved", staff(p), { refund_id: r.id });
   await events.refundEvent(tx, t, o, "approved", approved, p.id);
+  await events.auditRefund(tx, t, o, staff(p), "approved", approved, { requested_by: r.requested_by });
   return send(tx, t, o, approved);
 }
 
@@ -193,8 +197,9 @@ export async function rejectRefund(tx: Tx, t: Trace, p: Principal, refundID: str
   }
   await tx.query(`UPDATE order_refunds SET status = 'rejected' WHERE id = $1::uuid`, [r.id]);
   const rejected = await mustRefund(tx, r.id);
-  await note(tx, o.id, "refund_rejected", staff(p.id), { refund_id: r.id, reason });
+  await note(tx, o.id, "refund_rejected", staff(p), { refund_id: r.id, reason });
   await events.refundEvent(tx, t, o, "rejected", rejected, p.id);
+  await events.auditRefund(tx, t, o, staff(p), "rejected", rejected, { requested_by: r.requested_by });
   await followUp(tx, t, o.id, rejected);
   return mustRefund(tx, r.id);
 }
@@ -214,7 +219,8 @@ export async function retryRefund(tx: Tx, t: Trace, p: Principal, refundID: stri
       throw unprocessable("exceeds_refundable", "other refunds have claimed this money since (INV-O-3)");
     }
   }
-  await note(tx, o.id, "refund_retried", staff(p.id), { refund_id: r.id });
+  await note(tx, o.id, "refund_retried", staff(p), { refund_id: r.id });
+  await events.auditRefund(tx, t, o, staff(p), "retried", r, { retried_minor: sum(r.allocations.filter((a) => a.status === "failed").map((a) => a.amount_minor)) });
   return send(tx, t, o, r);
 }
 
@@ -224,7 +230,7 @@ export async function requestRefund(tx: Tx, t: Trace, p: Principal, orderID: str
     throw notFound("order");
   }
   await authorize(tx, p, o.merchant_id, REFUNDERS, "order");
-  return refundByDecision(tx, t, o, staff(p.id), { key, source: b.goodwill ? "goodwill" : "support", amount: b.amount_minor, currency: b.currency, reason: b.reason });
+  return refundByDecision(tx, t, o, staff(p), { key, source: b.goodwill ? "goodwill" : "support", amount: b.amount_minor, currency: b.currency, reason: b.reason });
 }
 
 /** A refund a person or another service asked for, on a locked order. */

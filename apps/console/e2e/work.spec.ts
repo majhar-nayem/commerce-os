@@ -1,7 +1,7 @@
 // Orders and tickets, from what a shopper bought: an agent helps, somebody else approves the money, an
 // order manager cancels. The shop, its payment sandbox and every service behind them are the real ones.
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { accessible, at } from "./people";
+import { accessible, at, logged } from "./people";
 
 const SHOP = process.env.SHOP_URL ?? "http://localhost:3001";
 
@@ -107,6 +107,15 @@ test("a ticket, its order, and a refund that a second person approves", async ({
   await salma.getByRole("button", { name: "Find" }).click();
   await expect(salma.locator("tbody tr")).toHaveCount(1);
   expect(salma.url()).not.toContain("nadia");
+
+  // Who asked, who agreed, who looked at the name, and the money that then moved.
+  await amina.goto("/settings/audit");
+  await logged(amina, "Salma", "support.ticket.action_requested");
+  await logged(amina, "Salma", "orders.refund.requested");
+  await logged(amina, "Amina", "orders.refund.approved");
+  await logged(amina, "Salma", "orders.order.contact_viewed");
+  await logged(amina, "Orders service", "payments.refund.requested");
+  await logged(amina, "Amina", "dispatcher.message_template.defaults_installed");
 });
 
 test("an order manager finds an order and cancels it; it fits a small, dark screen", async ({ browser }) => {

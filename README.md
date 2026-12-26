@@ -164,8 +164,6 @@ Not there yet:
 
 - **Real connections.** The payment provider and the carrier are sandboxes; mail goes to a local catcher.
 - **The local stack leaves out** fulfilment, analytics and AI. They are built and tested on their own.
-- **The audit log** has entries from platform, support, exceptions, recon and ingestion so far. The other
-  services come next.
 - **Deployment** beyond Docker Compose, and measured performance. No benchmark is published until it has
   been measured.
 - **The specification's** later parts, on architecture, security and operations.

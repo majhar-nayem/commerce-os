@@ -53,6 +53,12 @@ export async function requestCancellation(tx: Tx, t: Trace, o: Order, actor: Act
     [o.id, reasonCode, actor.id, actor.label],
   );
   await note(tx, o.id, "cancellation_requested", actor, { reason_code: reasonCode });
+  await events.audit(tx, t, o.merchant_id, actor, {
+    action: "order.cancellation_requested",
+    subjectType: "order",
+    subjectID: o.id,
+    details: { total_minor: o.total_minor, currency: o.currency },
+  });
   await queueTask(tx, t, o.id, "release_stock", o.id);
   const c = await loadCancellation(tx, o.id);
   if (c === undefined) {
