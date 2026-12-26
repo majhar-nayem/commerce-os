@@ -2,6 +2,7 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
 import { AuditRecordedSchema } from "@commerceos/contracts/platform/v1/events";
 import { createHash } from "node:crypto";
+import { auditRow } from "@commerceos/runtime";
 import { describe, expect, it } from "vitest";
 import { decodeAudit, entryHash, PoisonAudit, withoutNul } from "../../src/audit.js";
 import { EventType } from "../../src/events.js";
@@ -39,6 +40,30 @@ describe("decodeAudit", () => {
     const r = decodeAudit(message());
     expect(r.rec.action).toBe("exceptions.exception.resolved");
     expect(r.occurredAt).toBe("2026-01-01T00:00:00.123456Z");
+  });
+
+  it("accepts what the shared sender writes, whatever is odd about the caller", () => {
+    const meta = { tenantID: TENANT, merchantID: "", correlationID: EVENT, causationID: "" };
+    for (const [sent, kept] of [["203.0.113.9", "203.0.113.9"], ["2001:db8::1", "2001:db8::1"], ["fe80::1%en0", ""], ["unknown", ""], [undefined, ""]] as const) {
+      const row = auditRow("exceptions", meta, { type: "user", id: "u1", ...(sent === undefined ? {} : { clientIP: sent }) }, { action: "resolution.approved", subjectType: "resolution", subjectID: "r1", details: { amount_minor: 9_007_199_254_740_993n } });
+      const got = decodeAudit(row.payload);
+      expect(got.rec).toMatchObject({ action: "exceptions.resolution.approved", requestId: EVENT, clientIp: kept, detailsJson: '{"amount_minor":"9007199254740993"}' });
+      expect(row).toMatchObject({ topic: "platform.audit.v1", partitionKey: TENANT });
+    }
+  });
+
+  it("is never sent what it would skip: the sender refuses it, and the change with it", () => {
+    const send = (over: object) => () => auditRow("exceptions", { tenantID: TENANT, merchantID: "", correlationID: EVENT, causationID: "" }, { type: "user", id: "u1" }, { action: "resolution.approved", subjectType: "resolution", subjectID: "r1", ...over });
+    expect(send({})).not.toThrow();
+    for (const over of [{ action: "Resolution Approved" }, { action: "x.".repeat(60) + "y" }, { subjectType: "a resolution" }, { subjectID: "" }, { details: { x: "a".repeat(16 * 1024) } }]) {
+      expect(send(over)).toThrow(/audit writer would refuse/);
+    }
+    const from = (over: object, actor = "user") => () =>
+      auditRow("exceptions", { tenantID: TENANT, merchantID: "", correlationID: EVENT, causationID: "", ...over }, { type: actor as "user", id: "u1" }, { action: "a.b", subjectType: "a", subjectID: "1" });
+    expect(from({})).not.toThrow();
+    for (const bad of [from({ tenantID: TENANT.toUpperCase() }), from({ merchantID: "m1" }), from({ causationID: "x".repeat(201) }), from({}, "robot")]) {
+      expect(bad).toThrow(/audit writer would refuse/);
+    }
   });
 
   it("refuses an action that names another service (INV-A-3)", () => {
