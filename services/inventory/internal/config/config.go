@@ -60,10 +60,10 @@ func Load(getenv func(string) string) (Config, error) {
 		c.GatewayToken, c.ServiceToken = "", ""
 	default:
 		if !strong(c.GatewayToken) {
-			errs = append(errs, errors.New("INVENTORY_GATEWAY_TOKEN must be at least 32 characters with at least 16 distinct"))
+			errs = append(errs, errors.New("INVENTORY_GATEWAY_TOKEN must be at least 32 characters with at least 10 distinct"))
 		}
 		if !strong(c.ServiceToken) {
-			errs = append(errs, errors.New("INVENTORY_SERVICE_TOKEN must be at least 32 characters with at least 16 distinct"))
+			errs = append(errs, errors.New("INVENTORY_SERVICE_TOKEN must be at least 32 characters with at least 10 distinct"))
 		}
 		if c.GatewayToken != "" && subtle.ConstantTimeCompare([]byte(c.GatewayToken), []byte(c.ServiceToken)) == 1 {
 			// The edge's token would otherwise also open the internal routes.
@@ -87,8 +87,8 @@ func Load(getenv func(string) string) (Config, error) {
 	return c, errors.Join(errs...)
 }
 
-// strong accepts printable tokens of at least 32 bytes with at least 16 distinct bytes, which refuses
-// placeholders such as a repeated character or "changeme" padded out.
+// strong accepts printable tokens of at least 32 bytes with at least 10 distinct bytes, which refuses
+// placeholders such as a repeated character or "changeme" padded out, and accepts random hex.
 func strong(t string) bool {
 	if len(t) < 32 || len(t) > 512 {
 		return false
@@ -100,5 +100,5 @@ func strong(t string) bool {
 		}
 		distinct[t[i]] = true
 	}
-	return len(distinct) >= 16
+	return len(distinct) >= 10
 }

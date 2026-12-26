@@ -98,10 +98,10 @@ func Load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		c.ServiceToken, c.CheckoutToken = "", ""
 	default:
 		if !strong(c.ServiceToken) {
-			fail("PAYMENTS_SERVICE_TOKEN must be at least 32 characters with at least 16 distinct")
+			fail("PAYMENTS_SERVICE_TOKEN must be at least 32 characters with at least 10 distinct")
 		}
 		if !strong(c.CheckoutToken) {
-			fail("PAYMENTS_CHECKOUT_TOKEN must be at least 32 characters with at least 16 distinct")
+			fail("PAYMENTS_CHECKOUT_TOKEN must be at least 32 characters with at least 10 distinct")
 		}
 		if c.ServiceToken != "" && subtle.ConstantTimeCompare([]byte(c.ServiceToken), []byte(c.CheckoutToken)) == 1 {
 			fail("PAYMENTS_CHECKOUT_TOKEN must differ from PAYMENTS_SERVICE_TOKEN")
@@ -190,8 +190,8 @@ func plainURL(s string) bool {
 		u.RawQuery == "" && u.Fragment == ""
 }
 
-// strong accepts printable tokens of at least 32 bytes with at least 16 distinct bytes, which refuses
-// placeholders such as a repeated character or "changeme" padded out.
+// strong accepts printable tokens of at least 32 bytes with at least 10 distinct bytes, which refuses
+// placeholders such as a repeated character or "changeme" padded out, and accepts random hex.
 func strong(t string) bool {
 	if len(t) < 32 || len(t) > 512 {
 		return false
@@ -203,5 +203,5 @@ func strong(t string) bool {
 		}
 		distinct[t[i]] = true
 	}
-	return len(distinct) >= 16
+	return len(distinct) >= 10
 }
