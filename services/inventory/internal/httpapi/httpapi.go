@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/inventory/internal/inventory"
 	"github.com/majhar-nayem/commerce-os/services/inventory/internal/store"
 )
@@ -125,7 +126,11 @@ func (a *API) gateway(w http.ResponseWriter, r *http.Request) (caller, bool) {
 		problem(w, http.StatusUnauthorized, "unauthenticated", "the request did not come through the gateway", nil)
 		return caller{}, false
 	}
-	return common(w, r)
+	c, ok := common(w, r)
+	if a.GatewayToken != "" { // only the gateway can say where a request came from
+		c.meta.ClientIP = outbox.AuditIP(r.Header.Get("X-Client-Ip"))
+	}
+	return c, ok
 }
 
 // console reads the gateway-asserted principal. Every value must be well formed; nothing defaults.
@@ -409,7 +414,7 @@ func pageOf[T any](key string, list []T, limit int, id func(T) string) map[strin
 func (a *API) createLocation(w http.ResponseWriter, r *http.Request, c caller) {
 	var in inventory.CreateLocation
 	a.mutate(w, r, c, &in, true, http.StatusCreated, func(ctx context.Context, tx store.Tx) (any, error) {
-		return a.Service.CreateLocation(ctx, tx, c.principal, r.PathValue("merchant"), in)
+		return a.Service.CreateLocation(ctx, tx, c.principal, c.meta, r.PathValue("merchant"), in)
 	})
 }
 
@@ -430,7 +435,7 @@ func (a *API) listLocations(w http.ResponseWriter, r *http.Request, c caller) {
 func (a *API) updateLocation(w http.ResponseWriter, r *http.Request, c caller) {
 	var in inventory.UpdateLocation
 	a.mutate(w, r, c, &in, false, http.StatusOK, func(ctx context.Context, tx store.Tx) (any, error) {
-		return a.Service.UpdateLocation(ctx, tx, c.principal, r.PathValue("id"), in)
+		return a.Service.UpdateLocation(ctx, tx, c.principal, c.meta, r.PathValue("id"), in)
 	})
 }
 

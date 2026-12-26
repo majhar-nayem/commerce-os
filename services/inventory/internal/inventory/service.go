@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/inventory/internal/store"
 )
 
@@ -60,6 +61,16 @@ func merchantActive(ctx context.Context, tx store.Tx, merchantID string) error {
 		return conflict("merchant_inactive", "the merchant is %s: its stock cannot change", status)
 	}
 	return nil
+}
+
+// audit records what a person or a key did, in the transaction that does it (WF-15).
+func audit(ctx context.Context, tx store.Tx, p Principal, m Meta, merchantID, action, subject, id string, details map[string]any) error {
+	row, err := outbox.AuditEvent(Source, outbox.Meta{TenantID: tx.TenantID, MerchantID: merchantID, CorrelationID: m.CorrelationID},
+		outbox.Audit{ActorType: p.Type, ActorID: p.ID, ClientIP: m.ClientIP, Action: action, Subject: subject, SubjectID: id, Details: details})
+	if err != nil {
+		return err
+	}
+	return tx.AppendOutbox(ctx, row)
 }
 
 // ownerOf returns the merchant of a row, or 404 named after what the caller asked for.
