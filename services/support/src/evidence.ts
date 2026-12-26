@@ -12,7 +12,7 @@ import { asPrincipal } from "./access.js";
 import type { CallContext, Outcome } from "./clients/http.js";
 import type { Order } from "./clients/services.js";
 import { notFound, type Deps, type Principal } from "./model.js";
-import { family, linksOf, loadTicket } from "./store.js";
+import { linksOf, loadTicket } from "./store.js";
 
 /** More links than this are listed, not read: one panel must not flood the other services. */
 const MAX_READS = 10;
@@ -47,7 +47,7 @@ export async function evidence(d: Deps, p: Principal, ticketID: string): Promise
       if (t === undefined) {
         throw notFound("ticket");
       }
-      const links = await linksOf(tx, await family(tx, t.id));
+      const links = await linksOf(tx, [t.id]);
       // The customer's own orders, for linking: numbers and dates only.
       const orders =
         t.customer_id === null

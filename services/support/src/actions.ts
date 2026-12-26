@@ -14,7 +14,7 @@ import type { Trace } from "./events.js";
 import { actorOf, SYSTEM, unprocessable, type Principal } from "./model.js";
 import type { ActionRequest } from "./schemas.js";
 import { setStatus, step } from "./tickets.js";
-import { change, link, lockTicket, note, requireLive, type Ticket } from "./store.js";
+import { change, link, lockFinal, lockTicket, note, requireLive, type Ticket } from "./store.js";
 
 export type ActionStatus = "requested" | "pending_approval" | "processing" | "done" | "failed" | "rejected" | "refused";
 
@@ -104,7 +104,11 @@ async function apply(tx: Tx, tr: Trace, found: Pick<Action, "id" | "ticket_id">,
     a.reasonCode ?? null,
   ]);
   if (a.refID !== undefined && action.ref_id === null) {
-    t = await link(tx, tr, t, action.kind === "refund" ? "order_refund" : "return", a.refID, action.requested_by, SYSTEM);
+    const kind = action.kind === "refund" ? "order_refund" : "return";
+    t = await link(tx, tr, t, kind, a.refID, action.requested_by, SYSTEM);
+    if (t.merged_into_id !== null) {
+      await link(tx, tr, await lockFinal(tx, t.id), kind, a.refID, action.requested_by, SYSTEM); // where the work goes on
+    }
   }
   t = await change(tx, t.id);
   await note(tx, tr, t, "action_updated", SYSTEM, { action_id: action.id, kind: action.kind, status: a.status, ...(a.reasonCode === undefined ? {} : { reason_code: a.reasonCode }) });

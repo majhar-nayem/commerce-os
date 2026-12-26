@@ -99,7 +99,7 @@ export async function staffView(tx: Tx, keys: Keys, tenantID: string, id: string
     follow_up_ids: followUps.rows.map((r) => r.id),
     messages,
     truncated,
-    links: await linksOf(tx, ids),
+    links: await linksOf(tx, [id]), // a merge carried over what its source had
     sla_clocks: clocks.rows,
     actions: await actionsOf(tx, ids),
     csat:
@@ -235,7 +235,7 @@ export async function aiView(tx: Tx, keys: Keys, tenantID: string, merchantID: s
     /** Older messages were left out. */
     truncated: truncated || newest.length < all.length,
     messages: newest,
-    links: (await linksOf(tx, ids)).map((l) => ({ kind: l.kind, ref_id: l.ref_id })),
+    links: (await linksOf(tx, [id])).map((l) => ({ kind: l.kind, ref_id: l.ref_id })),
   };
 }
 

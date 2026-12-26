@@ -72,7 +72,7 @@ export async function lockFinal(tx: Tx, id: string): Promise<Ticket> {
   throw notFound("ticket");
 }
 
-/** This ticket and every ticket merged into it: whose messages and links its thread shows (WF-35 A5). */
+/** This ticket and every ticket merged into it: whose messages and actions its page shows (WF-35 A5). */
 export async function family(tx: Tx, id: string): Promise<string[]> {
   const res = await tx.query<{ id: string }>(
     `WITH RECURSIVE f(id) AS (
