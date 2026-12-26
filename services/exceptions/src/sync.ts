@@ -11,7 +11,7 @@ import {
 } from "@commerceos/contracts/exceptions/v1/events";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { inTenant, type Pool, type Tx } from "@commerceos/runtime";
-import { appendOutbox, event, EventType, type Meta, type OutboxRow } from "./events.js";
+import { appendOutbox, event, EventType, systemAudit, type Meta, type OutboxRow } from "./events.js";
 import { FindingsError, parseFindings, stage, type Staged } from "./findings.js";
 import type { ObjectReader } from "./objects.js";
 import { failResolutions, recordTransitions } from "./store.js";
@@ -278,9 +278,9 @@ export async function syncRun(deps: SyncDeps, f: RunCompletedFact): Promise<Sync
     }
     const pending = resolved.rows.filter((r) => r.was === "pending_approval").map((r) => r.id);
     if (pending.length > 0) {
-      const revoked = await tx.query<{ id: string }>(
+      const revoked = await tx.query<{ id: string; exception_id: string }>(
         `UPDATE exception_resolutions SET status = 'revoked', updated_at = now(), version = version + 1
-          WHERE exception_id = ANY($1::uuid[]) AND status = 'pending_approval' RETURNING id::text`,
+          WHERE exception_id = ANY($1::uuid[]) AND status = 'pending_approval' RETURNING id::text, exception_id::text`,
         [pending],
       );
       await recordTransitions(
@@ -288,6 +288,17 @@ export async function syncRun(deps: SyncDeps, f: RunCompletedFact): Promise<Sync
         revoked.rows.map((r) => ({ resolutionID: r.id, from: "pending_approval", to: "revoked" })),
         "system",
         `run ${f.runID} no longer shows the problem`,
+      );
+      await appendOutbox(
+        tx,
+        revoked.rows.map((r) =>
+          systemAudit(meta, {
+            action: "resolution.revoked",
+            subjectType: "resolution",
+            subjectID: r.id,
+            details: { exception_id: r.exception_id, run_id: f.runID },
+          }),
+        ),
       );
     }
 
@@ -394,7 +405,7 @@ async function settleSagas(tx: Tx, f: RunCompletedFact, meta: Meta, counts: Sync
     );
     await appendOutbox(
       tx,
-      worked.map((r) =>
+      worked.flatMap((r) => [
         event(meta, EventType.resolved, ExceptionResolvedSchema, {
           exceptionId: r.exception_id,
           merchantId: f.merchantID,
@@ -402,7 +413,13 @@ async function settleSagas(tx: Tx, f: RunCompletedFact, meta: Meta, counts: Sync
           runId: f.runID,
           resolutionId: r.id,
         }),
-      ),
+        systemAudit(meta, {
+          action: "resolution.applied",
+          subjectType: "resolution",
+          subjectID: r.id,
+          details: { exception_id: r.exception_id, run_id: f.runID },
+        }),
+      ]),
     );
   }
   const compensated = await failResolutions(

@@ -76,4 +76,6 @@ export interface Principal {
   type: "user" | "api_key";
   id: string;
   correlationID: string;
+  /** The caller's address as the edge saw it; "" when not known. */
+  clientIP: string;
 }

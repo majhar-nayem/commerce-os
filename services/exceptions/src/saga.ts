@@ -8,7 +8,7 @@ import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { ResolutionApplyingSchema } from "@commerceos/contracts/exceptions/v1/events";
 import type { Logger } from "pino";
 import { inTenant, type Pool, type Tx } from "@commerceos/runtime";
-import { appendOutbox, event, EventType } from "./events.js";
+import { appendOutbox, event, EventType, systemAudit } from "./events.js";
 import { DIRECTIVE_KIND, isEngineKind, type ResolutionKind } from "./model.js";
 import type { DirectiveRequest, ReconDirectives } from "./recon-client.js";
 import { failResolutions } from "./store.js";
@@ -295,6 +295,15 @@ export class Saga {
             WHERE id = $1::uuid`,
           [resolutionID, res.directive.id],
         );
+        // recon records the revocation under the person who authorised the decision; this says who did it.
+        await appendOutbox(tx, [
+          systemAudit({ tenantID, merchantID: c.merchantID, correlationID: resolutionID, causationID: "" }, {
+            action: "resolution.compensated",
+            subjectType: "resolution",
+            subjectID: resolutionID,
+            details: { exception_id: c.exceptionID, directive_id: row.directive_id, revoke_directive_id: res.directive.id },
+          }),
+        ]);
         return true;
       }
       if (res.outcome === "refused") {
