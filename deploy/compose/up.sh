@@ -9,16 +9,26 @@ cd "$(dirname "$0")"
 # Secrets are made here, for this machine only, and never leave it. What is there already is kept.
 umask 077
 touch .env
-for name in POSTGRES_PASSWORD {PLATFORM,INGESTION,RECON,EXCEPTIONS}_DATABASE_PASSWORD {PLATFORM,INGESTION,RECON,EXCEPTIONS}_GATEWAY_TOKEN \
-  PLATFORM_BOOTSTRAP_TOKEN PLATFORM_API_KEY_PEPPER INGESTION_HASH_KEY EDGE_SESSION_KEY CONSOLE_CLIENT_SECRET DEMO_PASSWORD; do
-  grep -q "^$name=" .env || echo "$name=$(openssl rand -hex 32)" >> .env
+keep() { grep -q "^$1=" .env || echo "$1=$2" >> .env; }
+random() { openssl rand -hex 32; }
+services=({PLATFORM,INGESTION,RECON,EXCEPTIONS,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS,PAYMENTS})
+for name in POSTGRES_PASSWORD "${services[@]/%/_DATABASE_PASSWORD}" {PLATFORM,INGESTION,RECON,EXCEPTIONS,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS}_GATEWAY_TOKEN \
+  {PRICING,INVENTORY,CHECKOUT,ORDERS,PAYMENTS}_SERVICE_TOKEN PLATFORM_BOOTSTRAP_TOKEN PLATFORM_API_KEY_PEPPER INGESTION_HASH_KEY EDGE_SESSION_KEY \
+  PRICING_GIFT_CARD_KEY CHECKOUT_PII_KEY CHECKOUT_ACCESS_KEY ORDERS_PII_KEY CONSOLE_CLIENT_SECRET DEMO_PASSWORD; do
+  keep "$name" "$(random)"
 done
+# In Stripe's shape, for the payment sandbox of this stack: they open nothing anywhere else.
+keep STOREFRONT_TOKEN "$(random)"
+keep SANDBOX_SECRET_KEY "sk_test_$(random)"
+keep SANDBOX_WEBHOOK_SECRET "whsec_$(random)"
 
 docker compose build
-docker compose up -d --remove-orphans
-docker compose run --rm seed
+# The seed is one of the services: what comes after it (payments) needs the shop's account.
+docker compose up -d --remove-orphans || { docker compose logs --no-color --tail 40 seed; exit 1; }
+docker compose logs --no-color --no-log-prefix --tail 20 seed
 
 echo
+echo "The shop is at http://localhost:3001 (code WELCOME10 takes 10% off)."
 echo "The console is at http://localhost:3000"
 echo "Sign in as amina (admin), rahim (reconciler) or farida (approver)."
 echo "Their password is DEMO_PASSWORD in $PWD/.env"

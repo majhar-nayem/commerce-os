@@ -1,6 +1,7 @@
-# The reconciliation part of CommerceOS on one machine: platform, ingestion, recon, exceptions, the
-# edge and the console, with what they need. For trying it out and for end-to-end tests, not for
-# production: one broker, one database server, plain HTTP on localhost. Start it with ./up.sh.
+# A shop and its books on one machine: selling (catalog, pricing, inventory, checkout, orders,
+# payments), reconciliation (ingestion, recon, exceptions), platform, the edge, the storefront and the
+# console, with what they need. For trying it out and for end-to-end tests, not for production: one
+# broker, one database server, plain HTTP on localhost, a payment sandbox. Start it with ./up.sh.
 name: commerceos
 
 x-service: &service
@@ -23,7 +24,7 @@ services:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run ./up.sh}
       POSTGRES_INITDB_ARGS: --locale=C.UTF-8
-    command: [postgres, -c, max_connections=300]
+    command: [postgres, -c, max_connections=600]
     volumes:
       - postgres:/var/lib/postgresql
     healthcheck:
@@ -42,6 +43,12 @@ services:
       INGESTION_DATABASE_PASSWORD: ${INGESTION_DATABASE_PASSWORD}
       RECON_DATABASE_PASSWORD: ${RECON_DATABASE_PASSWORD}
       EXCEPTIONS_DATABASE_PASSWORD: ${EXCEPTIONS_DATABASE_PASSWORD}
+      CATALOG_DATABASE_PASSWORD: ${CATALOG_DATABASE_PASSWORD}
+      PRICING_DATABASE_PASSWORD: ${PRICING_DATABASE_PASSWORD}
+      INVENTORY_DATABASE_PASSWORD: ${INVENTORY_DATABASE_PASSWORD}
+      CHECKOUT_DATABASE_PASSWORD: ${CHECKOUT_DATABASE_PASSWORD}
+      ORDERS_DATABASE_PASSWORD: ${ORDERS_DATABASE_PASSWORD}
+      PAYMENTS_DATABASE_PASSWORD: ${PAYMENTS_DATABASE_PASSWORD}
     volumes:
       - ../../db:/db:ro
       - ./databases.sh:/databases.sh:ro
@@ -90,6 +97,20 @@ services:
       test: [CMD, redis-cli, ping]
       interval: 2s
       retries: 30
+
+  opensearch:
+    image: opensearchproject/opensearch:3
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true" # reached by catalog only, over the inside network
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes: [opensearch:/usr/share/opensearch/data]
+    healthcheck:
+      test: [CMD, curl, -fsS, "http://localhost:9200/_cluster/health"]
+      interval: 3s
+      retries: 60
+    networks: [inside]
 
   # The object store shared by ingestion, recon and exceptions; the services run as this user.
   objects:
@@ -155,6 +176,42 @@ services:
       TENANCY_REPLICA_SERVICE: exceptions
       TENANCY_REPLICA_DATABASE_URL: postgres://exceptions_maint:${EXCEPTIONS_DATABASE_PASSWORD}@postgres:5432/exceptions
       TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  catalog-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: catalog
+      TENANCY_REPLICA_DATABASE_URL: postgres://catalog_maint:${CATALOG_DATABASE_PASSWORD}@postgres:5432/catalog
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  pricing-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: pricing
+      TENANCY_REPLICA_DATABASE_URL: postgres://pricing_maint:${PRICING_DATABASE_PASSWORD}@postgres:5432/pricing
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  inventory-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: inventory
+      TENANCY_REPLICA_DATABASE_URL: postgres://inventory_maint:${INVENTORY_DATABASE_PASSWORD}@postgres:5432/inventory
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  checkout-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: checkout
+      TENANCY_REPLICA_DATABASE_URL: postgres://checkout_maint:${CHECKOUT_DATABASE_PASSWORD}@postgres:5432/checkout
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  orders-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: orders
+      TENANCY_REPLICA_DATABASE_URL: postgres://orders_maint:${ORDERS_DATABASE_PASSWORD}@postgres:5432/orders
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  payments-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: payments
+      TENANCY_REPLICA_DATABASE_URL: postgres://payments_maint:${PAYMENTS_DATABASE_PASSWORD}@postgres:5432/payments
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
 
   ingestion:
     <<: *service
@@ -167,6 +224,7 @@ services:
       INGESTION_OBJECT_DIR: /objects
       INGESTION_HASH_KEY: ${INGESTION_HASH_KEY}
       INGESTION_GATEWAY_TOKEN: ${INGESTION_GATEWAY_TOKEN}
+      INGESTION_STORE_INTERVAL: 2s # the shop's own orders reach reconciliation while you watch
     volumes: [objects:/objects]
     tmpfs: [/tmp]
     depends_on: &data
@@ -204,6 +262,124 @@ services:
     volumes: [objects:/objects:ro]
     depends_on: *data
 
+  catalog:
+    <<: *service
+    image: commerceos/catalog:compose
+    build: { context: ../.., dockerfile: services/catalog/Dockerfile }
+    environment:
+      CATALOG_DATABASE_URL: postgres://catalog_app:${CATALOG_DATABASE_PASSWORD}@postgres:5432/catalog
+      CATALOG_MAINT_DATABASE_URL: postgres://catalog_maint:${CATALOG_DATABASE_PASSWORD}@postgres:5432/catalog
+      CATALOG_KAFKA_BROKERS: kafka:9092
+      CATALOG_GATEWAY_TOKEN: ${CATALOG_GATEWAY_TOKEN}
+      CATALOG_OPENSEARCH_URL: http://opensearch:9200
+    depends_on:
+      databases: { condition: service_completed_successfully }
+      topics: { condition: service_completed_successfully }
+      opensearch: { condition: service_healthy }
+
+  pricing:
+    <<: *service
+    image: commerceos/pricing:compose
+    build: { context: ../.., dockerfile: services/pricing/Dockerfile }
+    environment:
+      PRICING_DATABASE_URL: postgres://pricing_app:${PRICING_DATABASE_PASSWORD}@postgres:5432/pricing
+      PRICING_MAINT_DATABASE_URL: postgres://pricing_maint:${PRICING_DATABASE_PASSWORD}@postgres:5432/pricing
+      PRICING_KAFKA_BROKERS: kafka:9092
+      PRICING_GATEWAY_TOKEN: ${PRICING_GATEWAY_TOKEN}
+      PRICING_SERVICE_TOKEN: ${PRICING_SERVICE_TOKEN}
+      PRICING_GIFT_CARD_KEYS: k1=${PRICING_GIFT_CARD_KEY}
+    depends_on: &stores
+      databases: { condition: service_completed_successfully }
+      topics: { condition: service_completed_successfully }
+
+  inventory:
+    <<: *service
+    image: commerceos/inventory:compose
+    build: { context: ../.., dockerfile: services/inventory/Dockerfile }
+    environment:
+      INVENTORY_DATABASE_URL: postgres://inventory_app:${INVENTORY_DATABASE_PASSWORD}@postgres:5432/inventory
+      INVENTORY_MAINT_DATABASE_URL: postgres://inventory_maint:${INVENTORY_DATABASE_PASSWORD}@postgres:5432/inventory
+      INVENTORY_KAFKA_BROKERS: kafka:9092
+      INVENTORY_GATEWAY_TOKEN: ${INVENTORY_GATEWAY_TOKEN}
+      INVENTORY_SERVICE_TOKEN: ${INVENTORY_SERVICE_TOKEN}
+    depends_on: *stores
+
+  checkout:
+    <<: *service
+    image: commerceos/checkout:compose
+    build: { context: ../.., dockerfile: services/checkout/Dockerfile }
+    environment:
+      CHECKOUT_DATABASE_URL: postgres://checkout_app:${CHECKOUT_DATABASE_PASSWORD}@postgres:5432/checkout
+      CHECKOUT_MAINT_DATABASE_URL: postgres://checkout_maint:${CHECKOUT_DATABASE_PASSWORD}@postgres:5432/checkout
+      CHECKOUT_KAFKA_BROKERS: kafka:9092
+      CHECKOUT_GATEWAY_TOKEN: ${CHECKOUT_GATEWAY_TOKEN}
+      CHECKOUT_SERVICE_TOKEN: ${CHECKOUT_SERVICE_TOKEN}
+      CHECKOUT_REDIS_URL: redis://redis:6379
+      CHECKOUT_PRICING_URL: http://pricing:8080
+      CHECKOUT_PRICING_TOKEN: ${PRICING_SERVICE_TOKEN}
+      CHECKOUT_INVENTORY_URL: http://inventory:8080
+      CHECKOUT_INVENTORY_TOKEN: ${INVENTORY_SERVICE_TOKEN}
+      CHECKOUT_PAYMENTS_URL: http://payments:8080
+      CHECKOUT_PAYMENTS_TOKEN: ${PAYMENTS_SERVICE_TOKEN}
+      CHECKOUT_ORDERS_URL: http://orders:8080
+      CHECKOUT_ORDERS_TOKEN: ${ORDERS_SERVICE_TOKEN}
+      CHECKOUT_PII_KEYS: k1=${CHECKOUT_PII_KEY}
+      CHECKOUT_ACCESS_KEY: ${CHECKOUT_ACCESS_KEY}
+    depends_on:
+      databases: { condition: service_completed_successfully }
+      topics: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  orders:
+    <<: *service
+    image: commerceos/orders:compose
+    build: { context: ../.., dockerfile: services/orders/Dockerfile }
+    environment:
+      ORDERS_DATABASE_URL: postgres://orders_app:${ORDERS_DATABASE_PASSWORD}@postgres:5432/orders
+      ORDERS_MAINT_DATABASE_URL: postgres://orders_maint:${ORDERS_DATABASE_PASSWORD}@postgres:5432/orders
+      ORDERS_KAFKA_BROKERS: kafka:9092
+      ORDERS_GATEWAY_TOKEN: ${ORDERS_GATEWAY_TOKEN}
+      ORDERS_SERVICE_TOKEN: ${ORDERS_SERVICE_TOKEN}
+      ORDERS_PRICING_URL: http://pricing:8080
+      ORDERS_PRICING_TOKEN: ${PRICING_SERVICE_TOKEN}
+      ORDERS_INVENTORY_URL: http://inventory:8080
+      ORDERS_INVENTORY_TOKEN: ${INVENTORY_SERVICE_TOKEN}
+      ORDERS_PAYMENTS_URL: http://payments:8080
+      ORDERS_PAYMENTS_TOKEN: ${PAYMENTS_SERVICE_TOKEN}
+      ORDERS_PII_KEYS: k1=${ORDERS_PII_KEY}
+    depends_on: *stores
+
+  payments:
+    <<: *service
+    image: commerceos/payments:compose
+    build: { context: ../.., dockerfile: services/payments/Dockerfile }
+    environment:
+      PAYMENTS_DATABASE_URL: postgres://payments_app:${PAYMENTS_DATABASE_PASSWORD}@postgres:5432/payments
+      PAYMENTS_MAINT_DATABASE_URL: postgres://payments_maint:${PAYMENTS_DATABASE_PASSWORD}@postgres:5432/payments
+      PAYMENTS_KAFKA_BROKERS: kafka:9092
+      PAYMENTS_SERVICE_TOKEN: ${PAYMENTS_SERVICE_TOKEN}
+      PAYMENTS_ENV: development # which lets it talk to the sandbox instead of Stripe
+      PAYMENTS_STRIPE_URL: http://sandbox:8082
+      PAYMENTS_ACCOUNTS_FILE: /accounts/accounts.json
+      PAYMENTS_CHECKOUT_URL: http://checkout:8080
+      PAYMENTS_CHECKOUT_TOKEN: ${CHECKOUT_SERVICE_TOKEN}
+    volumes: [accounts:/accounts:ro, webhooks:/var/lib/payments/webhooks]
+    depends_on:
+      seed: { condition: service_completed_successfully } # it writes the shop's payment account
+
+  # Stands in for Stripe: no money, no cards. See sandbox/server.mjs.
+  sandbox:
+    <<: *service
+    image: node:24
+    command: [node, /sandbox/server.mjs]
+    environment:
+      SANDBOX_ACCOUNTS_FILE: /accounts/accounts.json
+    volumes: [./sandbox:/sandbox:ro, accounts:/accounts:ro, sandbox:/state]
+    ports: ["127.0.0.1:8082:8082"]
+    depends_on:
+      seed: { condition: service_completed_successfully }
+    networks: [inside, outside]
+
   edge:
     <<: *service
     image: commerceos/edge:compose
@@ -224,24 +400,52 @@ services:
       EDGE_RECON_GATEWAY_TOKEN: ${RECON_GATEWAY_TOKEN}
       EDGE_EXCEPTIONS_URL: http://exceptions:8080
       EDGE_EXCEPTIONS_GATEWAY_TOKEN: ${EXCEPTIONS_GATEWAY_TOKEN}
+      EDGE_CATALOG_URL: http://catalog:8080
+      EDGE_CATALOG_GATEWAY_TOKEN: ${CATALOG_GATEWAY_TOKEN}
+      EDGE_PRICING_URL: http://pricing:8080
+      EDGE_PRICING_GATEWAY_TOKEN: ${PRICING_GATEWAY_TOKEN}
+      EDGE_INVENTORY_URL: http://inventory:8080
+      EDGE_INVENTORY_GATEWAY_TOKEN: ${INVENTORY_GATEWAY_TOKEN}
+      EDGE_CHECKOUT_URL: http://checkout:8080
+      EDGE_STOREFRONT_TOKEN: ${STOREFRONT_TOKEN}
+      EDGE_CHECKOUT_GATEWAY_TOKEN: ${CHECKOUT_GATEWAY_TOKEN}
     ports: ["127.0.0.1:3000:8080"]
     depends_on:
       redis: { condition: service_healthy }
       keycloak: { condition: service_healthy }
     networks: [inside, outside]
 
-  # Fills the demo through the public API, then exits. Safe to run again.
+  storefront:
+    <<: *service
+    image: commerceos/storefront:compose
+    build: { context: ../.., dockerfile: apps/storefront/Dockerfile }
+    environment:
+      STOREFRONT_EDGE_URL: http://edge:8080
+      STOREFRONT_SHOP: taant-ghar
+      STOREFRONT_EDGE_TOKEN: ${STOREFRONT_TOKEN} # no proxy in front says who a shopper is, so nobody is limited here
+      STOREFRONT_PUBLIC_URL: http://localhost:3001
+      STOREFRONT_TAGLINE: Handloom cloth for wearing, carrying and the home
+      STOREFRONT_STRIPE_JS_URL: http://localhost:8082/v3/stripe.js
+      STOREFRONT_STRIPE_PUBLISHABLE_KEY: pk_test_sandbox
+    ports: ["127.0.0.1:3001:8080"]
+    depends_on: [edge]
+    networks: [inside, outside]
+
+  # Fills the demo through the public API, then exits. Safe to run again. What it cannot give through
+  # the API is the payment provider's keys: those go to payments in a file, as an operator's would.
   seed:
     <<: *service
     restart: "no"
     image: node:24
-    command: [node, /seed.mjs]
+    command: [node, /seed/main.mjs]
     environment:
       DEMO_PASSWORD: ${DEMO_PASSWORD}
       PLATFORM_BOOTSTRAP_TOKEN: ${PLATFORM_BOOTSTRAP_TOKEN}
-    volumes: [./seed.mjs:/seed.mjs:ro]
-    depends_on: [edge, platform, ingestion, recon, exceptions]
-    profiles: [seed]
+      SANDBOX_SECRET_KEY: ${SANDBOX_SECRET_KEY}
+      SANDBOX_WEBHOOK_SECRET: ${SANDBOX_WEBHOOK_SECRET}
+      PAYMENTS_ACCOUNTS_FILE: /accounts/accounts.json
+    volumes: [./seed:/seed:ro, accounts:/accounts]
+    depends_on: [edge, platform, ingestion, recon, exceptions, catalog, pricing, inventory]
 
 networks:
   # Nothing in here reaches the internet, or is reached from outside but through a published port.
@@ -252,3 +456,7 @@ volumes:
   postgres:
   kafka:
   objects:
+  opensearch:
+  accounts:
+  webhooks:
+  sandbox:
