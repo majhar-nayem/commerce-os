@@ -21,6 +21,7 @@ catalog.products.v1 ──► SKU and title replica
 worker ──► order_tasks: release stock, restock (inventory); gift-card and store credit (pricing)
            completes orders whose return window has closed
 outbox ──► orders.v1: the whole order at a rising version, returns, refunds, refused commands
+           platform.audit.v1: what staff did
 ```
 
 - **Placing** (`src/placement.ts`). Amounts are copied from pricing's quote, never from the caller, and the
@@ -58,6 +59,7 @@ outbox ──► orders.v1: the whole order at a rising version, returns, refund
 | Payment status only from payments (INV-O-6) | the application role cannot write tender totals |
 | Money moves on a person's decision | API keys and agents may only read; commands name a person who holds the role |
 | Personal data | the contact is sealed (AES-256-GCM, bound to tenant and order), in no event, list or timeline; each look by staff is recorded |
+| Every write is on record (WF-15) | Each write by staff leaves one audit entry in its own transaction: `refund.requested`, `.approved`, `.rejected`, `.retried`, `return.requested`, `.approved`, `.rejected`, `.received`, `.inspected`, `.settled` (with the refund it made), `order.cancellation_requested`, `capture.retried`, and `order.contact_viewed`, because that read is of personal data. A command from support or exceptions leaves the same entry, in the name of the person behind it, with the service and its source ID; the address they called from is not known here. Entries hold IDs, amounts and statuses, never a reason somebody typed: the log cannot be erased. Shoppers' own cancellations and returns are on the order's timeline and leave none; nor do refused and repeated requests, or what the system does next, such as the refund of a cancelled order. |
 
 ## API
 

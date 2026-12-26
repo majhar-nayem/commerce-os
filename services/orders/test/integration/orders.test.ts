@@ -9,6 +9,8 @@ import * as OC from "@commerceos/contracts/orders/v1/commands";
 import * as OE from "@commerceos/contracts/orders/v1/events";
 import * as PC from "@commerceos/contracts/payments/v1/commands";
 import * as PE from "@commerceos/contracts/payments/v1/events";
+import { AuditRecordedSchema } from "@commerceos/contracts/platform/v1/events";
+import { RequestMethod } from "@nestjs/common";
 import { inTenant, newPool, Relay, type Pool, type Publisher, type Tx } from "@commerceos/runtime";
 import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
@@ -19,6 +21,7 @@ import { services } from "../../src/clients/services.js";
 import { loadConfig, type Config } from "../../src/config.js";
 import { handleRecord, onCommand, onPayment, onProduct, type ConsumerDeps } from "../../src/consumers.js";
 import { buildApi } from "../../src/http/app.js";
+import { ConsoleController } from "../../src/http/controllers.js";
 import { Worker } from "../../src/worker.js";
 import { ProductUpdatedSchema } from "@commerceos/contracts/catalog/v1/events";
 import { DOWNSTREAM_TOKEN, Fakes, type QuoteLine } from "./fakes.js";
@@ -1015,5 +1018,196 @@ describe("the version an event carries", () => {
     expect(versions).toEqual([...versions].sort((a, b) => Number(a - b)));
     expect(new Set(versions).size).toBe(versions.length);
     expect((await outbox(p.id)).at(-1)?.data.order).toMatchObject({ paymentStatus: "captured", fulfilmentStatus: "fulfilled" });
+  });
+});
+
+// WF-15
+
+/** The write routes of a controller, as "POST v1/merchants/:m/orders". */
+function writesOf(controller: { prototype: object }): string[] {
+  const base = Reflect.getMetadata("path", controller) as string;
+  return Object.getOwnPropertyNames(controller.prototype).flatMap((name) => {
+    const handler = (controller.prototype as Record<string, unknown>)[name];
+    const method = typeof handler === "function" ? (Reflect.getMetadata("method", handler) as RequestMethod | undefined) : undefined;
+    return method === undefined || method === RequestMethod.GET ? [] : [`${RequestMethod[method]} ${base}/${Reflect.getMetadata("path", handler as object) as string}`];
+  });
+}
+
+describe("every write is on record (WF-15)", () => {
+  const FROM = { "x-client-ip": "203.0.113.9", "x-correlation-id": uuidv7() };
+  const TYPED = "kingfisher"; // stands in every reason a person gives here
+  const used = new Set<string>();
+
+  /** Every audit entry of the tenant, oldest first. */
+  async function entries() {
+    const r = await admin.query<{ payload: Buffer }>(`SELECT payload FROM outbox_events WHERE tenant_id = $1 AND topic = 'platform.audit.v1' ORDER BY id`, [T]);
+    return r.rows.map((x) => {
+      const env = fromBinary(EnvelopeSchema, x.payload);
+      const rec = fromBinary(AuditRecordedSchema, env.data);
+      return { ...rec, merchant: env.merchantId, correlation: env.correlationId, details: JSON.parse(rec.detailsJson) as Record<string, unknown> };
+    });
+  }
+
+  /** What fn leaves in the audit log. */
+  async function left<R>(fn: () => Promise<R>): Promise<{ out: R; made: Awaited<ReturnType<typeof entries>> }> {
+    const before = (await entries()).length;
+    const out = await fn();
+    return { out, made: (await entries()).slice(before) };
+  }
+  const send = (route: string, id: string, who: string, body?: object, k = key()) => {
+    const [method, path] = route.split(" ") as ["GET" | "POST", string];
+    return staff(who, method, `/${path.replace(/:\w+/, id)}`, body, { ...FROM, ...k });
+  };
+  /** Sends one write and expects its one entry. */
+  async function write(route: string, id: string, who: string, body: object | undefined, action: string, details: object, subject?: string, k = key()): Promise<Res["body"]> {
+    const { out, made } = await left(() => send(route, id, who, body, k));
+    expect(out.status, `${route}: ${JSON.stringify(out.body)}`).toBeLessThan(300);
+    expect(made.map((e) => e.action)).toEqual([`orders.${action}`]);
+    expect(made[0]).toMatchObject({ actorType: "user", actorId: who, subjectType: action.split(".")[0], subjectId: subject ?? id, merchant: M, clientIp: FROM["x-client-ip"], correlation: FROM["x-correlation-id"] });
+    expect(made[0]?.details).toEqual(details);
+    used.add(route);
+    return out.body;
+  }
+  async function silent(fn: () => Promise<unknown>): Promise<void> {
+    expect((await left(fn)).made.map((e) => e.action)).toEqual([]);
+  }
+  const reason = `${TYPED} said so`;
+  const refundBody = (amount: string, goodwill = false) => ({ amount_minor: amount, currency: "BDT", reason, goodwill });
+  const command = (type: string, source: string, schema: DescMessage, data: object, id = uuidv7()) => record(`commerceos.orders.command.${type}.v1`, source, schema, data as never, { id });
+
+  it("each once, naming who, what and from where, and nothing anybody typed", async () => {
+    const start = (await entries()).length;
+
+    // Refunds.
+    const p = await place({ captured: true });
+    const card = new Card(p.intent, p.card, true);
+    const of = (amount_minor: string, over: object = {}) => ({ order_id: p.id, amount_minor, currency: "BDT", requires_approval: false, source: "support", destination: "tender", ...over });
+    const k = key();
+    const { out: first, made } = await left(() => send("POST v1/orders/:id/refunds", p.id, AGENT, refundBody("500"), k));
+    expect(made).toMatchObject([{ action: "orders.refund.requested", actorId: AGENT, subjectType: "refund", subjectId: first.body.id, details: of("500") }]);
+    used.add("POST v1/orders/:id/refunds");
+    await silent(() => send("POST v1/orders/:id/refunds", p.id, AGENT, refundBody("500"), k)); // a replay
+    await silent(() => send("POST v1/orders/:id/refunds", p.id, PACKER, refundBody("1"))); // not theirs to ask
+    await silent(() => send("POST v1/orders/:id/refunds", p.id, AGENT, refundBody("9999"))); // more than there is
+    await silent(() => card.refund("failed"));
+    await write("POST v1/refunds/:id/retry", first.body.id, AGENT, undefined, "refund.retried", of("500", { retried_minor: "500" }));
+    await silent(() => card.refund());
+    const good = of("100", { requires_approval: true, source: "goodwill" });
+    const yes = (await send("POST v1/orders/:id/refunds", p.id, AGENT, refundBody("100", true))).body.id as string;
+    expect((await entries()).at(-1)?.details).toEqual(good);
+    await silent(() => send("POST v1/refunds/:id/approve", yes, AGENT));
+    await write("POST v1/refunds/:id/approve", yes, APPROVER, undefined, "refund.approved", { ...good, requested_by: AGENT });
+    await silent(() => send("POST v1/refunds/:id/approve", yes, APPROVER));
+    const no = (await send("POST v1/orders/:id/refunds", p.id, AGENT, refundBody("100", true))).body.id as string;
+    await write("POST v1/refunds/:id/reject", no, APPROVER, { reason }, "refund.rejected", { ...good, requested_by: AGENT });
+
+    // Whoever reads where a shopper lives.
+    await write("GET v1/orders/:id/contact", p.id, PACKER, undefined, "order.contact_viewed", {});
+    await silent(() => send("GET v1/orders/:id/contact", p.id, APPROVER));
+    await silent(() => send("GET v1/orders/:id", p.id, PACKER));
+
+    // Returns. Settling makes a refund, and is one entry.
+    const q = await place({ captured: true });
+    await silent(() => ship(q.id, [[1, 2]]));
+    const back = { lines: [{ line_no: 1, quantity: 1 }], method: "ship_back", reason };
+    const opened = await left(() => send("POST v1/orders/:id/returns", q.id, MANAGER, back));
+    const r = opened.out.body.id as string;
+    expect(opened.made).toMatchObject([{ action: "orders.return.requested", actorId: MANAGER, subjectId: r, details: { order_id: q.id, method: "ship_back", line_count: 1, lines: back.lines } }]);
+    used.add("POST v1/orders/:id/returns");
+    await write("POST v1/returns/:id/approve", r, MANAGER, undefined, "return.approved", { order_id: q.id });
+    await silent(() => send("POST v1/returns/:id/approve", r, MANAGER));
+    await write("POST v1/returns/:id/receive", r, PACKER, { lines: back.lines }, "return.received", { order_id: q.id, line_count: 1, lines: back.lines });
+    const checked = [{ line_no: 1, restock: false }];
+    await write("POST v1/returns/:id/inspect", r, PACKER, { lines: checked }, "return.inspected", { order_id: q.id, line_count: 1, lines: checked });
+    const settled = await left(() => send("POST v1/returns/:id/settle", r, MANAGER, { resolution: "refund" }));
+    expect(settled.made).toMatchObject([{ action: "orders.return.settled", actorId: MANAGER, subjectId: r }]);
+    expect(settled.made[0]?.details).toEqual({ order_id: q.id, resolution: "refund", amount_minor: "1000", currency: "BDT", refund_id: settled.out.body.refund.id, requires_approval: false });
+    used.add("POST v1/returns/:id/settle");
+    const other = (await send("POST v1/orders/:id/returns", q.id, MANAGER, back)).body.id as string;
+    await write("POST v1/returns/:id/reject", other, MANAGER, { reason }, "return.rejected", { order_id: q.id, previous_status: "requested" });
+
+    // A cancellation; the refund that follows is the system's.
+    const c = await place({ captured: true });
+    await write("POST v1/orders/:id/cancel", c.id, MANAGER, { reason_code: `asked_by_${TYPED}` }, "order.cancellation_requested", { total_minor: "2000", currency: "BDT" });
+    await silent(() => send("POST v1/orders/:id/cancel", c.id, MANAGER, {}));
+    await silent(work);
+    expect((await detail(c.id)).refunds).toMatchObject([{ source: "cancellation" }]);
+
+    // A capture that was declined.
+    const s = await place();
+    await ship(s.id, [[1, 2]]);
+    await new Card(s.intent, s.card).declineCapture(1);
+    const shipment = (await detail(s.id)).captures[0].shipment_id as string;
+    await write("POST v1/captures/:id/retry", shipment, MANAGER, undefined, "capture.retried", { order_id: s.id, amount_minor: "2000", currency: "BDT", attempt: 2 });
+
+    const all = (await entries()).slice(start);
+    expect(JSON.stringify(all.map((e) => ({ ...e, $unknown: undefined }))).toLowerCase()).not.toMatch(new RegExp(`${TYPED}|alice|test road`));
+    // A write route added without a line above fails here.
+    expect([...used].sort()).toEqual([...writesOf(ConsoleController), "GET v1/orders/:id/contact"].sort());
+  });
+
+  it("also for the person behind a command, once, naming the service that carried it", async () => {
+    const p = await place({ captured: true });
+    const id = uuidv7();
+    const sourceId = uuidv7();
+    const ask = { orderId: p.id, requestedBy: RECONCILER, sourceId, amountMinor: 300n, currency: "BDT", reason };
+    const { made } = await left(() => consume(onCommand, command("request_order_refund", "exceptions", OC.RequestOrderRefundSchema, ask, id)));
+    expect(made).toMatchObject([{ action: "orders.refund.requested", actorType: "user", actorId: RECONCILER, merchant: M, clientIp: "", requestId: id }]);
+    expect(made[0]?.details).toEqual({ order_id: p.id, amount_minor: "300", currency: "BDT", requires_approval: false, source: "exception", destination: "tender", source_service: "exceptions", source_id: sourceId });
+    await silent(() => consume(onCommand, command("request_order_refund", "exceptions", OC.RequestOrderRefundSchema, ask, id))); // the same message
+    await silent(() => consume(onCommand, command("request_order_refund", "exceptions", OC.RequestOrderRefundSchema, ask))); // the same decision
+    await silent(() => consume(onCommand, command("request_order_refund", "exceptions", OC.RequestOrderRefundSchema, { ...ask, sourceId: uuidv7(), requestedBy: PACKER }))); // refused
+
+    const q = await place();
+    await ship(q.id, [[1, 1]]);
+    const back = await left(() => consume(onCommand, command("create_return", "support", OC.CreateReturnSchema, { orderId: q.id, requestedBy: AGENT, lines: [{ lineNo: 1, quantity: 1 }], method: "drop_off", reason })));
+    expect(back.made).toMatchObject([{ action: "orders.return.requested", actorId: AGENT, clientIp: "", details: { order_id: q.id, source_service: "support" } }]);
+    const c = await place();
+    const cancel = await left(() => consume(onCommand, command("cancel_order", "support", OC.CancelOrderSchema, { orderId: c.id, requestedBy: AGENT, reasonCode: "customer_request" })));
+    expect(cancel.made).toMatchObject([{ action: "orders.order.cancellation_requested", actorId: AGENT, subjectId: c.id, details: { source_service: "support" } }]);
+    expect(JSON.stringify([made, back.made, cancel.made].flat().map((e) => e.details))).not.toContain(TYPED);
+  });
+
+  it("not what shoppers do: it is on the order's timeline", async () => {
+    const p = await place();
+    await silent(() => shop(ALICE, "POST", `/v1/storefront/orders/${p.id}/cancel`));
+    expect((await detail(p.id)).cancellation).toMatchObject({ status: "requested" });
+    const q = await place();
+    await ship(q.id, [[1, 1]]);
+    await silent(() => shop(ALICE, "POST", `/v1/storefront/orders/${q.id}/returns`, { lines: [{ line_no: 1, quantity: 1 }], method: "ship_back", reason }, key()));
+    expect((await detail(q.id)).returns).toHaveLength(1);
+  });
+
+  it("believes an address only from the gateway", async () => {
+    const direct = await buildApi({ pool, svc: services(cfg), cfg: { ...cfg, gatewayToken: "" }, log, ready: async () => undefined });
+    try {
+      const p = await place();
+      expect((await direct.inject({ method: "GET", url: `/v1/orders/${p.id}/contact`, headers: { ...as(PACKER), ...FROM } })).statusCode).toBe(200);
+      expect((await entries()).at(-1)).toMatchObject({ action: "orders.order.contact_viewed", subjectId: p.id, clientIp: "" });
+    } finally {
+      await direct.close();
+    }
+  });
+
+  it("does nothing it cannot record", async () => {
+    const p = await place({ captured: true });
+    const waiting = (await send("POST v1/orders/:id/refunds", p.id, AGENT, refundBody("100", true))).body.id as string;
+    const c = await place();
+    const asked = command("request_order_refund", "support", OC.RequestOrderRefundSchema, { orderId: p.id, requestedBy: AGENT, sourceId: uuidv7(), amountMinor: 300n, currency: "BDT", reason });
+    await admin.query(`CREATE FUNCTION refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit'; END $$`);
+    await admin.query(`CREATE TRIGGER refuse_audit BEFORE INSERT ON outbox_events FOR EACH ROW WHEN (NEW.topic = 'platform.audit.v1') EXECUTE FUNCTION refuse_audit()`);
+    try {
+      expect((await send("POST v1/refunds/:id/approve", waiting, APPROVER)).status).toBe(500);
+      expect((await send("POST v1/orders/:id/cancel", c.id, MANAGER, {})).status).toBe(500);
+      const looked = await send("GET v1/orders/:id/contact", p.id, PACKER);
+      expect([looked.status, looked.body.contact]).toEqual([500, undefined]);
+      await expect(onCommand(deps, asked)).rejects.toThrow(/no audit/);
+    } finally {
+      await admin.query(`DROP FUNCTION refuse_audit() CASCADE`);
+    }
+    expect(await detail(p.id)).toMatchObject({ refunds: [{ id: waiting, status: "pending_approval" }] });
+    expect((await detail(c.id)).cancellation).toBeNull();
+    await consume(onCommand, asked); // offered again, it is carried out
+    expect((await detail(p.id)).refunds).toHaveLength(2);
   });
 });
