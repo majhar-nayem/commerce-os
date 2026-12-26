@@ -11,6 +11,7 @@ import (
 
 	fulfilmentv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/fulfilment/v1"
 	ordersv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/orders/v1"
+	platformv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/platform/v1"
 	"github.com/majhar-nayem/commerce-os/libs/go/money"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/messages"
 )
@@ -61,6 +62,18 @@ func plan(e Event) (*messages.Planned, error) {
 		m.Facts["collect_by"] = day(d.GetPickup().GetCollectBy())
 	case *fulfilmentv1.PickupExpired:
 		m.Key, m.OrderID = "pickup.expired", d.GetPickup().GetOrderId()
+	case *platformv1.CustomerLinkRequested:
+		switch d.GetPurpose() {
+		case "register":
+			m.Key = "account.registration"
+		case "reset":
+			m.Key = "account.password_reset"
+		}
+		m.LinkID = d.GetLinkId()
+		if m.MerchantID == "" || m.Key == "" || !isID(m.LinkID) {
+			return nil, errPlan
+		}
+		return m, nil
 	default:
 		return nil, nil
 	}

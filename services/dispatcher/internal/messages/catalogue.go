@@ -2,10 +2,13 @@
 // and template (INV-N-4), and a worker that reads the recipient at the send and keeps only what proves it.
 package messages
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // Key is a kind of message: when it is sent is fixed here, what it says is up to its template. All of
-// them are about an order the customer placed, so none needs marketing consent.
+// them are about an order the customer placed or an account they asked for, so none needs marketing consent.
 type Key struct {
 	Key       string            `json:"key"`
 	When      string            `json:"when"`
@@ -14,9 +17,10 @@ type Key struct {
 	Sample    map[string]string `json:"sample"` // synthetic, for previews
 	subject   string
 	body      string
+	must      string // a variable the body cannot do without
 }
 
-// Variables every message has. They come from the order at the send, not from the event.
+// Variables every message about an order has. They come from the order at the send, not from the event.
 var common = map[string]string{
 	"customer_name": "Sample Customer",
 	"order_number":  "SAMPLE-1001",
@@ -60,6 +64,22 @@ var Catalogue = []Key{
 	key("pickup.expired", "nobody collected an order in time", nil,
 		"Order {{ order_number }} was not collected",
 		"Your order {{ order_number }} was not collected in time. Please contact us if you still want it."),
+	account("account.registration", "somebody wants to open an account",
+		"Open your account at {{ shop_name }}",
+		"Somebody gave this address to open an account at {{ shop_name }}. If that was you, choose a password here:"),
+	account("account.password_reset", "somebody with an account asks for a link",
+		"Your account at {{ shop_name }}",
+		"Somebody asked to sign in to your account at {{ shop_name }} with a new password. If that was you, choose one here:"),
+}
+
+// account is a message to an address that may have no account yet, so it greets nobody by name.
+func account(name, when, subject, text string) Key {
+	k := Key{Key: name, When: when, Category: "transactional", subject: subject, must: "link",
+		body: "<p>Hello,</p>\n<p>" + text + "</p>\n<p><a href=\"{{ link }}\">{{ link }}</a></p>\n" +
+			"<p>The link works once, until {{ valid_until }}. If it was not you, do nothing: nobody can use it without this message.</p>\n",
+		Sample: map[string]string{"shop_name": "Sample Shop", "link": "https://shop.example.com/account/link?t=SAMPLE", "valid_until": "14:30 UTC on 1 February 2027"}}
+	k.Variables = slices.Sorted(maps.Keys(k.Sample))
+	return k
 }
 
 func key(name, when string, own map[string]string, subject, text string) Key {

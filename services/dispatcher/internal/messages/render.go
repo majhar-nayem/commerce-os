@@ -28,6 +28,47 @@ var (
 	joinedURLs = strings.NewReplacer("\t", "", "\n", "", "\r", "")
 )
 
+// All the markup a message with a secret in it may have: text formatting, and links that lead to the secret
+// and nowhere else. An image from somewhere, or a link of its own, could carry the secret there; a style could
+// hide what stands between two halves of an address.
+var secretMarkupRE = regexp.MustCompile(`(?i)</?(a|p|br|hr|div|span|b|strong|i|em|u|small|h[1-6]|ul|ol|li|table|tbody|thead|tr|td|th)` +
+	`(\s+(class|align|dir|lang)="[^"<>{}()\\&]*"|\s+href="\{\{secret\}\}")*\s*/?>`)
+
+// The secret where it can be read: as the whole text of a link to it, so that a click goes nowhere else.
+var shownSecretRE = regexp.MustCompile(`(?i)href="\{\{secret\}\}"[^<>]*>\s*\{\{secret\}\}\s*</a\s*>`)
+
+// What a mail program or a phone turns into a link by itself, in text that is not marked up as one.
+var addressRE = regexp.MustCompile(`(?i)://|www\.|[\pL\pN][.。．｡]\pL{2,}`)
+
+// holdsSecret checks a message whose variable name opens something for whoever has it: it must be there, and
+// must reach nobody but the reader.
+func holdsSecret(channel string, c Content, name string) error {
+	mark := func(s string) string {
+		return strings.ReplaceAll(placeholderRE.ReplaceAllString(s, "{{$1}}"), "{{"+name+"}}", "{{secret}}")
+	}
+	body := mark(c.Body)
+	if !strings.Contains(body, "{{secret}}") {
+		return fmt.Errorf("the body needs {{ %s }}: without it this message is of no use", name)
+	}
+	if strings.Contains(mark(c.Subject), "{{secret}}") {
+		return fmt.Errorf("{{ %s }} belongs in the body, not in the subject", name)
+	}
+	text := secretMarkupRE.ReplaceAllString(body, "") // as it is read: tags take no room
+	if channel == "email" && strings.ContainsAny(text, "<>") {
+		return fmt.Errorf("this message opens an account: it may have simple formatting and links to {{ %s }} written as href=\"{{ %s }}\", but no images and no other links", name, name)
+	}
+	if channel == "email" && strings.Count(text, "{{secret}}") != len(shownSecretRE.FindAllString(body, -1)) {
+		return fmt.Errorf("{{ %s }} may be shown only as <a href=\"{{ %s }}\">{{ %s }}</a>", name, name, name)
+	}
+	// "elsewhere.example/?{{ link }}" is a link to elsewhere, though nobody marked it up.
+	text = strings.Map(seen, html.UnescapeString(text))
+	alone := !slices.ContainsFunc(strings.Fields(text), func(w string) bool { return w != "{{secret}}" && strings.Contains(w, "{{secret}}") })
+	if !alone || addressRE.MatchString(text) {
+		return fmt.Errorf("this message opens an account: its text may name no other address, and {{ %s }} stands by itself, with a space before and after", name)
+	}
+	return nil
+}
+
 const (
 	maxSubject = 300
 	maxBody    = 100_000

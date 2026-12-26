@@ -1,7 +1,7 @@
 # dispatcher
 
 Tells the outside world what happened: signed webhooks to merchants' own servers, and messages to
-customers about their orders. It decides nothing about orders or money. It listens to the other services'
+customers about their orders and accounts. It decides nothing about orders or money. It listens to the other services'
 events and passes them on.
 
 Spec: Part 05 §5.14.10 (INV-N-1..4), workflows WF-24 and WF-33, §8.8 and §8.24.10 (schema
@@ -10,7 +10,7 @@ Spec: Part 05 §5.14.10 (INV-N-1..4), workflows WF-24 and WF-33, §8.8 and §8.2
 ## How it fits together
 
 ```
-orders.v1  payments.v1  fulfilment.v1  support.tickets.v1
+orders.v1  payments.v1  fulfilment.v1  support.tickets.v1  platform.customers.v1
 exceptions.v1  recon.runs.v1  ingestion.imports.v1  inventory.stock.v1
         │
         ▼  one transaction: inbox, deliveries, message
@@ -18,7 +18,8 @@ exceptions.v1  recon.runs.v1  ingestion.imports.v1  inventory.stock.v1
         │
         └──────► customer_messages ───► message worker ──► MessageProvider (sandbox, SMTP)
                                              │
-                                             └── order and contact, read at the send ◄── orders /internal/v1
+                                             ├── order and contact, read at the send ◄── orders /internal/v1
+                                             └── address and account link, likewise ◄── platform /internal/v1
 console ──/v1──► endpoints, secrets, deliveries, templates, messages
 ```
 
@@ -42,6 +43,8 @@ console ──/v1──► endpoints, secrets, deliveries, templates, messages
   and only a person may send it again. A provider that recognises a repeat is the exception.
 - **Reading the recipient.** Only orders' `erased` means "write to nobody". A 404, an error or no answer means
   "not known yet": the message waits and is given up after 72 hours.
+- **Account links** are read from platform at the send as well: the event has only the link's id, and neither
+  the link nor the address is stored or offered to a webhook. A link that is over by then is not sent.
 - **Templates** are text with `{{ variable }}` placeholders and nothing else. A merchant's own active
   template is used instead of the shared one. What is active when the event arrives is what is sent.
 
@@ -57,6 +60,7 @@ console ──/v1──► endpoints, secrets, deliveries, templates, messages
 | Personal data | name and address are read from orders at the send and kept in memory only; the row has an HMAC of the address and a hash of the text |
 | Nobody erased is written to | orders' `erased` answer, the erasure replica and the suppression list, all checked at the send |
 | No code in a template | placeholders only; values are escaped for where they stand (`html/template`); scripts and other active content are refused |
+| An account link reaches its reader only | its template takes simple formatting without styles, and links to `{{ link }}` itself: no image, no other link or address, nothing that could carry it elsewhere |
 | No advertising through a name | a customer "name" that is more than a name (a link, an amount, a phone number) is replaced by "Customer" |
 | Tenants and merchants | forced row-level security; what is not yours answers 404 |
 | A person changes things | API keys only read |
@@ -82,7 +86,8 @@ without the secret; if the first answer was lost, rotate again: the older secret
 overlap ends.
 
 A preview uses the catalogue's sample values and never a real customer. `install-defaults` adds an active
-shared email template for every kind of message that has none.
+shared email template for every kind of message that has none. **After an upgrade that brings new kinds, install
+them again**: a kind without an active template is not sent. For account links that is logged as an error.
 
 ## Configuration
 
@@ -92,6 +97,7 @@ shared email template for every kind of message that has none.
 | `DISPATCHER_KAFKA_BROKERS` | empty: no events are consumed |
 | `DISPATCHER_GATEWAY_TOKEN` | at least 32 characters, 10 of them different; the same for the orders token |
 | `DISPATCHER_ORDERS_URL` / `DISPATCHER_ORDERS_TOKEN` | orders' internal API |
+| `DISPATCHER_PLATFORM_URL` / `DISPATCHER_PLATFORM_TOKEN` | platform's internal API, for account links; its token is another than the two above |
 | `DISPATCHER_SECRET_KEYS` | `ref=key,…`: 32 random bytes each in base64, the current key first |
 | `DISPATCHER_ADDRESS_KEY` | 32 random bytes in base64, for address HMACs. A new key makes the suppression list forget everybody |
 | `DISPATCHER_EMAIL_PROVIDER` | `sandbox` (default, sends nothing) or `smtp` |
@@ -117,8 +123,8 @@ services/dispatcher/scripts/integration.sh
 The integration suite runs against PostgreSQL 18 with the real migrations, on a Docker network without a
 way out. The merchant's server, orders and the mail provider are fakes in the test process, and events are
 fed to the consumer directly. The SMTP adapter is tested against a fake server on the same machine. No
-test sends an email or calls a real URL. It has not run against a Kafka broker, a real mail server or the
-real neighbours.
+test sends an email or calls a real URL. The [stack](../../deploy/compose/README.md) runs it with a broker,
+the real neighbours and a mail catcher, where the storefront's browser tests read the account letters.
 
 ## Open
 
@@ -127,8 +133,8 @@ real neighbours.
 - **The satisfaction request** after a solved ticket is not sent: the event names no order to read a contact
   from, and there is no page to answer on. Ticket replies are support's own.
 - **Payments that ended without an order** (S9) get no message: there is no contact to read.
-- **Marketing** is not built. `platform.customers.v1` does not exist yet, so nothing fills the consent and
-  erasure replicas. Until then erasure rests on what orders answers.
+- **Marketing** is not built. `platform.customers.v1` carries neither consent nor erasure yet, so nothing
+  fills those replicas. Until then erasure rests on what orders answers.
 - **Bounces and complaints** that arrive later are not received. Only an address the mail server refuses
   outright is suppressed.
 - **SMS and push** templates can be written, but nothing carries them, so they cannot be activated.

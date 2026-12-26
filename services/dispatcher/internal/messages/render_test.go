@@ -13,7 +13,10 @@ func TestDefaultsRender(t *testing.T) {
 			continue
 		}
 		out, err := c.render(k.Sample)
-		if err != nil || strings.Contains(out.Subject+out.Body, "{{") || !strings.Contains(out.Subject, "SAMPLE-1001") {
+		if err != nil || strings.Contains(out.Subject+out.Body, "{{") {
+			t.Errorf("%s: %v %+v", k.Key, err, out)
+		}
+		if about := k.Sample["order_number"] + k.Sample["shop_name"]; about == "" || !strings.Contains(out.Subject, about) {
 			t.Errorf("%s: %v %+v", k.Key, err, out)
 		}
 	}

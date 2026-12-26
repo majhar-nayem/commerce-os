@@ -132,6 +132,11 @@ func addVersion(ctx context.Context, tx store.Tx, p core.Principal, id string, k
 	if err != nil {
 		return core.Invalid("%s", err)
 	}
+	if k.must != "" {
+		if err := holdsSecret(channel, c, k.must); err != nil {
+			return core.Invalid("%s", err)
+		}
+	}
 	vars := t.vars
 	if vars == nil {
 		vars = []string{}

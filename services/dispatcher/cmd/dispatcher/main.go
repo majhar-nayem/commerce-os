@@ -20,6 +20,7 @@ import (
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/httpapi"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/messages"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/orders"
+	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/platform"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/provider"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/store"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/webhooks"
@@ -73,10 +74,12 @@ func run(log *slog.Logger) error {
 	}
 	hooks := &webhooks.Worker{Store: st, Keys: cfg.SecretKeys, Sender: webhooks.NewSender(guard, cfg.WebhookTimeout, nil),
 		Timeout: cfg.WebhookTimeout, DisableAfter: cfg.DisableAfter, Log: log}
+	neighbours := &http.Client{Timeout: 5 * time.Second,
+		// A redirect would carry the token somewhere else.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	mails := &messages.Worker{Store: st, Providers: providers, AddressKey: cfg.AddressKey, Log: log,
-		Orders: &orders.Client{URL: cfg.OrdersURL, Token: cfg.OrdersToken, HTTP: &http.Client{Timeout: 5 * time.Second,
-			// A redirect would carry the token somewhere else.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}}
+		Orders:   &orders.Client{URL: cfg.OrdersURL, Token: cfg.OrdersToken, HTTP: neighbours},
+		Accounts: &platform.Client{URL: cfg.PlatformURL, Token: cfg.PlatformToken, HTTP: neighbours}}
 	wake := func() { hooks.Wake(); mails.Wake() }
 	msgs := &messages.Service{Channels: []string{email.Channel()}, Locale: cfg.Locale}
 	api := &httpapi.API{Store: st, Webhooks: &webhooks.Service{Keys: cfg.SecretKeys, Guard: guard, Types: events.Types()},

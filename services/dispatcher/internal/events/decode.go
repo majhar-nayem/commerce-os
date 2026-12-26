@@ -21,6 +21,7 @@ import (
 	inventoryv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/inventory/v1"
 	ordersv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/orders/v1"
 	paymentsv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/payments/v1"
+	platformv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/platform/v1"
 	reconv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/recon/v1"
 	supportv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/support/v1"
 )
@@ -29,6 +30,7 @@ import (
 var sources = map[string]string{
 	"orders.v1": "orders", "payments.v1": "payments", "fulfilment.v1": "fulfilment", "support.tickets.v1": "support",
 	"exceptions.v1": "exceptions", "recon.runs.v1": "recon", "ingestion.imports.v1": "ingestion", "inventory.stock.v1": "inventory",
+	"platform.customers.v1": "platform",
 }
 
 // Topics to consume.
@@ -106,6 +108,12 @@ var offered = map[string]proto.Message{
 	"inventory.stock.availability_changed": &inventoryv1.StockAvailabilityChanged{},
 }
 
+// private are the events only this service acts on: no webhook may subscribe to one. A link to an account is
+// between the shop and whoever reads that mail.
+var private = map[string]proto.Message{
+	"platform.customer.link_requested": &platformv1.CustomerLinkRequested{},
+}
+
 func short(typ string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(typ, "commerceos."), ".v1")
 }
@@ -130,6 +138,7 @@ type Event struct {
 	ID, Type, TenantID, MerchantID string // MerchantID is empty when the fact belongs to no merchant
 	OccurredAt                     time.Time
 	Data                           proto.Message
+	Private                        bool // announced to no webhook
 }
 
 // Decode reads a record. nil without an error is an event nobody outside is told about.
@@ -149,10 +158,15 @@ func Decode(topic string, value []byte) (*Event, error) {
 		return bad("not from the service that writes this topic")
 	}
 	proto0, known := offered[short(env.GetType())]
+	secret := false
+	if !known {
+		proto0, secret = private[short(env.GetType())]
+		known = secret
+	}
 	if !known || env.GetType() != "commerceos."+short(env.GetType())+".v1" {
 		return nil, nil
 	}
-	e := Event{Type: env.GetType()}
+	e := Event{Type: env.GetType(), Private: secret}
 	for _, id := range []struct {
 		from     string
 		to       *string

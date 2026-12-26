@@ -318,6 +318,19 @@ SELECT pg_temp.expect_fail('marketing without a known customer has no consent to
        END IF;
      END $d$$q$);
 
+-- Letters about an account (0004): no order, no customer yet.
+INSERT INTO customer_messages (tenant_id, id, event_occurred_at, event_id, event_type, merchant_id, link_id, template_id)
+  SELECT tenant_id, '00000000-0000-7000-8000-0000000006b1', event_occurred_at, uuidv7(), 'LinkRequested', merchant_id, uuidv7(), template_id
+    FROM customer_messages WHERE id = '00000000-0000-7000-8000-0000000006a1';
+SELECT pg_temp.expect_eq('a message about an account needs no order and no customer',
+  (SELECT count(*) FROM customer_messages WHERE id = '00000000-0000-7000-8000-0000000006b1' AND status = 'pending'), 1);
+SELECT pg_temp.expect_fail('a message''s link is written once',
+  $q$UPDATE customer_messages SET link_id = uuidv7() WHERE id = '00000000-0000-7000-8000-0000000006b1'$q$);
+SELECT pg_temp.expect_fail('a message is about an order or an account, not both',
+  $q$INSERT INTO customer_messages (tenant_id, event_occurred_at, event_id, event_type, merchant_id, link_id, order_id, template_id)
+     SELECT tenant_id, event_occurred_at, uuidv7(), event_type, merchant_id, uuidv7(), uuidv7(), template_id
+       FROM customer_messages WHERE id = '00000000-0000-7000-8000-0000000006b1'$q$);
+
 SET ROLE app_rw;
 SELECT pg_temp.expect_fail('the app cannot delete a delivery', $q$DELETE FROM webhook_deliveries WHERE true$q$);
 SELECT pg_temp.expect_fail('the attempt log is append-only', $q$UPDATE webhook_attempts SET status_code = 200 WHERE true$q$);

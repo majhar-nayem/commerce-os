@@ -3,6 +3,7 @@ package events
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	eventsv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/events/v1"
 	fulfilmentv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/fulfilment/v1"
 	ordersv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/orders/v1"
+	platformv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/platform/v1"
 	reconv1 "github.com/majhar-nayem/commerce-os/contracts/gen/go/commerceos/recon/v1"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/messages"
 )
@@ -34,6 +36,33 @@ func record(t *testing.T, change func(*eventsv1.Envelope), typ string, data prot
 		t.Fatal(err)
 	}
 	return out
+}
+
+func TestAccountLinks(t *testing.T) {
+	const typ = "platform.customer.link_requested"
+	if slices.Contains(Types(), "commerceos."+typ+".v1") {
+		t.Error("a webhook may subscribe to account links")
+	}
+	for purpose, key := range map[string]string{"register": "account.registration", "reset": "account.password_reset", "other": ""} {
+		link := uuid.NewString()
+		e, err := Decode("platform.customers.v1", record(t, nil, typ, &platformv1.CustomerLinkRequested{LinkId: link, Purpose: purpose}))
+		if err != nil || e == nil || !e.Private {
+			t.Fatalf("%s: %+v %v", purpose, e, err)
+		}
+		m, err := plan(*e)
+		if key == "" {
+			if err == nil {
+				t.Errorf("%s was planned: %+v", purpose, m)
+			}
+			continue
+		}
+		if err != nil || m.Key != key || m.LinkID != link || m.OrderID != "" {
+			t.Errorf("%s: %+v %v", purpose, m, err)
+		}
+	}
+	if e, err := Decode("platform.customers.v1", record(t, nil, "platform.customer.registered", &platformv1.CustomerRegistered{})); e != nil || err != nil {
+		t.Errorf("the other account events are passed over: %v %v", e, err)
+	}
 }
 
 func TestDecode(t *testing.T) {

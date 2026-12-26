@@ -124,15 +124,22 @@ func (c *Consumer) Apply(ctx context.Context, e Event) error {
 		if err != nil || !first {
 			return err
 		}
-		deliveries, err := webhooks.Queue(ctx, tx, webhooks.Event{ID: e.ID, Type: e.Type, MerchantID: e.MerchantID, OccurredAt: e.OccurredAt, Payload: body})
-		if err != nil {
-			return err
+		if !e.Private {
+			deliveries, err := webhooks.Queue(ctx, tx, webhooks.Event{ID: e.ID, Type: e.Type, MerchantID: e.MerchantID, OccurredAt: e.OccurredAt, Payload: body})
+			if err != nil {
+				return err
+			}
+			n = deliveries
 		}
-		n = deliveries
 		if msg == nil {
 			return nil
 		}
 		queued, err := c.Messages.Queue(ctx, tx, *msg)
+		if err == nil && queued == 0 && msg.LinkID != "" {
+			// Somebody is waiting for this one, and was told that it is on its way.
+			c.Log.Error("an account link was asked for and there is no active template to send it with: install the defaults",
+				"tenant_id", e.TenantID, "merchant_id", e.MerchantID, "key", msg.Key)
+		}
 		n += queued
 		return err
 	})

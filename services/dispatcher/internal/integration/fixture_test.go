@@ -28,6 +28,7 @@ import (
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/httpapi"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/messages"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/orders"
+	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/platform"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/provider"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/seal"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/store"
@@ -37,6 +38,7 @@ import (
 const (
 	gatewayToken = "integration-gateway-token-0123456789"
 	ordersToken  = "integration-orders-token-ABCDEFGHIJ"
+	accountToken = "integration-account-token-KLMNOPQRS"
 	placedType   = "commerceos.orders.order.placed.v1"
 )
 
@@ -137,6 +139,32 @@ func (o *fakeOrders) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+// fakePlatform answers as platform's internal API does (services/platform/src/http/controllers.ts).
+type fakePlatform struct {
+	mu      sync.Mutex
+	down    bool
+	letters map[string]map[string]any // by tenant/merchant/link; one that is not there is over
+}
+
+func (p *fakePlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer "+accountToken {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	body, ok := p.letters[r.Header.Get("X-Tenant-Id")+"/"+r.Header.Get("X-Merchant-Id")+"/"+strings.TrimPrefix(r.URL.Path, "/internal/v1/customer-links/")]
+	if !ok {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(body)
+}
+
 // carrier is a mail provider that delivers nothing and answers what a test wants.
 type carrier struct {
 	mu         sync.Mutex
@@ -189,6 +217,7 @@ type fixture struct {
 	mails                   *messages.Worker
 	carrier                 *carrier
 	orders                  *fakeOrders
+	platform                *fakePlatform
 	consumer                *events.Consumer
 	tenant, merchant, other string
 	// admin of the merchant, of the whole tenant and of the other merchant; one who may only look; a key
@@ -202,7 +231,8 @@ func setup(t *testing.T) *fixture {
 		log: slog.New(slog.NewTextHandler(testLog{t}, nil)), tenant: uuid.NewString(), merchant: uuid.NewString(), other: uuid.NewString(),
 		boss: principal{"user", uuid.NewString()}, owner: principal{"user", uuid.NewString()}, rival: principal{"user", uuid.NewString()},
 		viewer: principal{"user", uuid.NewString()}, apiKey: principal{"api_key", uuid.NewString()}, stranger: principal{"user", uuid.NewString()},
-		carrier: &carrier{}, orders: &fakeOrders{orders: map[string]map[string]any{}, people: map[string]map[string]any{}}}
+		carrier: &carrier{}, orders: &fakeOrders{orders: map[string]map[string]any{}, people: map[string]map[string]any{}},
+		platform: &fakePlatform{letters: map[string]map[string]any{}}}
 	f.st = store.New(pool(t, "DISPATCHER_TEST_APP_URL", "app_rw"), pool(t, "DISPATCHER_TEST_MAINT_URL", "svc_maintenance"))
 	if _, err := f.st.EnsurePartitions(f.ctx); err != nil {
 		t.Fatal(err)
@@ -220,8 +250,11 @@ func setup(t *testing.T) *fixture {
 	f.hooks = f.worker(webhooks.Guard{AllowPrivate: true}, 2*time.Second)
 	ordersSrv := httptest.NewServer(f.orders)
 	t.Cleanup(ordersSrv.Close)
+	platformSrv := httptest.NewServer(f.platform)
+	t.Cleanup(platformSrv.Close)
 	f.mails = &messages.Worker{Store: f.st, Providers: map[string]provider.MessageProvider{"email": f.carrier}, AddressKey: key, Log: f.log,
-		Orders: &orders.Client{URL: ordersSrv.URL, Token: ordersToken, HTTP: ordersSrv.Client()}}
+		Orders:   &orders.Client{URL: ordersSrv.URL, Token: ordersToken, HTTP: ordersSrv.Client()},
+		Accounts: &platform.Client{URL: platformSrv.URL, Token: accountToken, HTTP: platformSrv.Client()}}
 	msgs := &messages.Service{Channels: []string{"email"}, Locale: "en"}
 	f.consumer = &events.Consumer{Store: f.st, Messages: msgs, MaxAge: 72 * time.Hour, Log: f.log}
 	api := &httpapi.API{Store: f.st, Webhooks: &webhooks.Service{Keys: f.keys, Guard: webhooks.Guard{AllowPrivate: true}, Types: events.Types()},
