@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/catalog/internal/store"
 )
 
@@ -53,6 +55,26 @@ func access(ctx context.Context, tx store.Tx, p Principal, merchantID, what stri
 		return conflict("merchant_inactive", "the merchant is %s: its catalog cannot change", status)
 	}
 	return nil
+}
+
+// audit records what a person or a key did, in the transaction that does it (WF-15).
+func audit(ctx context.Context, tx store.Tx, p Principal, m Meta, merchantID, action, subject, id string, details map[string]any) error {
+	row, err := outbox.AuditEvent(Source, outbox.Meta{TenantID: tx.TenantID, MerchantID: merchantID, CorrelationID: m.CorrelationID},
+		outbox.Audit{ActorType: p.Type, ActorID: p.ID, ClientIP: m.ClientIP, Action: action, Subject: subject, SubjectID: id, Details: details})
+	if err != nil {
+		return err
+	}
+	return tx.AppendOutbox(ctx, row)
+}
+
+// changedColumns makes an UPDATE return the names of those columns that it gave another value. The audit
+// log says which fields an edit changed, never what somebody wrote in them.
+func changedColumns(columns ...string) string {
+	cases := make([]string, len(columns))
+	for i, c := range columns {
+		cases[i] = fmt.Sprintf("CASE WHEN old.%[1]s::text IS DISTINCT FROM new.%[1]s::text THEN '%[1]s' END", c)
+	}
+	return " RETURNING array_remove(ARRAY[" + strings.Join(cases, ", ") + "], NULL)"
 }
 
 // canonical parses an id the caller sent; anything that is not a UUID names nothing.

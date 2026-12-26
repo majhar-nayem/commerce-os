@@ -25,7 +25,7 @@ func checkPath(path string) error {
 }
 
 // CreateCategory adds a category under an existing parent (checked at commit).
-func (s *Service) CreateCategory(ctx context.Context, tx store.Tx, p Principal, merchantID string, in CreateCategory) (CategoryView, error) {
+func (s *Service) CreateCategory(ctx context.Context, tx store.Tx, p Principal, meta Meta, merchantID string, in CreateCategory) (CategoryView, error) {
 	merchant, err := canonical(merchantID, "merchant")
 	if err != nil {
 		return CategoryView{}, err
@@ -44,10 +44,12 @@ func (s *Service) CreateCategory(ctx context.Context, tx store.Tx, p Principal, 
 		return CategoryView{}, err
 	}
 	var c CategoryView
-	err = tx.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		INSERT INTO categories (tenant_id, merchant_id, path, name) VALUES ($1, $2::uuid, $3::ltree, $4)
-		RETURNING id::text, path::text, name`, tx.TenantID, merchant, in.Path, in.Name).Scan(&c.ID, &c.Path, &c.Name)
-	return c, err
+		RETURNING id::text, path::text, name`, tx.TenantID, merchant, in.Path, in.Name).Scan(&c.ID, &c.Path, &c.Name); err != nil {
+		return CategoryView{}, err
+	}
+	return c, audit(ctx, tx, p, meta, merchant, "category.created", "category", c.ID, nil)
 }
 
 // ListCategories returns a merchant's category tree in path order.
@@ -193,8 +195,18 @@ func (s *Service) UpdateCategory(ctx context.Context, tx store.Tx, p Principal, 
 		return CategoryView{}, err
 	}
 	var c CategoryView
-	err = tx.QueryRow(ctx, `SELECT id::text, path::text, name FROM categories WHERE id = $1::uuid`, id).Scan(&c.ID, &c.Path, &c.Name)
-	return c, err
+	if err := tx.QueryRow(ctx, `SELECT id::text, path::text, name FROM categories WHERE id = $1::uuid`, id).Scan(&c.ID, &c.Path, &c.Name); err != nil {
+		return CategoryView{}, err
+	}
+	changed := []string{}
+	if c.Name != name {
+		changed = append(changed, "name")
+	}
+	if c.Path != old {
+		changed = append(changed, "path")
+	}
+	return c, audit(ctx, tx, p, meta, merchant, "category.updated", "category", id,
+		map[string]any{"changed": changed, "product_count": len(affected)})
 }
 
 // DeleteCategory deletes a category without children (checked at commit) and unfiles its products.
@@ -222,5 +234,8 @@ func (s *Service) DeleteCategory(ctx context.Context, tx store.Tx, p Principal, 
 	if _, err := tx.Exec(ctx, `DELETE FROM categories WHERE id = $1::uuid`, id); err != nil {
 		return err
 	}
-	return reannounce(ctx, tx, meta, affected)
+	if err := reannounce(ctx, tx, meta, affected); err != nil {
+		return err
+	}
+	return audit(ctx, tx, p, meta, merchant, "category.deleted", "category", id, map[string]any{"product_count": len(affected)})
 }

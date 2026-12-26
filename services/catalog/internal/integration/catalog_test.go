@@ -528,7 +528,7 @@ func TestSearchProjection(t *testing.T) {
 	x := &indexer.Indexer{Index: client, Facts: f.svc.Store, Log: slog.Default()}
 	drain := func(tenant string) {
 		t.Helper()
-		rows, err := f.admin.Query(ctx, `SELECT payload FROM outbox_events WHERE tenant_id = $1 ORDER BY id`, tenant)
+		rows, err := f.admin.Query(ctx, `SELECT payload FROM outbox_events WHERE tenant_id = $1 AND topic = $2 ORDER BY id`, tenant, catalog.Topic)
 		if err != nil {
 			t.Fatal(err)
 		}
