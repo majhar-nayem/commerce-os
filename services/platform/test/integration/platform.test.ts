@@ -229,6 +229,8 @@ describe("WF-03 merchants and accounts", () => {
     const bad = await call("POST", "/v1/merchants", adminH, { name: "Acme BD", timezone: "GMT+6", reporting_currency: "BDT" });
     expect(bad.status).toBe(422);
     expect(bad.body.examples).toContain("Asia/Dhaka");
+    const noSuch = await call("POST", "/v1/merchants", adminH, { name: "Acme BD", timezone: "Asia/Dhaka", reporting_currency: "ABC" });
+    expect([noSuch.status, noSuch.body.code]).toEqual([422, "invalid_currency"]);
     const r = await call("POST", "/v1/merchants", adminH, { name: "Acme BD", timezone: "Asia/Dhaka", reporting_currency: "BDT", approval_threshold_minor: "900000000000000000" });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     expect(r.body).toMatchObject({ approval_threshold_minor: "900000000000000000", version: 1 });
@@ -294,6 +296,31 @@ describe("WF-04 people, roles and keys", () => {
     const g = await call("POST", "/v1/role-bindings", adminH, grant);
     expect(g.status, JSON.stringify(g.body)).toBe(201);
     expect((await call("POST", "/v1/role-bindings", adminH, grant)).body.code).toBe("already_granted");
+  });
+
+  it("a person reads who they are, without needing any role", async () => {
+    const me = await call("GET", "/v1/me", userH);
+    expect(me.status, JSON.stringify(me.body)).toBe(200);
+    expect(me.body).toEqual({
+      principal: { type: "user", id: userID, email: "ops@acme.test", display_name: "Ops" },
+      tenant: { id: acme.tenantID, slug: "acme", name: expect.any(String) },
+      roles: [{ role: "admin", merchant_id: merchantID }],
+    });
+    const r = await call("POST", "/v1/users", adminH, { email: "new@acme.test", display_name: "New" });
+    expect((await accept("new-sub", r.body.invitation.token, { email: "new@acme.test" })).status).toBe(200);
+    const newH = await signIn(await token("new-sub", { email: "new@acme.test" }));
+    expect((await call("GET", "/v1/me", newH)).body.roles).toEqual([]);
+    expect((await call("GET", `/v1/merchants/${merchantID}/members`, newH)).status).toBe(404);
+  });
+
+  it("lists who works on a merchant to the others who do, without their addresses", async () => {
+    const r = await call("GET", `/v1/merchants/${merchantID}/members`, userH);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const byID = new Map(r.body.members.map((m: { id: string }) => [m.id, m]));
+    // The tenant's admin covers every merchant; the invited person without a role covers none.
+    expect([...byID.keys()].sort()).toEqual([acme.adminID, userID].sort());
+    expect(byID.get(userID)).toEqual({ id: userID, display_name: "Ops", roles: ["admin"] });
+    expect(JSON.stringify(r.body)).not.toContain("@");
   });
 
   it("a merchant admin cannot act tenant-wide or beyond their merchant (INV-T-6)", async () => {

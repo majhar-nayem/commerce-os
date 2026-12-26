@@ -52,6 +52,7 @@ Modules are mapped to services by [ADR-002](../adr/002-module-to-service-mapping
 | Notifications | `dispatcher` | Go | webhook endpoints, subscriptions, deliveries, attempts; message templates and customer messages (§5.14.10) |
 | Investigation & assistance | `ai` | Python | investigations, tool calls, citations, suggested actions, evaluation records; embeddings and support drafts (§5.14.11) |
 | Analytics | `analytics` (projector + query API) | Python | ClickHouse read models (derived, rebuildable) |
+| Edge | `edge` | TypeScript (Fastify) | nothing durable: browser sessions in Redis; signs people in, asks `platform` who is calling, forwards allowlisted routes, serves the console |
 | — | `console` | TypeScript (React) | nothing (pure client): admin, reconciliation and support agent workspace |
 | — | `storefront` | TypeScript (Next.js) | nothing (pure client of the public storefront API) |
 

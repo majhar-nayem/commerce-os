@@ -75,6 +75,7 @@ Gateway-asserted identity (`X-Tenant-Id`, `X-Principal-Type`, `X-Principal-Id`);
 | Method | Path | Role |
 |---|---|---|
 | `POST` | `/v1/scopes` `{merchant_id, name, account_ids}` | admin |
+| `GET` | `/v1/scopes?merchant_id=` | viewer+ |
 | `GET` | `/v1/scopes/{id}` | viewer+ |
 | `POST` | `/v1/scopes/{id}/rule-sets` `{name, definition}` → draft version | rule_author |
 | `POST` | `/v1/rule-set-versions/{id}/activate` → active, requests a run | rule_author |

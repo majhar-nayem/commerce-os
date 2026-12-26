@@ -42,6 +42,8 @@ export interface Proposal {
 /** Kinds whose note is mandatory (INV-E-4). */
 const NOTE_REQUIRED: ReadonlySet<ResolutionKind> = new Set(["accept_variance", "dismiss_false_positive", "refund_customer"]);
 const EVIDENCE_KINDS = new Set(["run", "record", "trace", "external", "investigation"]);
+/** Notes are written in a text box: they may have lines. */
+const WRITTEN = /^[^\u0000-\u0009\u000b-\u001f\u007f]+$/u;
 const PRINTABLE = /^[^\u0000-\u001f\u007f]+$/u;
 const MAX_SNOOZE_DAYS = 90;
 
@@ -58,8 +60,8 @@ export function validateProposal(input: ProposalInput, subjects: readonly Subjec
   if (!/^[a-z_]{1,64}$/.test(input.reason_code)) {
     throw new InvalidError("invalid_reason_code", "reason_code is a lower-case code such as rounding_difference");
   }
-  const note = input.note === undefined ? null : input.note.trim();
-  if (note !== null && (note.length > 2000 || !PRINTABLE.test(note))) {
+  const note = input.note === undefined ? null : input.note.replaceAll("\r\n", "\n").trim();
+  if (note !== null && (note.length > 2000 || !WRITTEN.test(note))) {
     throw new InvalidError("invalid_note", "a note is 1 to 2000 printable characters");
   }
   if (NOTE_REQUIRED.has(kind) && (note === null || note.length < 10)) {

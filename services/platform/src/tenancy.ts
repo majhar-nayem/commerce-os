@@ -4,7 +4,7 @@ import { MerchantChangedSchema, ProviderAccountChangedSchema, TenantSettingsChan
 import { constraintOf, sqlState, type Tx } from "@commerceos/runtime";
 import { ADMIN, KEY_MANAGERS, heldBy, covers, requireAny } from "./access.js";
 import { Changes, EventType, type Actor } from "./events.js";
-import { ApiError, UUID_RE, checkVersion, forbidden, notFound, requireTimeZone, type Principal } from "./model.js";
+import { ApiError, UUID_RE, checkVersion, forbidden, notFound, requireCurrency, requireTimeZone, type Principal } from "./model.js";
 import type { CreateAccount, CreateMerchant, UpdateMerchant, UpdateTenant } from "./schemas.js";
 
 export function actorOf(p: Principal): Actor {
@@ -65,6 +65,24 @@ export async function getTenant(tx: Tx, p: Principal) {
     throw notFound("tenant");
   }
   return tenantJSON(t);
+}
+
+/**
+ * Who is calling, in which tenant, and what they hold there: what a client needs before it can show
+ * anything. It answers someone without a role too, who then knows whom to ask.
+ */
+export async function whoAmI(tx: Tx, p: Principal) {
+  const held = await heldBy(tx, p);
+  const tenant = (await tx.query<{ id: string; slug: string; name: string }>(`SELECT id::text, slug, name FROM tenants`)).rows[0];
+  const user =
+    p.type === "user"
+      ? (await tx.query<{ email: string; display_name: string }>(`SELECT email, display_name FROM users WHERE id = $1::uuid`, [p.id])).rows[0]
+      : undefined;
+  return {
+    principal: { type: p.type, id: p.id, email: user?.email ?? null, display_name: user?.display_name ?? null },
+    tenant,
+    roles: held.map((h) => ({ role: h.role, merchant_id: h.merchantID })),
+  };
 }
 
 export async function updateTenant(tx: Tx, p: Principal, body: UpdateTenant) {
@@ -149,6 +167,7 @@ async function loadMerchant(tx: Tx, p: Principal, id: string, lock: boolean): Pr
 export async function createMerchant(tx: Tx, p: Principal, body: CreateMerchant) {
   await requireAny(tx, p, ADMIN, null);
   requireTimeZone("timezone", body.timezone);
+  requireCurrency("reporting_currency", body.reporting_currency);
   const res = await tx.query<MerchantRow>(
     `INSERT INTO merchants (tenant_id, name, timezone, reporting_currency, approval_threshold_minor, review_variance_threshold_minor)
      VALUES (app_current_tenant(), $1, $2, $3, $4, $5) RETURNING ${MERCHANT_COLS}`,
@@ -175,6 +194,23 @@ export async function listMerchants(tx: Tx, p: Principal) {
 
 export async function getMerchant(tx: Tx, p: Principal, id: string) {
   return merchantJSON(await loadMerchant(tx, p, id, false));
+}
+
+/**
+ * The people who hold a role on the merchant, with their names and those roles, for everyone else who
+ * does: whom to assign work to, and who wrote a comment. E-mail addresses stay with tenant admins.
+ */
+export async function listMembers(tx: Tx, p: Principal, id: string) {
+  const m = await loadMerchant(tx, p, id, false);
+  const res = await tx.query<{ id: string; display_name: string; roles: string[] }>(
+    `SELECT u.id::text, u.display_name, array_agg(DISTINCT b.role ORDER BY b.role) AS roles
+       FROM role_bindings b JOIN users u ON u.id = b.principal_id AND u.tenant_id = b.tenant_id
+      WHERE b.principal_type = 'user' AND b.revoked_at IS NULL AND u.status = 'active'
+        AND (b.merchant_id IS NULL OR b.merchant_id = $1::uuid)
+      GROUP BY u.id, u.display_name ORDER BY u.display_name, u.id LIMIT 1000`,
+    [m.id],
+  );
+  return { members: res.rows };
 }
 
 export async function updateMerchant(tx: Tx, p: Principal, id: string, body: UpdateMerchant) {
@@ -248,6 +284,9 @@ export async function registerAccount(tx: Tx, p: Principal, merchantID: string, 
   const money = body.account_kind !== "order_source";
   if (money && (body.currency === undefined || body.settlement_tz === undefined)) {
     throw new ApiError(422, "invalid_account", "a psp, wallet or bank account needs currency and settlement_tz");
+  }
+  if (body.currency !== undefined) {
+    requireCurrency("currency", body.currency);
   }
   if (body.settlement_tz !== undefined) {
     requireTimeZone("settlement_tz", body.settlement_tz);

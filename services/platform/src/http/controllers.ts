@@ -101,6 +101,14 @@ export class TenantSettingsController extends TenantController {
   }
 }
 
+@Controller("v1/me")
+export class MeController extends TenantController {
+  @Get()
+  me(@Who() p: Principal) {
+    return this.tx(p, (tx) => tenancy.whoAmI(tx, p));
+  }
+}
+
 @Controller("v1/merchants")
 export class MerchantController extends TenantController {
   @Post()
@@ -121,6 +129,11 @@ export class MerchantController extends TenantController {
   @Patch(":id")
   update(@Who() p: Principal, @Param("id") id: string, @Body(new Zod(S.UpdateMerchant)) body: S.UpdateMerchant) {
     return this.tx(p, (tx) => tenancy.updateMerchant(tx, p, id, body));
+  }
+
+  @Get(":id/members")
+  members(@Who() p: Principal, @Param("id") id: string) {
+    return this.tx(p, (tx) => tenancy.listMembers(tx, p, id));
   }
 
   @Post(":id/accounts")
@@ -258,6 +271,7 @@ export const CONTROLLERS = [
   ProbeController,
   OperatorController,
   EdgeController,
+  MeController,
   TenantSettingsController,
   MerchantController,
   AccountController,

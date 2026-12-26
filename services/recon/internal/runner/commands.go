@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -140,6 +141,23 @@ func (s *Service) GetScope(ctx context.Context, p Principal, id string) (store.S
 	var out store.Scope
 	err := s.withScope(ctx, p, id, ReadRoles, false, func(_ store.Tx, sc store.Scope) error { out = sc; return nil })
 	return out, err
+}
+
+// ListScopes reads the scopes of a merchant.
+func (s *Service) ListScopes(ctx context.Context, p Principal, merchantID string) ([]store.Scope, error) {
+	if _, err := uuid.Parse(merchantID); err != nil {
+		return nil, &InvalidError{"invalid_merchant", "merchant_id must be a UUID"}
+	}
+	var out []store.Scope
+	err := s.Store.InTenant(ctx, p.TenantID, func(tx store.Tx) error {
+		if err := authorize(ctx, tx, p, merchantID, ReadRoles); err != nil {
+			return err
+		}
+		var err error
+		out, err = tx.ListScopes(ctx, merchantID)
+		return err
+	})
+	return out, mapStore(err)
 }
 
 // DraftRuleSet validates a rule-set definition against the tenant's ceiling and stores it as a
@@ -476,7 +494,7 @@ func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID stri
 	if !slices.Contains(directiveKinds, d.Kind) {
 		return store.Directive{}, false, &InvalidError{"invalid_kind", "kind must be one of " + strings.Join(directiveKinds, ", ")}
 	}
-	if j := strings.TrimSpace(d.Justification); len(j) < 10 || len(j) > 2000 {
+	if j := strings.TrimSpace(d.Justification); utf8.RuneCountInString(j) < 10 || utf8.RuneCountInString(j) > 2000 {
 		return store.Directive{}, false, &InvalidError{"invalid_justification", "a justification of 10 to 2000 characters is required"}
 	}
 	want := map[string][2]int{"force_match": {2, 50}, "force_unmatch": {2, 2}, "accept_variance": {2, 50},

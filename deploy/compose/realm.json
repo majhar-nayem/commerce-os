@@ -1,0 +1,61 @@
+{
+  "realm": "commerceos",
+  "enabled": true,
+  "displayName": "CommerceOS demo",
+  "accessTokenLifespan": 300,
+  "clients": [
+    {
+      "clientId": "console",
+      "name": "CommerceOS console",
+      "publicClient": false,
+      "secret": "${CONSOLE_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:3000/auth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "commerceos", "access.token.claim": "true", "id.token.claim": "false" }
+        }
+      ]
+    },
+    {
+      "clientId": "demo-seed",
+      "name": "Fills the demo: signs its people in without a browser",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "commerceos", "access.token.claim": "true", "id.token.claim": "false" }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "username": "amina", "email": "amina@demo.test", "emailVerified": true, "enabled": true, "firstName": "Amina", "lastName": "Demo",
+      "credentials": [{ "type": "password", "value": "${DEMO_PASSWORD}", "temporary": false }]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "username": "rahim", "email": "rahim@demo.test", "emailVerified": true, "enabled": true, "firstName": "Rahim", "lastName": "Demo",
+      "credentials": [{ "type": "password", "value": "${DEMO_PASSWORD}", "temporary": false }]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "username": "farida", "email": "farida@demo.test", "emailVerified": true, "enabled": true, "firstName": "Farida", "lastName": "Demo",
+      "credentials": [{ "type": "password", "value": "${DEMO_PASSWORD}", "temporary": false }]
+    }
+  ]
+}
