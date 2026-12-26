@@ -52,6 +52,29 @@ test("two people settle an exception, and the next run agrees", async ({ browser
   await farida.getByRole("link", { name: "← Exceptions" }).click();
   await expect(farida.locator("tbody tr")).toHaveCount(6);
   await expect(rahim.getByText("Settled by the decision below.")).toBeVisible({ timeout: 35_000 });
+
+  // The log has every step, from three services, and leads back to the exception.
+  const amina = await (await browser.newContext()).newPage();
+  await amina.goto("/settings/audit");
+  await signIn(amina, "amina");
+  for (const [who, what] of [
+    ["Rahim", "exceptions.resolution.proposed"],
+    ["Farida", "exceptions.resolution.approved"],
+    ["Farida", "recon.directive.recorded"],
+    ["System", "exceptions.resolution.applied"],
+    ["Amina", "ingestion.import.uploaded"],
+  ] as const) {
+    // An entry reaches the log a moment after the act, so an early page is loaded again.
+    await expect(async () => {
+      const row = amina.getByRole("row", { name: what }).filter({ hasText: who }).first();
+      if (!(await row.isVisible())) {
+        await amina.reload();
+      }
+      await expect(row).toBeVisible({ timeout: 3_000 });
+    }).toPass({ timeout: 30_000 });
+  }
+  await amina.getByRole("row", { name: "exceptions.resolution.approved" }).getByRole("link").click();
+  await expect(amina.getByText("Settled by the decision below.")).toBeVisible();
 });
 
 test("a payout that does not add up shows where", async ({ page }) => {

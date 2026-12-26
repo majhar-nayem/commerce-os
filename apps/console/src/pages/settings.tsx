@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { NavLink, Navigate, Route, Routes } from "react-router";
+import { Link, NavLink, Navigate, Route, Routes } from "react-router";
 import { api, query } from "../api.js";
 import { useAccounts } from "../merchant.js";
 import { formatMinor, isCurrency, parseMinor } from "../money.js";
@@ -650,6 +650,12 @@ async function verifyAll(): Promise<{ ok: boolean; verified: number; at?: string
   }
 }
 
+/** The exception an entry is about, itself or through a decision on it. */
+const exceptionOf = (e: AuditEntry): string | undefined => {
+  const id = e.subject.type === "exception" ? e.subject.id : e.details.exception_id;
+  return e.merchant_id !== null && typeof id === "string" ? id : undefined;
+};
+
 function Audit() {
   useTitle("Audit log");
   const q = useInfiniteQuery({
@@ -670,7 +676,7 @@ function Audit() {
           {verify.isPending ? "Checking…" : "Check that nothing was altered"}
         </Button>
       </div>
-      <p className="quiet">Changes to people, roles, keys, merchants, accounts and settings. What was decided on an exception, and by whom, is kept with the exception.</p>
+      <p className="quiet">Who changed people, roles, keys, merchants and settings, imported files, changed rules, and decided on exceptions. Notes and comments are not copied here: they are kept with the exception.</p>
       {verify.data !== undefined &&
         (verify.data.ok ? (
           <p className="note note-good" role="status">
@@ -708,6 +714,14 @@ function Audit() {
                   <td>{who(e.actor)}</td>
                   <td>
                     <code>{e.action}</code>
+                    {exceptionOf(e) !== undefined && (
+                      <>
+                        {" "}
+                        <Link to={`/m/${e.merchant_id}/exceptions/${exceptionOf(e)}`}>
+                          Exception<span className="sr"> of entry {e.seq}</span>
+                        </Link>
+                      </>
+                    )}
                   </td>
                   <td>
                     <details>
