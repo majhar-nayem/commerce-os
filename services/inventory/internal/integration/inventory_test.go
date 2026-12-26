@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -359,6 +361,16 @@ func TestStockItemsAndMovements(t *testing.T) {
 	if ms, _ := list.body["movements"].([]any); len(ms) != 2 || str(list.body, "next_after") == "" {
 		t.Fatalf("movement page: %v", list.body)
 	}
+	all := f.console(f.mgr, "GET", mv, nil, "").body["movements"].([]any)
+	newest := f.console(f.mgr, "GET", mv+"?limit=2&order=newest", nil, "")
+	want(t, newest, 200, "")
+	older := f.console(f.mgr, "GET", mv+"?order=newest&after="+str(newest.body, "next_after"), nil, "").body["movements"].([]any)
+	back := append(newest.body["movements"].([]any), older...)
+	slices.Reverse(back)
+	if len(all) < 3 || !reflect.DeepEqual(all, back) {
+		t.Fatalf("the ledger from its end is not the ledger turned round: %v, %v", all, back)
+	}
+	want(t, f.console(f.mgr, "GET", mv+"?order=oldest", nil, ""), 422, "invalid_request")
 
 	// Settings move from the settings version read, and stock moving meanwhile is no conflict; the
 	// backorder limit extends what can be reserved.
@@ -371,6 +383,53 @@ func TestStockItemsAndMovements(t *testing.T) {
 		t.Fatalf("backorder: %v", r.body)
 	}
 	f.ledgerBalances()
+}
+
+// The console's stock list: what an item is called comes from the catalog replica, and the filters
+// narrow a merchant's own items only.
+func TestStockListFilters(t *testing.T) {
+	f := setup(t)
+	tee, big, mug, foreign := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	tees := f.product(f.merchant, "published", 1, replica.Variant{ID: tee, SKU: "TEE_S", Status: "active"},
+		replica.Variant{ID: big, SKU: "TEE-XL", Status: "active"})
+	mugs := f.product(f.merchant, "draft", 1, replica.Variant{ID: mug, SKU: "Mug", Status: "active"})
+	f.product(f.other, "published", 1, replica.Variant{ID: foreign, SKU: "TEE-OTHER", Status: "active"})
+	loc := f.location(f.mgr, f.merchant, "DHK-1", "warehouse", false)
+	low := f.stock(f.mgr, f.merchant, tee, loc, 3, map[string]any{"low_stock_threshold": 3})
+	out := f.stock(f.mgr, f.merchant, big, loc, 0, nil)
+	fine := f.stock(f.mgr, f.merchant, mug, loc, 9, map[string]any{"low_stock_threshold": 3})
+	f.stock(f.om, f.other, foreign, f.location(f.om, f.other, "DHK-1", "warehouse", false), 0, nil)
+
+	for query, ids := range map[string][]string{
+		"":                                {low, out, fine},
+		"?product_id=" + tees:             {low, out},
+		"?product_id=" + mugs:             {fine},
+		"?sku=tee":                        {low, out},
+		"?sku=E_S":                        {low}, // an underscore is itself, not any letter
+		"?sku=%25":                        {},
+		"?level=low":                      {low},
+		"?level=out":                      {out},
+		"?level=out&product_id=" + mugs:   {},
+		"?sku=tee&limit=1":                {low},
+		"?sku=tee&limit=1&after=" + low:   {out},
+		"?product_id=" + uuid.NewString(): {},
+	} {
+		r := f.console(f.reader, "GET", "/v1/merchants/"+f.merchant+"/stock-items"+query, nil, "")
+		want(t, r, 200, "")
+		got := []string{}
+		for _, x := range r.body["stock_items"].([]any) {
+			got = append(got, str(x.(map[string]any), "id"))
+		}
+		if !slices.Equal(got, ids) {
+			t.Errorf("%q: got %v, want %v", query, got, ids)
+		}
+	}
+	if it := f.item(low); str(it, "sku") != "TEE_S" || str(it, "product_id") != tees || str(it, "variant_status") != "active" {
+		t.Fatalf("an item is named: %v", it)
+	}
+	want(t, f.console(f.reader, "GET", "/v1/merchants/"+f.merchant+"/stock-items?level=high", nil, ""), 422, "invalid_request")
+	want(t, f.console(f.reader, "GET", "/v1/merchants/"+f.merchant+"/stock-items?product_id=x", nil, ""), 422, "invalid_request")
+	want(t, f.console(f.stranger, "GET", "/v1/merchants/"+f.merchant+"/stock-items?sku=tee", nil, ""), 404, "not_found")
 }
 
 func TestReservationLifecycle(t *testing.T) {

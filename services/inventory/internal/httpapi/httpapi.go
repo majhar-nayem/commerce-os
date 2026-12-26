@@ -448,12 +448,13 @@ func (a *API) listStockItems(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	q := r.URL.Query()
 	a.read(w, r, c, func(ctx context.Context, tx store.Tx) (any, error) {
-		list, err := a.Service.ListStockItems(ctx, tx, c.principal, r.PathValue("merchant"), q.Get("variant_id"),
-			q.Get("location_id"), q.Get("after"), limit)
+		list, err := a.Service.ListStockItems(ctx, tx, c.principal, r.PathValue("merchant"), inventory.ItemFilter{
+			VariantID: q.Get("variant_id"), ProductID: q.Get("product_id"), LocationID: q.Get("location_id"),
+			SKU: q.Get("sku"), Level: q.Get("level"), After: q.Get("after"), Limit: limit})
 		if err != nil {
 			return nil, err
 		}
-		return pageOf("stock_items", list, limit, func(s inventory.StockItem) string { return s.ID }), nil
+		return pageOf("stock_items", list, limit, func(s inventory.NamedItem) string { return s.ID }), nil
 	})
 }
 
@@ -482,8 +483,13 @@ func (a *API) listMovements(w http.ResponseWriter, r *http.Request, c caller) {
 	if !ok {
 		return
 	}
+	q := r.URL.Query()
+	if o := q.Get("order"); o != "" && o != "newest" {
+		problem(w, http.StatusUnprocessableEntity, "invalid_request", "order is newest, or left out for the oldest first", nil)
+		return
+	}
 	a.read(w, r, c, func(ctx context.Context, tx store.Tx) (any, error) {
-		list, err := a.Service.ListMovements(ctx, tx, c.principal, r.PathValue("id"), r.URL.Query().Get("after"), limit)
+		list, err := a.Service.ListMovements(ctx, tx, c.principal, r.PathValue("id"), q.Get("after"), q.Get("order") == "newest", limit)
 		if err != nil {
 			return nil, err
 		}
