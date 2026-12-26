@@ -47,6 +47,7 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("POST /v1/imports/{id}/confirm", a.auth(a.transition(a.Service.Confirm)))
 	mux.Handle("POST /v1/imports/{id}/reject", a.auth(a.transition(a.Service.Reject)))
 	mux.Handle("POST /v1/imports/{id}/retry", a.auth(a.transition(a.Service.Retry)))
+	mux.Handle("GET /v1/records/{id}", a.auth(a.getRecord))
 	mux.Handle("GET /v1/csv-profiles", a.auth(a.listProfiles))
 	mux.Handle("POST /v1/csv-profiles", a.auth(a.createProfile))
 	mux.Handle("POST /v1/csv-profiles/{id}/versions", a.auth(a.addProfileVersion))
@@ -318,6 +319,24 @@ func (a *API) getImport(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"import": view(imp)})
+}
+
+func (a *API) getRecord(w http.ResponseWriter, r *http.Request, c call) {
+	revision := 0
+	if q := r.URL.Query(); q.Has("revision") {
+		n, err := strconv.ParseInt(q.Get("revision"), 10, 32)
+		if err != nil || n < 1 {
+			problem(w, http.StatusBadRequest, "invalid_query", "revision must be a positive integer")
+			return
+		}
+		revision = int(n)
+	}
+	rec, err := a.Service.Record(r.Context(), c.principal, r.PathValue("id"), revision)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
 }
 
 func (a *API) listErrors(w http.ResponseWriter, r *http.Request, c call) {

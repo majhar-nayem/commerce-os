@@ -67,12 +67,19 @@ optional `X-Correlation-Id`. Errors are RFC 9457 `application/problem+json`.
 | `POST` | `/v1/imports/{id}/confirm` | commit an import waiting because its error rate exceeded the profile's threshold |
 | `POST` | `/v1/imports/{id}/reject` | fail a waiting import |
 | `POST` | `/v1/imports/{id}/retry` | reprocess an import left `received` |
+| `GET` | `/v1/records/{id}?revision=` | one canonical record, with the IDs of its newest 50 revisions |
 | `GET` | `/v1/csv-profiles` | built-in and tenant profiles |
 | `POST` | `/v1/csv-profiles` | `{name, provider, definition}` |
 | `POST` | `/v1/csv-profiles/{id}/versions` | `{definition}`; imports keep the version they were parsed with |
 
 Import statuses: `received → committed | awaiting_confirmation | failed | rejected_duplicate`, and
 `awaiting_confirmation → committed | failed`.
+
+A record ID names one revision, also one that was replaced since, because that is what an earlier reconciliation
+run decided on. A tender keeps its ID through its order's revisions: it answers with the newest order that has it, and
+`tender_id`. `revision` picks another revision of the same record. Amounts are strings of minor units. Anyone with a
+read role on the merchant may read it, bank descriptions and counterparty names included; the customer reference hash
+and a payout's destination account are left out. Without a role the answer is `404`, as for no record.
 
 ## CSV profiles
 
@@ -131,6 +138,8 @@ docker build -f services/ingestion/Dockerfile -t commerceos/ingestion .
 - **[OPEN] Quotas, retention and dead letters.** Per-tenant upload quotas and rate limits belong at
   the gateway; raw files and snapshots are kept with no retention job yet. An event the broker keeps refusing blocks its shard and is logged as an error from the
   fifth attempt; parking it in a dead-letter state with an alert is next.
+- **[OPEN] Old revisions by ID.** Nothing records which month a replaced revision is in, so reading one, or listing a
+  record's revisions, probes an index in every monthly partition. Not measured with years of partitions.
 - **[OPEN] Synthetic bank identities** distinguish lines that are identical in every field only by
   their order in the file; a bank export that reorders such lines swaps their identities (the
   content is identical, so nothing reconciles differently).
@@ -144,6 +153,6 @@ docker build -f services/ingestion/Dockerfile -t commerceos/ingestion .
   no backfill for orders older than their retention. Settled rows of `commerceos_order_versions` have no
   retention job yet: they are what makes a redelivered event a no-op. Redemptions
   (`StoredValueRedeemed`) are not records yet, so a gift-card tender is not checked against pricing's
-  ledger. `recon` reads these orders but does not match their tenders yet.
+  ledger. A record does not say which order of the store it is: only its number, not the `orders` ID.
 - **[TARGET] Throughput.** The design target is 100k rows/s per worker for parsing; it has not
   been measured. The commit currently writes one record per round trip.
