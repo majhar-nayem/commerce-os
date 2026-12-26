@@ -533,6 +533,20 @@ async function proposeOnce(tx: Tx, p: Principal, id: string, body: ProposeBody, 
     if (known.rows[0]?.n !== ids.length) {
       throw new ApiError(422, "invalid_parameters", "every record in record_ids must belong to an exception of this scope");
     }
+    // An order's payment must be decided on as this exception shows it: one of another exception has no
+    // revision here, and recon would refuse the decision.
+    const own = new Set(e.subject_refs.map((s) => s.id));
+    const foreign = await tx.query(
+      `SELECT 1 FROM exception_subjects x JOIN exceptions o ON o.tenant_id = x.tenant_id AND o.id = x.exception_id
+        WHERE x.scope_id = $2::uuid AND x.record_id = ANY ($1::text[])
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.subject_refs) AS s (ref)
+                       WHERE ref->>'id' = x.record_id AND ref->>'kind' = 'order_tender')
+        LIMIT 1`,
+      [ids.filter((x) => !own.has(x as string)), e.scope_id],
+    );
+    if (foreign.rowCount !== 0) {
+      throw new ApiError(422, "invalid_parameters", "a decision about an order's payment is proposed on that order's exception");
+    }
   }
   const mayApply = await hasRole(tx, p.type, p.id, e.merchant_id, APPROVER_ROLES);
   const approval = needsApproval(proposal.kind, e.amount_minor, e.currency, await merchantPolicy(tx, e.merchant_id), mayApply);

@@ -97,7 +97,7 @@ function parameters(kind: ResolutionKind, p: Record<string, unknown>, subjects: 
     case "manual_match":
     case "accept_variance":
       only("record_ids");
-      return { record_ids: recordIDs(kind, p.record_ids, 2, 50, subjects) };
+      return withRevisions(recordIDs(kind, p.record_ids, 2, 50, subjects), subjects);
     case "unmatch":
       only("record_ids");
       return { record_ids: recordIDs(kind, p.record_ids, 2, 2, subjects) };
@@ -129,6 +129,15 @@ function parameters(kind: ResolutionKind, p: Record<string, unknown>, subjects: 
     case "refund_customer":
       throw new InvalidError("not_available", "refund_customer is not available yet");
   }
+}
+
+/**
+ * Keeps the revisions the proposer saw. An order's payment has one record id for all its revisions, so
+ * without them an approval would settle whatever the order says by then.
+ */
+function withRevisions(ids: string[], subjects: readonly SubjectRef[]): Record<string, unknown> {
+  const seen = subjects.filter((s) => s.revision !== undefined && ids.includes(s.id)).map((s) => [s.id, s.revision]);
+  return seen.length === 0 ? { record_ids: ids } : { record_ids: ids, record_revisions: Object.fromEntries(seen) };
 }
 
 function recordIDs(kind: ResolutionKind, v: unknown, min: number, max: number, subjects: readonly SubjectRef[]): string[] {
