@@ -52,9 +52,9 @@ func TestLoadRefusesUnsafeOrIncompleteSettings(t *testing.T) {
 	}
 }
 
-func TestIndexerModeNeedsNoDatabase(t *testing.T) {
+func TestIndexerModeNeedsNoToken(t *testing.T) {
 	kv := base()
-	kv["CATALOG_MODE"], kv["CATALOG_DATABASE_URL"], kv["CATALOG_MAINT_DATABASE_URL"], kv["CATALOG_GATEWAY_TOKEN"] = "indexer", "", "", ""
+	kv["CATALOG_MODE"], kv["CATALOG_GATEWAY_TOKEN"] = "indexer", ""
 	c, err := Load(env(kv))
 	if err != nil || c.RunsAPI() || !c.RunsIndexer() {
 		t.Fatalf("%+v %v", c, err)
@@ -62,6 +62,13 @@ func TestIndexerModeNeedsNoDatabase(t *testing.T) {
 	kv["CATALOG_KAFKA_BROKERS"] = ""
 	if _, err := Load(env(kv)); err == nil {
 		t.Fatal("an indexer without brokers has nothing to do")
+	}
+	for _, name := range []string{"CATALOG_DATABASE_URL", "CATALOG_MAINT_DATABASE_URL"} {
+		kv := base()
+		kv["CATALOG_MODE"], kv[name] = "indexer", ""
+		if _, err := Load(env(kv)); err == nil {
+			t.Errorf("the indexer keeps prices and stock in the database: %s", name)
+		}
 	}
 }
 

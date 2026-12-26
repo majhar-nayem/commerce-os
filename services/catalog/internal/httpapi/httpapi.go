@@ -69,6 +69,7 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("DELETE /v1/categories/{id}", a.admin(a.deleteCategory))
 
 	mux.Handle("GET /v1/storefront/products/{handle}", a.storefront(a.publishedProduct))
+	mux.Handle("GET /v1/storefront/variants", a.storefront(a.publishedVariants))
 	mux.Handle("GET /v1/storefront/search", a.storefront(a.search))
 	return mux
 }
@@ -471,6 +472,14 @@ func (a *API) publishedProduct(w http.ResponseWriter, r *http.Request, c caller)
 			return nil, err
 		}
 		return catalog.Storefront(p), nil
+	})
+}
+
+func (a *API) publishedVariants(w http.ResponseWriter, r *http.Request, c caller) {
+	q := r.URL.Query()
+	a.read(w, r, c, func(ctx context.Context, tx store.Tx) (any, error) {
+		vs, err := a.Service.PublishedVariants(ctx, tx, q.Get("merchant_id"), q["variant_id"])
+		return map[string]any{"variants": vs}, err
 	})
 }
 

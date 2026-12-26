@@ -2,9 +2,10 @@
 // catalog replica consumer, the console's rules and their versioning, display and binding quotes,
 // quote verification, holds (reserve, redeem, release) with their races, gift cards and store
 // credit, idempotency, and tenant isolation. All data is synthetic.
-import { create, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { ProductStatus, ProductUpdatedSchema, VariantStatus } from "@commerceos/contracts/catalog/v1/events";
 import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
+import { PriceListVersionActivatedSchema } from "@commerceos/contracts/pricing/v1/events";
 import { newPool, type Pool } from "@commerceos/runtime";
 import pg from "pg";
 import { pino } from "pino";
@@ -207,6 +208,14 @@ describe("console rules", () => {
     expect(sup.body.superseded_version_id).toBe(version);
     version = v2.body.id;
     expect(await outbox("commerceos.pricing.price_list_version.activated.v1")).toBe("2");
+    // What a reader needs to choose the same list as a quote does.
+    const { rows } = await admin.query<{ payload: Buffer; priority: number }>(
+      `SELECT o.payload, l.priority FROM outbox_events o, price_lists l WHERE o.tenant_id = $1 AND l.id = $2
+          AND o.event_type = 'commerceos.pricing.price_list_version.activated.v1' ORDER BY o.id DESC LIMIT 1`,
+      [T, list],
+    );
+    const sent = fromBinary(PriceListVersionActivatedSchema, fromBinary(EnvelopeSchema, rows[0]!.payload).data);
+    expect(sent).toMatchObject({ versionId: version, priority: rows[0]!.priority, customerGroupId: "" });
   });
 
   it("refuses a price for a variant the merchant's catalog does not have", async () => {

@@ -20,7 +20,7 @@ class VariantPrice(_message.Message):
     def __init__(self, variant_id: _Optional[str] = ..., amount_minor: _Optional[int] = ..., compare_at_minor: _Optional[int] = ...) -> None: ...
 
 class PriceListVersionActivated(_message.Message):
-    __slots__ = ("price_list_id", "version_id", "currency", "prices_include_tax", "valid_from", "valid_until", "superseded_version_id", "prices")
+    __slots__ = ("price_list_id", "version_id", "currency", "prices_include_tax", "valid_from", "valid_until", "superseded_version_id", "prices", "priority", "customer_group_id")
     PRICE_LIST_ID_FIELD_NUMBER: _ClassVar[int]
     VERSION_ID_FIELD_NUMBER: _ClassVar[int]
     CURRENCY_FIELD_NUMBER: _ClassVar[int]
@@ -29,6 +29,8 @@ class PriceListVersionActivated(_message.Message):
     VALID_UNTIL_FIELD_NUMBER: _ClassVar[int]
     SUPERSEDED_VERSION_ID_FIELD_NUMBER: _ClassVar[int]
     PRICES_FIELD_NUMBER: _ClassVar[int]
+    PRIORITY_FIELD_NUMBER: _ClassVar[int]
+    CUSTOMER_GROUP_ID_FIELD_NUMBER: _ClassVar[int]
     price_list_id: str
     version_id: str
     currency: str
@@ -37,7 +39,9 @@ class PriceListVersionActivated(_message.Message):
     valid_until: _timestamp_pb2.Timestamp
     superseded_version_id: str
     prices: _containers.RepeatedCompositeFieldContainer[VariantPrice]
-    def __init__(self, price_list_id: _Optional[str] = ..., version_id: _Optional[str] = ..., currency: _Optional[str] = ..., prices_include_tax: bool = ..., valid_from: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., valid_until: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., superseded_version_id: _Optional[str] = ..., prices: _Optional[_Iterable[_Union[VariantPrice, _Mapping]]] = ...) -> None: ...
+    priority: int
+    customer_group_id: str
+    def __init__(self, price_list_id: _Optional[str] = ..., version_id: _Optional[str] = ..., currency: _Optional[str] = ..., prices_include_tax: bool = ..., valid_from: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., valid_until: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., superseded_version_id: _Optional[str] = ..., prices: _Optional[_Iterable[_Union[VariantPrice, _Mapping]]] = ..., priority: _Optional[int] = ..., customer_group_id: _Optional[str] = ...) -> None: ...
 
 class PromotionActivated(_message.Message):
     __slots__ = ("promotion_id", "version_id", "kind", "scope", "stacking_class", "priority", "valid_from", "valid_until", "superseded_version_id")

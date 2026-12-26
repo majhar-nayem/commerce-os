@@ -103,8 +103,12 @@ type PriceListVersionActivated struct {
 	// The published version this one replaced, retired in the same transaction; empty when none.
 	SupersededVersionId string          `protobuf:"bytes,7,opt,name=superseded_version_id,json=supersededVersionId,proto3" json:"superseded_version_id,omitempty"`
 	Prices              []*VariantPrice `protobuf:"bytes,8,rep,name=prices,proto3" json:"prices,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Of the lists in force at one moment, the highest priority wins; equal ones by the lower list ID.
+	Priority int32 `protobuf:"varint,9,opt,name=priority,proto3" json:"priority,omitempty"`
+	// Empty when the list is for everybody.
+	CustomerGroupId string `protobuf:"bytes,10,opt,name=customer_group_id,json=customerGroupId,proto3" json:"customer_group_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PriceListVersionActivated) Reset() {
@@ -191,6 +195,20 @@ func (x *PriceListVersionActivated) GetPrices() []*VariantPrice {
 		return x.Prices
 	}
 	return nil
+}
+
+func (x *PriceListVersionActivated) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *PriceListVersionActivated) GetCustomerGroupId() string {
+	if x != nil {
+		return x.CustomerGroupId
+	}
+	return ""
 }
 
 // commerceos.pricing.promotion.activated.v1
@@ -753,7 +771,7 @@ const file_commerceos_pricing_v1_events_proto_rawDesc = "" +
 	"variant_id\x18\x01 \x01(\tR\tvariantId\x12!\n" +
 	"\famount_minor\x18\x02 \x01(\x03R\vamountMinor\x12-\n" +
 	"\x10compare_at_minor\x18\x03 \x01(\x03H\x00R\x0ecompareAtMinor\x88\x01\x01B\x13\n" +
-	"\x11_compare_at_minor\"\x91\x03\n" +
+	"\x11_compare_at_minor\"\xd9\x03\n" +
 	"\x19PriceListVersionActivated\x12\"\n" +
 	"\rprice_list_id\x18\x01 \x01(\tR\vpriceListId\x12\x1d\n" +
 	"\n" +
@@ -765,7 +783,10 @@ const file_commerceos_pricing_v1_events_proto_rawDesc = "" +
 	"\vvalid_until\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"validUntil\x122\n" +
 	"\x15superseded_version_id\x18\a \x01(\tR\x13supersededVersionId\x12;\n" +
-	"\x06prices\x18\b \x03(\v2#.commerceos.pricing.v1.VariantPriceR\x06prices\"\xef\x02\n" +
+	"\x06prices\x18\b \x03(\v2#.commerceos.pricing.v1.VariantPriceR\x06prices\x12\x1a\n" +
+	"\bpriority\x18\t \x01(\x05R\bpriority\x12*\n" +
+	"\x11customer_group_id\x18\n" +
+	" \x01(\tR\x0fcustomerGroupId\"\xef\x02\n" +
 	"\x12PromotionActivated\x12!\n" +
 	"\fpromotion_id\x18\x01 \x01(\tR\vpromotionId\x12\x1d\n" +
 	"\n" +

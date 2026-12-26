@@ -17,7 +17,7 @@ type Mode string
 const (
 	ModeAll     Mode = "all"
 	ModeAPI     Mode = "api"     // HTTP API, scheduled publishing, outbox relay
-	ModeIndexer Mode = "indexer" // catalog.products.v1 → OpenSearch
+	ModeIndexer Mode = "indexer" // catalog, pricing and inventory events → OpenSearch
 )
 
 // Config is the catalog service's configuration.
@@ -25,7 +25,7 @@ type Config struct {
 	Mode             Mode
 	HTTPAddr         string
 	DatabaseURL      string   // login role in app_rw
-	MaintDatabaseURL string   // login role in svc_maintenance: outbox relay and the schedule
+	MaintDatabaseURL string   // login role in svc_maintenance: outbox relay, the schedule and price windows
 	KafkaBrokers     []string // empty disables the relay and the indexer's consumer
 	OpenSearchURL    string   // the indexer writes it; the API searches it (search is 503 without it)
 	GatewayToken     string
@@ -35,7 +35,7 @@ type Config struct {
 // RunsAPI reports whether this process serves HTTP and publishes scheduled products.
 func (c Config) RunsAPI() bool { return c.Mode == ModeAll || c.Mode == ModeAPI }
 
-// RunsIndexer reports whether this process consumes catalog events into OpenSearch.
+// RunsIndexer reports whether this process consumes events into OpenSearch.
 func (c Config) RunsIndexer() bool { return c.Mode == ModeAll || c.Mode == ModeIndexer }
 
 // FromEnv reads and validates the configuration from the process environment.
@@ -61,10 +61,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.Mode != ModeAll && c.Mode != ModeAPI && c.Mode != ModeIndexer {
 		errs = append(errs, errors.New("CATALOG_MODE must be all, api or indexer"))
 	}
-	if c.DatabaseURL == "" && c.RunsAPI() {
+	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("CATALOG_DATABASE_URL is required"))
 	}
-	if c.MaintDatabaseURL == "" && c.RunsAPI() {
+	if c.MaintDatabaseURL == "" {
 		errs = append(errs, errors.New("CATALOG_MAINT_DATABASE_URL is required"))
 	}
 	for _, b := range strings.Split(getenv("CATALOG_KAFKA_BROKERS"), ",") {
