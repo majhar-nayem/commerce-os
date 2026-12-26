@@ -74,5 +74,9 @@ test("an order, its payment, the payout and the bank's deposit agree", async ({ 
       { timeout: 45_000, intervals: [1_000] },
     )
     .toMatchObject({ Unmatched: 0, Variance: 0, Duplicate: 0, enough: true });
-  expect((await as.get<{ exceptions: unknown[] }>(`/v1/exceptions?merchant_id=${merchant}`)).exceptions).toEqual([]);
+  // A run between two imports may have found something missing. The exceptions service hears of each run
+  // a little later, and closes what the last one no longer finds.
+  await expect
+    .poll(async () => (await as.get<{ exceptions: unknown[] }>(`/v1/exceptions?merchant_id=${merchant}`)).exceptions, { timeout: 30_000, intervals: [1_000] })
+    .toEqual([]);
 });
