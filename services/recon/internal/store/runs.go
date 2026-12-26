@@ -198,14 +198,14 @@ func (tx Tx) RequestRun(ctx context.Context, scopeID string, o RequestOptions) (
 		_, err := tx.Exec(ctx, `
 			UPDATE reconciliation_runs
 			   SET scope_version = $2, rule_set_version_id = $3, rule_set_version_hash = $4, directive_set_hash = $5,
-			       input_snapshot_hashes = $6, input_commit_watermark = $7, as_of = $8, fingerprint = $9,
+			       input_snapshot_hashes = $6, input_commit_watermark = $7, as_of = $8, fingerprint = $9, engine_version = $12,
 			       -- debounce, but a retry's backoff stands (attempt > 0): imports must not hurry it
 			       not_before = CASE WHEN attempt > 0
 			                         THEN greatest(not_before, least(requested_at + $10::interval, now() + $11::interval))
 			                         ELSE least(requested_at + $10::interval, now() + $11::interval) END,
 			       version = version + 1
 			 WHERE id = $1::uuid`, activeID, sc.Version, rsv.ID, rsv.Hash, dh[:], hashes, wm, asOf, fp[:],
-			o.MaxWait, o.Debounce)
+			o.MaxWait, o.Debounce, recon.EngineVersion)
 		if err != nil {
 			return "", "", err
 		}
@@ -265,11 +265,13 @@ var ErrNoWork = errors.New("store: no claimable run")
 // the maintenance pool: the queue is global, the work that follows is tenant-scoped.
 func (s *Store) ClaimRun(ctx context.Context, owner string, lease time.Duration) (Claim, error) {
 	var c Claim
-	// Runs of a paused or archived scope wait in the queue.
+	// Runs of a paused or archived scope wait in the queue, and so do runs requested by a newer version of
+	// the service: only a worker of that version can compute them.
 	err := s.maint.QueryRow(ctx, `
 		WITH next AS (
 		  SELECT r.tenant_id, r.id FROM reconciliation_runs r
 		   WHERE r.status = 'requested' AND r.not_before <= now()
+		     AND r.engine_version::int <= $3::int
 		     AND EXISTS (SELECT 1 FROM scopes s WHERE s.tenant_id = r.tenant_id AND s.id = r.scope_id AND s.status = 'active')
 		   ORDER BY r.not_before, r.requested_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
 		UPDATE reconciliation_runs r
@@ -277,7 +279,7 @@ func (s *Store) ClaimRun(ctx context.Context, owner string, lease time.Duration)
 		       fencing_token = nextval('fencing_token_seq'), attempt = least(r.attempt + 1, 10),
 		       started_at = coalesce(r.started_at, now()), version = r.version + 1
 		  FROM next WHERE r.tenant_id = next.tenant_id AND r.id = next.id
-		RETURNING r.tenant_id::text, r.id::text, r.fencing_token`, owner, lease).Scan(&c.TenantID, &c.RunID, &c.Token)
+		RETURNING r.tenant_id::text, r.id::text, r.fencing_token`, owner, lease, recon.EngineVersion).Scan(&c.TenantID, &c.RunID, &c.Token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNoWork
 	}

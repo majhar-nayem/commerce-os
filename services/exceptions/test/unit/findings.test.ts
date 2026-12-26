@@ -19,6 +19,14 @@ const line = (over: Record<string, unknown> = {}) =>
 const file = (...lines: string[]) => Buffer.from(lines.map((l) => `${l}\n`).join(""));
 const big = (n: string) => line({ amount_minor: "__BIG__" }).replace('"__BIG__"', n);
 
+const RELATED = {
+  record_id: "0190f3a2-0000-7000-8000-0000000000c1",
+  record_revision: 1,
+  record_kind: "provider_transaction",
+  account_id: "0190f3a2-0000-7000-8000-0000000000aa",
+  external_id: "ch_1",
+};
+
 describe("parseFindings", () => {
   it("reads recon's NDJSON and ignores fields it does not know", () => {
     const [f] = parseFindings(file(line({ extra: true })));
@@ -46,6 +54,9 @@ describe("parseFindings", () => {
     ["an upper-case record id", file(line({ record_id: "0190F3A2-0000-7000-8000-000000000001" }))],
     ["a free-text kind", file(line({ kind: "Unmatched Order" }))],
     ["a control character in an external id", file(line({ external_id: "a\u0007b" }))],
+    ["a revision of zero", file(line({ record_revision: 0 }))],
+    ["a related record without a revision", file(line({ related: [{ ...RELATED, record_revision: undefined }] }))],
+    ["related records that are not a list", file(line({ related: RELATED }))],
     ["a negative age", file(line({ age_days: -1 }))],
   ])("refuses %s as poison", (_name, buf) => {
     expect(() => parseFindings(buf)).toThrow(FindingsError);
@@ -55,6 +66,7 @@ describe("parseFindings", () => {
 describe("exceptionType", () => {
   it.each([
     ["unmatched_order", "unmatched_order"],
+    ["unsettled_refund", "unsettled_refund"],
     ["unmatched_provider_transaction", "unmatched_capture"],
     ["unmatched_payout", "payout_without_deposit"],
     ["payout_awaiting_deposit", "payout_without_deposit"],
@@ -107,7 +119,23 @@ describe("stage", () => {
     expect(dup?.amountMinor).toBe(12345n); // the first finding's amount
     expect(dup?.ageDays).toBe(40);
     expect(dup?.severity).toBe("high"); // 123.45 USD is medium, 40 days old raises it
+    expect(dup?.subjects[0]).not.toHaveProperty("revision"); // an engine 1 file
     const other = staged.find((s) => s.fingerprint !== FP);
     expect(other?.subjects[0]?.group_id).toBe("0190f3a2-0000-7000-8000-0000000000f0");
+  });
+
+  it("carries the revision, and the records it was compared with as related subjects", () => {
+    const own = "0190f3a2-0000-7000-8000-0000000000ff"; // sorts after the related one
+    const [s] = stage(parseFindings(file(line({ record_id: own, record_kind: "order_tender", record_revision: 3, related: [RELATED] }))));
+    expect(s?.subjects).toEqual([
+      expect.objectContaining({ id: own, kind: "order_tender", revision: 3 }),
+      { id: RELATED.record_id, kind: "provider_transaction", account_id: RELATED.account_id, external_id: "ch_1", revision: 1, related: true },
+    ]);
+    expect(s?.subjects[0]).not.toHaveProperty("related");
+  });
+
+  it("a record that has a finding of its own is a subject, not a related record", () => {
+    const [s] = stage(parseFindings(file(line({ related: [{ ...RELATED }] }), line({ record_id: RELATED.record_id }))));
+    expect(s?.subjects.find((x) => x.id === RELATED.record_id)).not.toHaveProperty("related");
   });
 });

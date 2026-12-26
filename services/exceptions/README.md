@@ -87,8 +87,8 @@ docker build -f services/exceptions/Dockerfile -t commerceos/exceptions .
 
 ## Open
 
-- `refund_customer` (needs payments and its provider-action saga); `fx_unexplained`,
-  `unsettled_refund` and `record_revised` exceptions arrive with the engine kinds that produce them.
+- `refund_customer` (needs payments and its provider-action saga); `fx_unexplained` and
+  `record_revised` exceptions arrive with the engine kinds that produce them.
 - Per-merchant severity bands in the reporting currency; today the bands are fixed per currency.
 - A snooze that runs out is lifted by the next run that still shows the problem; a scope with no
   runs keeps it snoozed.

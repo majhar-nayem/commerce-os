@@ -7,6 +7,8 @@ import { UUID_RE } from "./model.js";
 export interface DirectiveRequest {
   kind: "force_match" | "force_unmatch" | "accept_variance" | "revoke";
   subjects: string[];
+  /** The revisions decided on, by record id. */
+  subject_revisions?: Record<string, number>;
   justification: string;
   resolution_id?: string;
   revokes_directive_id?: string;

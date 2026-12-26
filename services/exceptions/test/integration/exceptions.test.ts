@@ -57,7 +57,7 @@ let reconURL: string;
 interface Call {
   principal: string;
   scope: string;
-  body: { kind: string; subjects: string[]; resolution_id?: string; revokes_directive_id?: string };
+  body: { kind: string; subjects: string[]; subject_revisions?: Record<string, number>; resolution_id?: string; revokes_directive_id?: string };
 }
 
 /** recon's directive endpoint: records each call and answers as `mode` says. */
@@ -100,6 +100,8 @@ interface Spec {
   fp: string;
   kind?: string;
   amount?: bigint;
+  /** A finding on an order's payment at this revision, compared with these provider transactions. */
+  tender?: { revision: number; related: string[] };
 }
 
 const records = new Map<string, string>();
@@ -124,7 +126,19 @@ async function writeFindings(tenant: string, specs: Spec[]): Promise<string> {
         fingerprint: s.fp,
         kind: s.kind,
         record_id: recordOf(s.fp),
-        record_kind: "order",
+        record_kind: s.tender === undefined ? "order" : "order_tender",
+        ...(s.tender === undefined
+          ? {}
+          : {
+              record_revision: s.tender.revision,
+              related: s.tender.related.map((id) => ({
+                record_id: id,
+                record_revision: 1,
+                record_kind: "provider_transaction",
+                account_id: ACCOUNT,
+                external_id: `ch-${id}`,
+              })),
+            }),
         account_id: ACCOUNT,
         external_id: `ext-${s.fp.slice(0, 8)}`,
         amount_minor: "__AMOUNT__",
@@ -453,6 +467,42 @@ describe("workflow API", () => {
 // -------------------------------------------------------------------------------------------------
 
 describe("resolutions", () => {
+  it("a decision about an order's payment names the capture, and holds for the revision that was seen", async () => {
+    const S = uuidv7();
+    const A = fpOf("tender-short");
+    const B = fpOf("tender-other");
+    const capture = uuidv7();
+    const other = uuidv7();
+    const accept = (ids: string[]) => ({
+      kind: "accept_variance",
+      note: "the provider rounded the capture down",
+      parameters: { record_ids: ids },
+    });
+    // The capture has no finding of its own: it is known through the tender's.
+    await run(S, [
+      { fp: A, tender: { revision: 1, related: [capture] } },
+      { fp: B, tender: { revision: 4, related: [other] } },
+    ]);
+    const foreign = await propose(S, A, RECONCILER, accept([recordOf(A), recordOf(B), capture]));
+    expect(foreign).toMatchObject({ status: 422, body: { code: "invalid_parameters" } });
+    const proposed = await propose(S, A, RECONCILER, accept([recordOf(A), capture]));
+    expect(proposed.status).toBe(201);
+    const r = proposed.body?.resolution as Json;
+
+    // The order changes while the approval waits.
+    await run(S, [
+      { fp: A, amount: 99_999n, tender: { revision: 2, related: [capture] } },
+      { fp: B, tender: { revision: 4, related: [other] } },
+    ]);
+    const approved = await call("POST", `/v1/resolutions/${r.id}/approve`, user(APPROVER), { version: r.version });
+    expect(approved.status).toBe(200);
+    recon.mode = "ok";
+    recon.calls = [];
+    expect((await saga().tick()).recorded).toBe(1);
+    // recon refuses it for revision 2: it is asked about revision 1.
+    expect(recon.calls[0]?.body.subject_revisions).toEqual({ [recordOf(A)]: 1, [capture]: 1 });
+  });
+
   it("four eyes: a reconciler's match waits for a different approver, then the run confirms it", async () => {
     const S = uuidv7();
     const A = fpOf("saga-ok");

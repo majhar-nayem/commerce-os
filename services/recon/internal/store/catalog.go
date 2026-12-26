@@ -48,6 +48,14 @@ func (tx Tx) GetScope(ctx context.Context, id string, lock bool) (Scope, error) 
 	return scanScope(tx.QueryRow(ctx, q, id))
 }
 
+// HasStoreAccount reports whether one of the accounts is fed by the store's own orders.
+func (tx Tx) HasStoreAccount(ctx context.Context, accountIDs []string) (bool, error) {
+	var ok bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM replica_provider_accounts
+		WHERE id = ANY($1::uuid[]) AND provider = 'commerceos')`, accountIDs).Scan(&ok)
+	return ok, err
+}
+
 // ErrInvalid is a request the data refuses (unknown accounts, wrong merchant).
 var ErrInvalid = errors.New("store: invalid")
 
@@ -199,19 +207,22 @@ func (tx Tx) Ceiling(ctx context.Context) (recon.Ceiling, error) {
 
 // Directive is a stored manual directive.
 type Directive struct {
-	ID            string    `json:"id"`
-	ScopeID       string    `json:"scope_id"`
-	Kind          string    `json:"kind"`
-	Subjects      []string  `json:"subjects"`
-	Justification string    `json:"justification"`
-	Author        string    `json:"author"`
-	ResolutionID  *string   `json:"resolution_id"`
-	Revokes       *string   `json:"revokes_directive_id"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID       string   `json:"id"`
+	ScopeID  string   `json:"scope_id"`
+	Kind     string   `json:"kind"`
+	Subjects []string `json:"subjects"`
+	// Revisions are the subject revisions that were decided on, by record id.
+	Revisions     map[string]int `json:"subject_revisions,omitempty"`
+	Justification string         `json:"justification"`
+	Author        string         `json:"author"`
+	ResolutionID  *string        `json:"resolution_id"`
+	Revokes       *string        `json:"revokes_directive_id"`
+	CreatedAt     time.Time      `json:"created_at"`
 }
 
 type subject struct {
 	RecordID string `json:"record_id"`
+	Revision int    `json:"revision,omitempty"`
 }
 
 // RecordDirective appends a directive. A repeated resolution id returns the directive it created
@@ -219,7 +230,7 @@ type subject struct {
 func (tx Tx) RecordDirective(ctx context.Context, d Directive) (Directive, bool, error) {
 	subs := make([]subject, len(d.Subjects))
 	for i, s := range d.Subjects {
-		subs[i] = subject{s}
+		subs[i] = subject{s, d.Revisions[s]}
 	}
 	body, err := json.Marshal(subs)
 	if err != nil {
@@ -268,8 +279,12 @@ func (tx Tx) GetDirective(ctx context.Context, id string) (Directive, error) {
 		return Directive{}, err
 	}
 	d.Subjects = make([]string, 0, len(subs))
+	d.Revisions = map[string]int{}
 	for _, s := range subs {
 		d.Subjects = append(d.Subjects, s.RecordID)
+		if s.Revision > 0 {
+			d.Revisions[s.RecordID] = s.Revision
+		}
 	}
 	return d, nil
 }
@@ -300,6 +315,12 @@ func (tx Tx) ActiveDirectives(ctx context.Context, scopeID string, asOf time.Tim
 		}
 		for _, s := range subs {
 			d.Subjects = append(d.Subjects, s.RecordID)
+			if s.Revision > 0 {
+				if d.Revisions == nil {
+					d.Revisions = map[string]int{}
+				}
+				d.Revisions[s.RecordID] = s.Revision
+			}
 		}
 		out = append(out, d)
 	}

@@ -14,19 +14,32 @@ type Directive struct {
 	ID       string   `json:"id"`
 	Kind     string   `json:"kind"` // force_match | force_unmatch | accept_variance | exclude_record
 	Subjects []string `json:"subjects"`
+	// Revisions are the subjects' revisions a person decided on, by record id. A tender needs one.
+	Revisions map[string]int `json:"revisions,omitempty"`
 }
 
 // Open-item states. A settled record is matched but still awaited by its payout's decomposition: it
-// is carried forward for that, never matched again.
+// is carried forward for that. A matched one is awaited by nothing but belongs to a tender that may still
+// change. Neither is matched again unless its tender is reopened.
 const (
 	StateOpen    = "open"
 	StateSettled = "settled"
+	StateMatched = "matched"
 )
 
 // OpenItem is one carried-forward record (D2).
 type OpenItem struct {
-	State  string `json:"state"`
-	Record Record `json:"record"`
+	State string `json:"state"`
+	// Tender is the tender (its record id) a settled or matched record was matched with, itself included.
+	Tender string `json:"tender,omitempty"`
+	// PaidOut: its payout is explained and paid, so nothing waits for the record there.
+	PaidOut bool `json:"paid_out,omitempty"`
+	// Directive is the decision that formed the group, when a person did.
+	Directive string `json:"directive,omitempty"`
+	// OnTender marks an open transaction on the payment intent of one of the store's tenders. It outlives the
+	// tender, so that nothing else explains the money away.
+	OnTender bool   `json:"on_tender,omitempty"`
+	Record   Record `json:"record"`
 }
 
 // Input is everything a run depends on. Equal inputs give equal results (INV-R-7).
@@ -105,6 +118,7 @@ type TraceDetail struct {
 	Tolerance    int64       `json:"tolerance_minor,omitempty"`
 	Candidates   []Candidate `json:"candidates,omitempty"`
 	Note         string      `json:"note,omitempty"`
+	Tender       *TenderSums `json:"tender,omitempty"`
 }
 
 // Candidate is a counterpart a rule considered.
@@ -144,6 +158,7 @@ type Finding struct {
 	Fingerprint string `json:"fingerprint"`
 	Kind        string `json:"kind"`
 	RecordID    string `json:"record_id"`
+	Revision    int    `json:"record_revision"`
 	RecordKind  string `json:"record_kind"`
 	AccountID   string `json:"account_id"`
 	ExternalID  string `json:"external_id"`
@@ -152,6 +167,18 @@ type Finding struct {
 	AgeDays     int    `json:"age_days"`
 	GroupID     string `json:"group_id,omitempty"`
 	Reason      string `json:"reason"`
+	// Related are the records the subject was compared with, on the same payment intent: what a decision
+	// about it may name. The oldest maxRelated of them.
+	Related []RelatedRecord `json:"related,omitempty"`
+}
+
+// RelatedRecord is a record a finding refers to besides its subject.
+type RelatedRecord struct {
+	RecordID   string `json:"record_id"`
+	Revision   int    `json:"record_revision"`
+	RecordKind string `json:"record_kind"`
+	AccountID  string `json:"account_id"`
+	ExternalID string `json:"external_id"`
 }
 
 // Unapplied is a directive the run could not apply, with why.

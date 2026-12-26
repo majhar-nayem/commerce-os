@@ -57,7 +57,7 @@ interface ResolutionRow {
   status: string;
   reason_code: string;
   note: string | null;
-  parameters: { record_ids?: string[] };
+  parameters: { record_ids?: string[]; record_revisions?: Record<string, number> };
   proposed_by: string;
   approved_by: string | null;
   directive_id: string | null;
@@ -188,6 +188,7 @@ export class Saga {
       return this.claim(tx, row, tenantID, {
         kind: DIRECTIVE_KIND[row.kind],
         subjects: row.parameters.record_ids ?? [],
+        ...(row.parameters.record_revisions === undefined ? {} : { subject_revisions: row.parameters.record_revisions }),
         justification: `exceptions resolution ${row.id} (${row.kind}): ${row.reason_code}${note}`.slice(0, 2000),
         resolution_id: row.id,
       });

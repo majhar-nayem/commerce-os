@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -157,10 +158,26 @@ func (s *Service) DraftRuleSet(ctx context.Context, p Principal, scopeID, name s
 		if err != nil {
 			return &InvalidError{"invalid_rule_set", strings.TrimPrefix(err.Error(), recon.ErrInvalidRuleSet.Error()+": ")}
 		}
+		if err := checkStoreScope(ctx, tx, sc, rs); err != nil {
+			return err
+		}
 		out, err = tx.CreateRuleSetVersion(ctx, sc.ID, name, rs, canon, hash, p.by())
 		return err
 	})
 	return out, err
+}
+
+// checkStoreScope makes the rules of a scope with the store's own orders say so. Without the tenders section
+// a payout would explain away a capture that arrives before its order.
+func checkStoreScope(ctx context.Context, tx store.Tx, sc store.Scope, rs recon.RuleSet) error {
+	if rs.Tenders != nil {
+		return nil
+	}
+	own, err := tx.HasStoreAccount(ctx, sc.AccountIDs)
+	if err == nil && own {
+		return &InvalidError{"invalid_rule_set", `a scope with a commerceos account needs a tenders section, e.g. "tenders": {"hold_days": 180}`}
+	}
+	return err
 }
 
 // ActivateRuleSet makes a draft the scope's active rules and requests a run with them
@@ -195,8 +212,12 @@ func (s *Service) ActivateRuleSet(ctx context.Context, p Principal, versionID st
 		if err != nil {
 			return err
 		}
-		if _, _, _, err := recon.ParseRuleSet(v.Definition, ceiling); err != nil {
+		rs, _, _, err := recon.ParseRuleSet(v.Definition, ceiling)
+		if err != nil {
 			return &InvalidError{"invalid_rule_set", strings.TrimPrefix(err.Error(), recon.ErrInvalidRuleSet.Error()+": ")}
+		}
+		if err := checkStoreScope(ctx, tx, sc, rs); err != nil {
+			return err
 		}
 		if err := tx.ActivateRuleSetVersion(ctx, v, p.by()); err != nil {
 			return err
@@ -315,11 +336,14 @@ func (s *Service) ListDecompositions(ctx context.Context, p Principal, runID str
 
 // DirectiveRequest is a manual directive (D4).
 type DirectiveRequest struct {
-	Kind          string
-	Subjects      []string
-	Justification string
-	ResolutionID  string
-	Revokes       string
+	Kind     string
+	Subjects []string
+	// SubjectRevisions are the revisions the person decided on, by record id. The engine applies a decision
+	// about a tender only to the revision named here.
+	SubjectRevisions map[string]int
+	Justification    string
+	ResolutionID     string
+	Revokes          string
 }
 
 var directiveKinds = []string{"force_match", "force_unmatch", "accept_variance", "exclude_record", "revoke"}
@@ -354,7 +378,15 @@ func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID stri
 	if c := slices.Clone(subs); len(slices.Compact(slices.Sorted(slices.Values(c)))) != len(subs) {
 		return store.Directive{}, false, &InvalidError{"invalid_subjects", "subjects must be distinct"}
 	}
-	in := store.Directive{ScopeID: scopeID, Kind: d.Kind, Subjects: subs, Justification: strings.TrimSpace(d.Justification),
+	revisions := map[string]int{}
+	for id, rev := range d.SubjectRevisions {
+		u, err := uuid.Parse(id)
+		if err != nil || !slices.Contains(subs, u.String()) || rev < 1 {
+			return store.Directive{}, false, &InvalidError{"invalid_subjects", "subject_revisions maps subjects to their revision, 1 or more"}
+		}
+		revisions[u.String()] = rev
+	}
+	in := store.Directive{ScopeID: scopeID, Kind: d.Kind, Subjects: subs, Revisions: revisions, Justification: strings.TrimSpace(d.Justification),
 		Author: p.by()}
 	if d.ResolutionID != "" {
 		u, err := uuid.Parse(d.ResolutionID)
@@ -389,7 +421,7 @@ func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID stri
 			return err
 		}
 		if !created {
-			same := out.ScopeID == scopeID && out.Kind == d.Kind && slices.Equal(out.Subjects, subs) &&
+			same := out.ScopeID == scopeID && out.Kind == d.Kind && slices.Equal(out.Subjects, subs) && maps.Equal(out.Revisions, revisions) &&
 				equalPtr(out.ResolutionID, in.ResolutionID)
 			switch {
 			case same:

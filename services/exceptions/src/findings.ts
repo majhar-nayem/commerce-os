@@ -10,14 +10,26 @@ export interface Finding {
   fingerprint: string;
   kind: string;
   recordID: string;
+  /** Null in files written before engine version 2. */
+  revision: number | null;
   recordKind: string;
   accountID: string;
   externalID: string;
+  /** Records the subject was compared with: evidence, and what a decision about it may name. */
+  related: RelatedRecord[];
   amountMinor: bigint;
   currency: string;
   ageDays: number;
   groupID: string | null;
   reason: string | null;
+}
+
+export interface RelatedRecord {
+  recordID: string;
+  revision: number;
+  recordKind: string;
+  accountID: string;
+  externalID: string;
 }
 
 /** A finding the file itself got wrong: retrying cannot fix it. */
@@ -71,13 +83,24 @@ function parseLine(line: string, n: number): Finding {
     throw new FindingsError(`line ${n}: not a JSON object`);
   }
   const o = raw as Record<string, unknown>;
-  const str = (k: string, re: RegExp): string => {
-    const v = o[k];
+  const text = (from: Record<string, unknown>, k: string, re: RegExp): string => {
+    const v = from[k];
     if (typeof v !== "string" || !re.test(v)) {
       throw new FindingsError(`line ${n}: invalid ${k}`);
     }
     return v;
   };
+  const str = (k: string, re: RegExp): string => text(o, k, re);
+  const rev = (v: unknown): number => {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) {
+      throw new FindingsError(`line ${n}: invalid record_revision`);
+    }
+    return v;
+  };
+  const related = o.related ?? [];
+  if (!Array.isArray(related) || related.length > 49) {
+    throw new FindingsError(`line ${n}: invalid related`);
+  }
   const amountSrc = sources.get("amount_minor");
   if (typeof o.amount_minor !== "number" || amountSrc === undefined || !CANONICAL_INT.test(amountSrc)) {
     throw new FindingsError(`line ${n}: amount_minor must be an integer`);
@@ -108,6 +131,20 @@ function parseLine(line: string, n: number): Finding {
     fingerprint: str("fingerprint", HEX64),
     kind: str("kind", CODE),
     recordID: str("record_id", UUID_RE),
+    revision: o.record_revision === undefined ? null : rev(o.record_revision),
+    related: related.map((x: unknown) => {
+      if (typeof x !== "object" || x === null) {
+        throw new FindingsError(`line ${n}: invalid related`);
+      }
+      const r = x as Record<string, unknown>;
+      return {
+        recordID: text(r, "record_id", UUID_RE),
+        revision: rev(r.record_revision),
+        recordKind: text(r, "record_kind", CODE),
+        accountID: text(r, "account_id", UUID_RE),
+        externalID: text(r, "external_id", EXTERNAL_ID),
+      };
+    }),
     recordKind: str("record_kind", CODE),
     accountID: str("account_id", UUID_RE),
     externalID: str("external_id", EXTERNAL_ID),
@@ -137,6 +174,8 @@ export function exceptionType(kind: string): ExceptionType {
       return "payout_residual";
     case "unexplained_bank_line":
       return "deposit_without_payout";
+    case "unsettled_refund":
+      return "unsettled_refund";
     case "duplicate_record":
       return "duplicate_record";
     case "proposed_match":
@@ -182,6 +221,10 @@ export interface SubjectRef {
   account_id: string;
   external_id: string;
   group_id?: string;
+  /** The revision the engine looked at. A decision about an order's payment holds for this one only. */
+  revision?: number;
+  /** Not the problem itself: a record it was compared with. */
+  related?: true;
 }
 
 /** One exception candidate of a run: findings with the same fingerprint are one problem (INV-E-1). */
@@ -197,6 +240,22 @@ export interface Staged {
   subjects: SubjectRef[];
 }
 
+function addRelated(subjects: SubjectRef[], related: readonly RelatedRecord[]): SubjectRef[] {
+  for (const r of related) {
+    if (!subjects.some((s) => s.id === r.recordID)) {
+      subjects.push({
+        kind: r.recordKind,
+        id: r.recordID,
+        account_id: r.accountID,
+        external_id: r.externalID,
+        revision: r.revision,
+        related: true,
+      });
+    }
+  }
+  return subjects;
+}
+
 /**
  * Groups findings by fingerprint. The file is sorted by (kind, record id), so the first finding of a
  * fingerprint is stable and supplies the amount; every record joins the subjects (duplicates of one
@@ -209,11 +268,13 @@ export function stage(findings: readonly Finding[]): Staged[] {
     if (f.groupID !== null) {
       subject.group_id = f.groupID;
     }
+    if (f.revision !== null) {
+      subject.revision = f.revision;
+    }
     const seen = byFP.get(f.fingerprint);
     if (seen !== undefined) {
-      if (!seen.subjects.some((s) => s.id === f.recordID)) {
-        seen.subjects.push(subject);
-      }
+      seen.subjects = [...seen.subjects.filter((s) => s.id !== f.recordID), subject];
+      addRelated(seen.subjects, f.related);
       seen.ageDays = Math.max(seen.ageDays, f.ageDays);
       continue;
     }
@@ -227,12 +288,13 @@ export function stage(findings: readonly Finding[]): Staged[] {
       amountMinor: f.amountMinor,
       currency: f.currency,
       ageDays: f.ageDays,
-      subjects: [subject],
+      subjects: addRelated([subject], f.related),
     });
   }
   const out = [...byFP.values()];
   for (const s of out) {
-    s.subjects.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    // The problem itself first: a reader that takes only some of the subjects must not miss it.
+    s.subjects.sort((a, b) => Number(a.related ?? false) - Number(b.related ?? false) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     s.severity = severity(s.type, s.amountMinor, s.currency, s.ageDays);
   }
   return out;
