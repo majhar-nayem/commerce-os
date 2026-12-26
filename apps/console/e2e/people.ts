@@ -19,6 +19,18 @@ export async function at(browser: Browser, who: string, path = "/", options: Bro
   return page;
 }
 
+/** The audit log, already open, has what somebody did; it is told a moment after the act. */
+export async function logged(admin: Page, who: string, what: string): Promise<void> {
+  await admin.getByLabel("Part").selectOption(what.split(".")[0] as string);
+  const row = admin.getByRole("row", { name: what }).filter({ hasText: who }).first();
+  await expect(async () => {
+    if (!(await row.isVisible())) {
+      await admin.reload();
+    }
+    await expect(row).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 30_000 });
+}
+
 /** WCAG 2.2 A and AA, as far as a program can tell. */
 export async function accessible(page: Page): Promise<void> {
   const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();

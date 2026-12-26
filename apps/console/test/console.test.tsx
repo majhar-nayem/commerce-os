@@ -1,7 +1,7 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { base, EXC, exception, Fail, M, me, ME, open, ORDER, OTHER, RUN, TXN } from "./fake.js";
+import { base, EXC, exception, Fail, M, me, ME, open, ORDER, OTHER, RUN, type Sent, TXN } from "./fake.js";
 
 beforeEach(() => {
   localStorage.clear();
@@ -290,6 +290,39 @@ describe("the queue", () => {
     expect(document.activeElement).toBe(b);
     await userEvent.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(a);
+  });
+});
+
+describe("the audit log", () => {
+  const entry = (o: Record<string, unknown>) => ({ seq: "1", recorded_at: "2026-12-20T00:00:00Z", actor: { type: "user", id: ME }, action: "orders.refund.requested", subject: { type: "refund", id: "r1" }, merchant_id: M, source_service: "orders", client_ip: null, details: {}, hash: "h", ...o });
+  it("is narrowed by part, person and merchant, and leads to what an entry is about", async () => {
+    const asked: string[] = [];
+    open("/settings/audit?service=orders", {
+      ...base(),
+      "GET me": me("admin"),
+      "GET users": { users: [{ id: ME, display_name: "Mina" }] },
+      "GET audit": (s: Sent) => {
+        asked.push(s.path);
+        return {
+          entries: [
+            entry({ seq: "4", details: { order_id: ORDER } }),
+            entry({ seq: "3", actor: { type: "service", id: "orders" }, action: "payments.refund.requested", details: { order_id: ORDER, amount_minor: "100" } }),
+            entry({ seq: "2", action: "catalog.product.published", subject: { type: "product", id: "p1" } }),
+            entry({ seq: "1", action: "platform.user.invited", subject: { type: "user", id: "u" }, merchant_id: null, details: { order_id: ORDER } }),
+          ],
+          next_before_seq: null,
+        };
+      },
+    });
+    expect((await screen.findByRole("link", { name: /^Order ?of entry 4$/ })).getAttribute("href")).toBe(`/m/${M}/orders/${ORDER}`);
+    expect(screen.getByRole("link", { name: /^Product ?of entry 2$/ }).getAttribute("href")).toBe(`/m/${M}/catalog/products/p1`);
+    expect(screen.queryByRole("link", { name: /of entry 1$/ })).toBeNull();
+    expect(screen.getByText("Orders service")).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText("Person"), "Mina");
+    await userEvent.selectOptions(screen.getByLabelText("Merchant"), "Shop");
+    await waitFor(() => expect(asked.at(-1)).toContain("merchant_id="));
+    const last = new URLSearchParams(asked.at(-1)?.split("?")[1]);
+    expect(Object.fromEntries(last)).toEqual({ service: "orders", actor_type: "user", actor_id: ME, merchant_id: M, limit: "50" });
   });
 });
 

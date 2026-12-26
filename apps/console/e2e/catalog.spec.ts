@@ -1,7 +1,7 @@
 // The catalog and the store room: a product from its draft to the shop and back, a code that takes
 // something off, and the ledger of what came and went. It leaves no more on sale than it found.
 import { expect, test, type Page } from "@playwright/test";
-import { accessible, at } from "./people";
+import { accessible, at, logged } from "./people";
 
 const SHOP = process.env.SHOP_URL ?? "http://localhost:3001";
 const small = { viewport: { width: 320, height: 700 }, colorScheme: "dark" as const };
@@ -93,6 +93,17 @@ test("a product is made, priced, stocked and sold, and withdrawn", async ({ brow
   await expect(async () => {
     expect((await shopper.goto(address))?.status()).toBe(404);
   }).toPass({ timeout: 60_000 });
+
+  // Each of the three services said who did what.
+  const amina = await at(browser, "amina", "/settings/audit");
+  await expect(amina.getByRole("heading", { name: "Audit log" })).toBeVisible();
+  await fits(amina);
+  await logged(amina, "Nasrin", "pricing.price_list.prices_changed");
+  await logged(amina, "Jamal", "inventory.stock_item.received");
+  await logged(amina, "Jamal", "inventory.stock_item.adjusted");
+  await logged(amina, "Nasrin", "catalog.product.archived");
+  await amina.getByRole("row", { name: "catalog.product.archived" }).first().getByRole("link", { name: /^Product/ }).click();
+  await expect(amina.getByRole("heading", { name: title })).toBeVisible();
 });
 
 test("prices, promotions and categories, on a small dark screen", async ({ browser }) => {
