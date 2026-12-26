@@ -1,6 +1,8 @@
 // The platform's vocabulary (Part 05 §5.4) and the API's error type. The database repeats the rules
 // as CHECK constraints, triggers and RLS; these checks give callers precise errors first.
 
+import { exponent } from "@commerceos/money";
+
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Who is calling, as the edge asserted it after /v1/authn. */
@@ -52,6 +54,15 @@ export const ZONE_EXAMPLES = ["Asia/Dhaka", "Europe/London", "America/New_York",
 
 export function validTimeZone(tz: string): boolean {
   return ZONES.has(tz);
+}
+
+/** Every amount of a merchant is shown and compared in its currency, so one that does not exist breaks them all. */
+export function requireCurrency(field: string, code: string): void {
+  try {
+    exponent(code);
+  } catch {
+    throw new ApiError(422, "invalid_currency", `${field} must be an ISO 4217 currency code`);
+  }
 }
 
 export function requireTimeZone(field: string, tz: string): void {

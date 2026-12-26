@@ -1,7 +1,7 @@
 # platform
 
 Who is who, and what happened. Platform owns tenants, merchants and the provider-account registry,
-users, roles and API keys, and the audit chain every service writes to. The edge asks it who is
+users, roles and API keys, and the audit chain that any service can write to (platform and support do so far). The edge asks it who is
 calling on every request; every other service keeps a replica of the tenancy facts it publishes
 instead of deciding authority on its own; and every action anywhere in CommerceOS becomes an entry
 in a per-tenant, hash-chained log where an edited, removed or inserted entry is detected.
@@ -58,7 +58,9 @@ bodies, minor units as integers or decimal strings, optimistic `version`, RFC 94
 | `GET /v1/authn` | 204 + identity headers; `X-Tenant-Slug` picks the tenant for a person in several | the edge (gateway token) |
 | `POST /v1/invitations/accept` `{token}` + OIDC bearer | binds the identity, activates the user | the edge (gateway token) |
 | `GET`, `PATCH /v1/tenant` | tolerance ceilings, rule approval, retention | any role / tenant admin |
+| `GET /v1/me` | the caller, their tenant and the roles they hold | anyone signed in |
 | `POST`, `GET /v1/merchants`, `GET`, `PATCH /v1/merchants/{id}` | approval thresholds are set by a tenant admin only | tenant admin / any role on it / its admin |
+| `GET /v1/merchants/{id}/members` | who holds a role on it: id, name and roles, no e-mail address | any role on it |
 | `POST`, `GET /v1/merchants/{id}/accounts`, `POST /v1/accounts/{id}/disable` / `enable` | | admin or integrator of the merchant |
 | `POST`, `GET /v1/users`, `POST /v1/users/{id}/invitation`, `POST /v1/users/{id}/disable` | disable revokes every binding | tenant admin |
 | `POST`, `GET /v1/role-bindings`, `POST /v1/role-bindings/{id}/revoke` | | admin over the scope (INV-T-6) |
