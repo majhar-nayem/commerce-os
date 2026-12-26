@@ -675,6 +675,34 @@ describe("access", () => {
     expect((await call("GET", "/v1/storefront/nowhere", {})).status).toBe(401);
   });
 
+  it("a cart that was bought is nobody's current one, and nothing is merged into it", async () => {
+    const who = { customer: uuidv7() };
+    const current = () => call("GET", "/v1/storefront/carts/current", as(who));
+    const { res, headers } = await start(who);
+    expect((await current()).body.id).toBe(res.body.cart_id); // checking out alone does not take it away
+    await pay(headers, res.body);
+    authorise(res.body.id);
+    fakes.script("POST /internal/v1/orders", { status: 503 }, { status: 503 }, { status: 503 });
+    await returned(headers, res.body.id);
+    expect([(await status(res.body.id)).status, (await current()).status]).toEqual(["placing_order", 404]);
+    await sweepUntil(res.body.id, "completed", 12, 100);
+    expect((await current()).status).toBe(404);
+    const guest = await cart({});
+    const m = await call("POST", `/v1/storefront/carts/${guest.id}/merge`, as({ ...who, cart: guest.token as string }));
+    expect(m.status).toBe(200);
+    expect(m.body.id).not.toBe(res.body.cart_id);
+    expect((await current()).body.id).toBe(m.body.id);
+
+    // Nor does a guest who paid and then signs in find it in the bag again.
+    const g = await start({});
+    await pay(g.headers, g.res.body);
+    authorise(g.res.body.id);
+    expect((await returned(g.headers, g.res.body.id)).body.status).toBe("completed");
+    const again = await call("POST", `/v1/storefront/carts/${g.res.body.cart_id}/merge`, { ...as(who), "x-cart-token": g.headers["x-cart-token"] as string });
+    expect([again.status, again.body.code]).toEqual([409, "cart_closed"]);
+    expect((await current()).body.version).toBe(m.body.version);
+  });
+
   it("keeps a guest cart behind its token and merges it into the customer's cart at sign-in", async () => {
     const guest = await cart({}, [[VA, 1]]);
     expect((await call("GET", `/v1/storefront/carts/${guest.id}`, as({}))).status).toBe(404);
