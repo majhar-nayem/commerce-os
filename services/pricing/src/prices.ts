@@ -3,7 +3,7 @@
 // prices can be replaced freely; a published version is frozen (INV-P-6) and is corrected only by a
 // new version that supersedes it. Publishing announces the whole price set on pricing.v1, so the
 // search index can show a price range without asking pricing (CAT-1).
-import { appendOutbox, sqlState, type Meta, type Tx } from "@commerceos/runtime";
+import { appendOutbox, auditRow, sqlState, type AuditEntry, type Meta, type OutboxRow, type Tx } from "@commerceos/runtime";
 import { authorize, MERCHANDISERS } from "./access.js";
 import * as E from "./events.js";
 import { conflict, notFound, unprocessable, type Principal } from "./model.js";
@@ -16,6 +16,12 @@ export const meta = (p: Principal, merchantID: string): Meta => ({
   correlationID: p.correlationID,
   causationID: p.requestID,
 });
+
+/** The audit entry of a console write (WF-15): one each, in its transaction. */
+export const audit = (p: Principal, merchantID: string, e: AuditEntry): OutboxRow => auditRow(E.PRODUCER.source, meta(p, merchantID), p, e);
+
+/** How many of a list's IDs an entry names; it always gives the count as well. */
+const NAMED = 100;
 
 interface ListRow {
   id: string;
@@ -55,7 +61,16 @@ export async function createPriceList(tx: Tx, p: Principal, merchantID: string, 
        VALUES (app_current_tenant(), $1, $2, $3, $4, $5) RETURNING ${LIST_COLUMNS}`,
       [merchantID, b.name, b.currency, b.prices_include_tax, b.priority],
     );
-    return listView(res.rows[0] as ListRow);
+    const l = res.rows[0] as ListRow;
+    await appendOutbox(tx, [
+      audit(p, merchantID, {
+        action: "price_list.created",
+        subjectType: "price_list",
+        subjectID: l.id,
+        details: { currency: l.currency, prices_include_tax: l.prices_include_tax, priority: l.priority },
+      }),
+    ]);
+    return listView(l);
   } catch (err) {
     if (sqlState(err) === "23505") {
       throw conflict("name_taken", "the merchant already has a price list with that name");
@@ -114,10 +129,7 @@ async function insertPrices(tx: Tx, versionID: string, rows: S.SetPrices["prices
 }
 
 async function versionOf(tx: Tx, id: string): Promise<{ v: Version; l: ListRow }> {
-  const v = await findVersion(tx, PRICE_LIST_VERSIONS, id);
-  if (v === undefined) {
-    throw notFound("price-list version");
-  }
+  const v = await mustVersion(tx, id);
   return { v, l: await list(tx, v.parentID) };
 }
 
@@ -133,7 +145,39 @@ export async function createVersion(tx: Tx, p: Principal, listID: string, b: S.C
   );
   const id = (res.rows[0] as { id: string }).id;
   await insertPrices(tx, id, b.prices);
+  await appendOutbox(tx, [
+    audit(p, l.merchant_id, {
+      action: "price_list_version.created",
+      subjectType: "price_list_version",
+      subjectID: id,
+      details: {
+        price_list_id: l.id,
+        currency: l.currency,
+        valid_from: w.from,
+        valid_until: w.until,
+        price_count: b.prices.length,
+        variant_ids: b.prices.slice(0, NAMED).map((r) => r.variant_id),
+      },
+    }),
+  ]);
   return getVersion(tx, p, id);
+}
+
+interface PriceRow {
+  variant_id: string;
+  amount_minor: bigint;
+  compare_at_minor: bigint | null;
+}
+
+/** The variants whose price is new, gone or another one. */
+function differing(was: readonly PriceRow[], now: S.SetPrices["prices"]): string[] {
+  const left = new Map(was.map((r) => [r.variant_id, `${r.amount_minor}/${r.compare_at_minor ?? ""}`]));
+  const changed = now.filter((r) => {
+    const before = left.get(r.variant_id);
+    left.delete(r.variant_id);
+    return before !== `${r.amount_minor}/${r.compare_at_minor ?? ""}`;
+  });
+  return [...changed.map((r) => r.variant_id), ...left.keys()];
 }
 
 export async function setPrices(tx: Tx, p: Principal, versionID: string, b: S.SetPrices) {
@@ -144,8 +188,26 @@ export async function setPrices(tx: Tx, p: Principal, versionID: string, b: S.Se
     throw conflict("not_draft", "a published version is frozen (INV-P-6): create a new version that supersedes it");
   }
   await checkVariants(tx, l.merchant_id, b.prices);
-  await tx.query(`DELETE FROM prices WHERE version_id = $1::uuid`, [v.id]);
+  const was = await tx.query<PriceRow>(`DELETE FROM prices WHERE version_id = $1::uuid RETURNING variant_id::text, amount_minor, compare_at_minor`, [v.id]);
   await insertPrices(tx, v.id, b.prices);
+  const changed = differing(was.rows, b.prices);
+  if (changed.length > 0) {
+    await appendOutbox(tx, [
+      audit(p, l.merchant_id, {
+        action: "price_list_version.prices_set",
+        subjectType: "price_list_version",
+        subjectID: v.id,
+        details: {
+          price_list_id: l.id,
+          currency: l.currency,
+          price_count: b.prices.length,
+          previous_price_count: was.rows.length,
+          changed_count: changed.length,
+          variant_ids: changed.slice(0, NAMED),
+        },
+      }),
+    ]);
+  }
   return getVersion(tx, p, v.id);
 }
 
@@ -264,15 +326,67 @@ export async function changePrices(tx: Tx, p: Principal, listID: string, b: S.Ch
     // In force, it would be chosen for its currency and leave nothing to buy, whatever other lists hold.
     throw unprocessable("no_prices", "a price list in force keeps at least one price");
   }
-  const { prices: _, ...version } = await publishVersion(tx, p, id, base === undefined ? {} : { supersedes_version_id: base.id });
+  const { prices: _, ...version } = await activate(tx, p, l, await mustVersion(tx, id), base?.id);
+  const changes = b.changes.slice(0, NAMED);
+  const was = await tx.query<PriceRow>(`SELECT variant_id::text, amount_minor, compare_at_minor FROM prices WHERE version_id = $1::uuid AND variant_id = ANY($2::uuid[])`, [
+    base?.id ?? null,
+    b.changes.map((c) => c.variant_id),
+  ]);
+  const before = new Map(was.rows.map((r) => [r.variant_id, r]));
+  const struck = b.changes.filter((c) => (c.amount_minor === null ? null : (c.compare_at_minor ?? null)) !== (before.get(c.variant_id)?.compare_at_minor ?? null));
+  await appendOutbox(tx, [
+    audit(p, l.merchant_id, {
+      action: "price_list.prices_changed",
+      subjectType: "price_list",
+      subjectID: l.id,
+      details: {
+        version_id: id,
+        superseded_version_id: base?.id ?? null,
+        currency: l.currency,
+        changed_count: b.changes.length,
+        // Only how many: a hundred of both prices would not fit in an entry. The versions hold them.
+        compare_at_changed_count: struck.length,
+        changes: changes.map((c) => ({ variant_id: c.variant_id, amount_minor: c.amount_minor, previous_minor: before.get(c.variant_id)?.amount_minor ?? null })),
+      },
+    }),
+  ]);
   return { ...version, changed: b.changes.length };
 }
 
 export async function publishVersion(tx: Tx, p: Principal, versionID: string, b: S.Publish) {
   const { v, l } = await versionOf(tx, versionID);
   await authorize(tx, p, l.merchant_id, MERCHANDISERS, "price-list version");
-  const out = await publish(tx, PRICE_LIST_VERSIONS, v, b.supersedes_version_id);
-  const prices = await tx.query<{ variant_id: string; amount_minor: bigint; compare_at_minor: bigint | null }>(
+  const out = await activate(tx, p, l, v, b.supersedes_version_id);
+  await appendOutbox(tx, [
+    audit(p, l.merchant_id, {
+      action: "price_list_version.published",
+      subjectType: "price_list_version",
+      subjectID: v.id,
+      details: {
+        price_list_id: l.id,
+        superseded_version_id: out.superseded_version_id,
+        currency: l.currency,
+        valid_from: v.validFrom,
+        valid_until: v.validUntil,
+        price_count: out.prices.length,
+      },
+    }),
+  ]);
+  return out;
+}
+
+async function mustVersion(tx: Tx, id: string): Promise<Version> {
+  const v = await findVersion(tx, PRICE_LIST_VERSIONS, id);
+  if (v === undefined) {
+    throw notFound("price-list version");
+  }
+  return v;
+}
+
+/** Puts a draft in force and announces its prices; the caller records who asked. */
+async function activate(tx: Tx, p: Principal, l: ListRow, v: Version, supersedes: string | undefined) {
+  const out = await publish(tx, PRICE_LIST_VERSIONS, v, supersedes);
+  const prices = await tx.query<PriceRow>(
     `SELECT variant_id::text, amount_minor, compare_at_minor FROM prices WHERE version_id = $1::uuid ORDER BY variant_id`,
     [v.id],
   );

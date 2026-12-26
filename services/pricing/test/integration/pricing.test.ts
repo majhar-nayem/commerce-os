@@ -6,13 +6,16 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { ProductStatus, ProductUpdatedSchema, VariantStatus } from "@commerceos/contracts/catalog/v1/events";
 import { EnvelopeSchema } from "@commerceos/contracts/events/v1/envelope";
 import { PriceListVersionActivatedSchema } from "@commerceos/contracts/pricing/v1/events";
+import { AuditRecordedSchema } from "@commerceos/contracts/platform/v1/events";
 import { newPool, type Pool } from "@commerceos/runtime";
+import { RequestMethod } from "@nestjs/common";
 import pg from "pg";
 import { pino } from "pino";
 import { v7 as uuidv7 } from "uuid";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig, type Config } from "../../src/config.js";
 import { buildApi } from "../../src/http/app.js";
+import { PriceListController, PromotionController, ShippingController, StoredValueController, TaxController } from "../../src/http/controllers.js";
 import { apply, decode, handleCatalogRecord } from "../../src/replica.js";
 
 const env = (k: string): string => {
@@ -551,5 +554,200 @@ describe("internal routes", () => {
   it("need the service token", async () => {
     expect((await call("POST", "/internal/v1/quotes", { "x-tenant-id": T, "x-caller-service": "checkout" }, cart())).status).toBe(401);
     expect((await call("POST", "/internal/v1/quotes", { ...svc(), authorization: `Bearer ${GATEWAY}` }, cart())).status).toBe(401);
+  });
+});
+
+// WF-15
+
+/** The write routes of a controller, as "POST v1/merchants/:m/price-lists". */
+function writesOf(controller: { prototype: object }): string[] {
+  const base = Reflect.getMetadata("path", controller) as string;
+  return Object.getOwnPropertyNames(controller.prototype).flatMap((name) => {
+    const handler = (controller.prototype as Record<string, unknown>)[name];
+    const method = typeof handler === "function" ? (Reflect.getMetadata("method", handler) as RequestMethod | undefined) : undefined;
+    return method === undefined || method === RequestMethod.GET ? [] : [`${RequestMethod[method]} ${base}/${Reflect.getMetadata("path", handler as object) as string}`];
+  });
+}
+
+describe("every write is on record (WF-15)", () => {
+  const FROM = { "x-client-ip": "203.0.113.9", "x-correlation-id": uuidv7() };
+  const BOT = uuidv7(); // an API key
+  const TYPED = "kingfisher"; // stands in every name, note and code a person types here
+  const used = new Set<string>();
+
+  /** Every audit entry of the tenant, oldest first. */
+  async function entries() {
+    const r = await admin.query<{ payload: Buffer }>(`SELECT payload FROM outbox_events WHERE tenant_id = $1 AND topic = 'platform.audit.v1' ORDER BY id`, [T]);
+    return r.rows.map((x) => {
+      const env = fromBinary(EnvelopeSchema, x.payload);
+      const rec = fromBinary(AuditRecordedSchema, env.data);
+      return { ...rec, merchant: env.merchantId, correlation: env.correlationId, details: JSON.parse(rec.detailsJson) as Record<string, unknown> };
+    });
+  }
+
+  const send = (route: string, id: string, body: object | undefined, who: string, extra: Record<string, string> = {}, type = "user") => {
+    const [method, path] = route.split(" ") as [Method, string];
+    return call(method, `/${path.replace(/:\w+/, id)}`, { ...as(who), "x-principal-type": type, ...FROM, ...extra }, body);
+  };
+
+  /** Sends one write and expects its one entry, whose subject is what the answer (or the path) names. */
+  async function write(route: string, id: string, body: object | undefined, action: string, details: object, o: { who?: string; type?: string; subject?: string; extra?: Record<string, string> } = {}): Promise<Res["body"]> {
+    const before = (await entries()).length;
+    const who = o.who ?? MERCH;
+    const r = await send(route, id, body, who, o.extra, o.type);
+    expect(r.status, `${route}: ${JSON.stringify(r.body)}`).toBeLessThan(300);
+    const made = (await entries()).slice(before);
+    expect(made.map((e) => e.action)).toEqual([`pricing.${action}`]);
+    expect(made[0]).toMatchObject({
+      actorType: o.type ?? "user",
+      actorId: who,
+      subjectType: action.split(".")[0],
+      subjectId: o.subject ?? r.body.id,
+      merchant: M,
+      clientIp: FROM["x-client-ip"],
+      correlation: FROM["x-correlation-id"],
+      details,
+    });
+    used.add(route);
+    return r.body;
+  }
+  /** Nothing changes, so nothing is recorded. */
+  async function silent(status: number, fn: () => Promise<Res>): Promise<void> {
+    const before = (await entries()).length;
+    const r = await fn();
+    expect(r.status, JSON.stringify(r.body)).toBe(status);
+    expect((await entries()).length).toBe(before);
+  }
+
+  it("each once, naming who, what and from where, and nothing anybody typed", async () => {
+    const start = (await entries()).length;
+    await admin.query(
+      `INSERT INTO replica_role_bindings (tenant_id, id, principal_type, principal_id, role, merchant_id, source_version, source_event_id) VALUES ($1, $2, 'api_key', $3, 'merchandiser', $4, 1, $5)`,
+      [T, uuidv7(), BOT, M, uuidv7()],
+    );
+    const many = Array.from({ length: 120 }, () => uuidv7());
+    await admin.query(
+      `INSERT INTO catalog_variants (tenant_id, id, product_id, merchant_id, sku, tax_class, status) SELECT $1, v, $2, $3, 'MANY-' || v, 'standard', 'active' FROM unnest($4::uuid[]) AS v`,
+      [T, PRODUCT, M, many],
+    );
+    const TOP = "9".repeat(18);
+
+    // Price lists.
+    const key = { "idempotency-key": uuidv7() };
+    const newList = { name: `${TYPED} list`, currency: "GBP", prices_include_tax: true, priority: 3 };
+    const l = await write("POST v1/merchants/:m/price-lists", M, newList, "price_list.created", { currency: "GBP", prices_include_tax: true, priority: 3 }, { extra: key });
+    await silent(201, () => send("POST v1/merchants/:m/price-lists", M, newList, MERCH, key)); // a replay
+    await silent(403, () => send("POST v1/merchants/:m/price-lists", M, { ...newList, name: "x" }, VIEWER));
+    await silent(409, () => send("POST v1/merchants/:m/price-lists", M, newList, MERCH)); // the name is taken
+    const v = await write(
+      "POST v1/price-lists/:id/versions",
+      l.id,
+      { valid_from: "2026-01-01T00:00:00Z", prices: many.map((variant_id) => ({ variant_id, amount_minor: TOP })) },
+      "price_list_version.created",
+      { price_list_id: l.id, currency: "GBP", price_count: 120, variant_ids: many.slice(0, 100), valid_from: "2026-01-01T00:00:00.000Z", valid_until: null },
+    );
+    const prices = { prices: [{ variant_id: VA, amount_minor: "100" }, ...many.slice(1).map((variant_id) => ({ variant_id, amount_minor: TOP }))] };
+    await write("PUT v1/price-list-versions/:id/prices", v.id, prices, "price_list_version.prices_set", { price_count: 120, previous_price_count: 120, changed_count: 2, variant_ids: [VA, many[0]] });
+    await silent(200, () => send("PUT v1/price-list-versions/:id/prices", v.id, prices, MERCH)); // the same prices again
+    await write("POST v1/price-list-versions/:id/publish", v.id, {}, "price_list_version.published", { price_list_id: l.id, price_count: 120, superseded_version_id: null });
+    await silent(409, () => send("POST v1/price-list-versions/:id/publish", v.id, {}, MERCH));
+    const changes = [{ variant_id: VA, amount_minor: "90" }, { variant_id: VB, amount_minor: "50" }, ...many.slice(1).map((variant_id) => ({ variant_id, amount_minor: `${TOP.slice(1)}8` }))];
+    const changed = await write("POST v1/price-lists/:id/changes", l.id, { base_version_id: v.id, changes }, "price_list.prices_changed", { superseded_version_id: v.id, currency: "GBP", changed_count: 121, compare_at_changed_count: 0 }, { subject: l.id, who: BOT, type: "api_key" });
+    const said = (await entries()).at(-1)?.details as { version_id: string; changes: object[] };
+    expect(said.version_id).toBe(changed.id);
+    expect(said.changes).toHaveLength(100);
+    expect(said.changes.slice(0, 3)).toEqual([
+      { variant_id: VA, amount_minor: "90", previous_minor: "100" },
+      { variant_id: VB, amount_minor: "50", previous_minor: null },
+      { variant_id: many[1], amount_minor: `${TOP.slice(1)}8`, previous_minor: TOP },
+    ]);
+    await silent(409, () => send("POST v1/price-lists/:id/changes", l.id, { base_version_id: v.id, changes }, MERCH));
+    const struck = { base_version_id: changed.id, changes: [{ variant_id: VA, amount_minor: "90", compare_at_minor: "120" }] };
+    await write("POST v1/price-lists/:id/changes", l.id, struck, "price_list.prices_changed", { changed_count: 1, compare_at_changed_count: 1 }, { subject: l.id });
+
+    // Tax.
+    const region = await write("POST v1/merchants/:m/tax-regions", M, { country: "GB", rounding_level: "line" }, "tax_region.created", { country: "GB", subdivision: "", rounding_level: "line", rounding_mode: "half_up" });
+    const rounding = { rounding_level: "order", rounding_mode: "half_up" };
+    await write("PATCH v1/tax-regions/:id", region.id, rounding, "tax_region.rounding_changed", { ...rounding, previous_rounding_level: "line", previous_rounding_mode: "half_up" });
+    await silent(200, () => send("PATCH v1/tax-regions/:id", region.id, rounding, MERCH));
+    const rates = [{ tax_class: "standard", rate: "0.2" }];
+    const tv = await write("POST v1/tax-regions/:id/versions", region.id, { source_note: `${TYPED} told me`, rates }, "tax_rule_version.created", { tax_region_id: region.id, rates });
+    await write("POST v1/tax-rule-versions/:id/publish", tv.id, {}, "tax_rule_version.published", { tax_region_id: region.id, superseded_version_id: null, rates });
+
+    // Shipping.
+    const zone = await write("POST v1/merchants/:m/shipping-zones", M, { name: `${TYPED} zone`, countries: ["GB", "IE"] }, "shipping_zone.created", { countries: ["GB", "IE"] });
+    const sr = await write("POST v1/shipping-zones/:id/rates", zone.id, { name: `${TYPED} post`, currency: "GBP", amount_minor: "350" }, "shipping_rate.created", { zone_id: zone.id, currency: "GBP", amount_minor: "350" });
+    await write("POST v1/shipping-rates/:id/retire", sr.id, undefined, "shipping_rate.retired", { zone_id: zone.id, amount_minor: "350" });
+    await silent(200, () => send("POST v1/shipping-rates/:id/retire", sr.id, undefined, MERCH));
+
+    // Promotions.
+    const promo = await write("POST v1/merchants/:m/promotions", M, { name: `${TYPED} sale`, stacking_class: "exclusive", total_usage_limit: 5 }, "promotion.created", { stacking_class: "exclusive", priority: 0, total_usage_limit: 5, per_customer_limit: null });
+    const offer = { kind: "percent_off", scope: "order", percent: "0.25" };
+    const pv = await write("POST v1/promotions/:id/versions", promo.id, { ...offer, conditions: { eligibility: { signed_in: true } } }, "promotion_version.created", { promotion_id: promo.id, ...offer, conditions: ["eligibility"] });
+    await write("POST v1/promotion-versions/:id/publish", pv.id, {}, "promotion_version.published", { promotion_id: promo.id, ...offer, superseded_version_id: null });
+    const code = await write("POST v1/promotions/:id/codes", promo.id, { code: `${TYPED}-10`, single_use: true }, "promotion_code.created", { promotion_id: promo.id, single_use: true });
+    await silent(409, () => send("POST v1/promotions/:id/codes", promo.id, { code: `${TYPED}-10` }, MERCH));
+    const off = await write("POST v1/promotion-codes/:id/disable", code.id, undefined, "promotion_code.disabled", { promotion_id: promo.id, single_use: true });
+    expect(off).toEqual({ id: code.id, code: `${TYPED}-10`, single_use: true, status: "disabled", promotion_id: promo.id });
+    await silent(200, () => send("POST v1/promotion-codes/:id/disable", code.id, undefined, MERCH));
+    await write("POST v1/promotion-versions/:id/retire", pv.id, undefined, "promotion_version.retired", { promotion_id: promo.id });
+    await silent(409, () => send("POST v1/promotion-versions/:id/retire", pv.id, undefined, MERCH));
+
+    // Gift cards.
+    const gift = { "idempotency-key": uuidv7() };
+    const card = await write("POST v1/merchants/:m/gift-cards", M, { currency: "GBP", amount_minor: "2500" }, "gift_card.issued", { amount_minor: "2500", currency: "GBP", expires_at: null }, { who: ADMIN, extra: gift });
+    await silent(201, () => send("POST v1/merchants/:m/gift-cards", M, { currency: "GBP", amount_minor: "2500" }, ADMIN, gift));
+
+    const all = (await entries()).slice(start);
+    expect(JSON.stringify(all.map((e) => ({ ...e, $unknown: undefined }))).toLowerCase()).not.toContain(TYPED);
+    const last = all.at(-1)?.detailsJson ?? "";
+    expect(card.code).toBeTruthy();
+    expect(last).not.toContain(card.code);
+    expect(Object.keys(JSON.parse(last) as object).sort()).toEqual(["amount_minor", "currency", "expires_at"]); // nor its last four
+    // A write route added without a line above fails here.
+    expect([...used].sort()).toEqual([PriceListController, TaxController, ShippingController, PromotionController, StoredValueController].flatMap(writesOf).sort());
+  });
+
+  it("not what other services ask for a shopper", async () => {
+    await silent(200, () => internal("POST", `/internal/v1/merchants/${M}/store-credit`, { customer_id: CUSTOMER, currency: "GBP", amount_minor: "5", source_kind: "support", source_id: "audit-1" }));
+    const checkout = uuidv7();
+    let quote = "";
+    await silent(201, async () => {
+      const q = await internal("POST", "/internal/v1/quotes", cart({ checkout_id: checkout }));
+      quote = q.body.id;
+      return q;
+    });
+    await silent(200, () => internal("POST", `/internal/v1/checkouts/${checkout}/reserve`, { quote_id: quote }));
+    await silent(200, () => internal("POST", `/internal/v1/checkouts/${checkout}/release`));
+  });
+
+  it("believes an address only from the gateway", async () => {
+    const open = await buildApi({ pool, cfg: { ...cfg, gatewayToken: "" }, log, ready: async () => undefined });
+    try {
+      const r = await open.inject({ method: "POST", url: `/v1/merchants/${M}/shipping-zones`, headers: { ...as(MERCH), ...FROM }, payload: { name: "Direct", countries: ["FR"] } });
+      expect(r.statusCode).toBe(201);
+      expect((await entries()).at(-1)).toMatchObject({ action: "pricing.shipping_zone.created", clientIp: "" });
+    } finally {
+      await open.close();
+    }
+  });
+
+  it("does nothing it cannot record", async () => {
+    const promo = await send("POST v1/merchants/:m/promotions", M, { name: "Unrecorded", stacking_class: "exclusive" }, MERCH);
+    const draft = await send("POST v1/promotions/:id/versions", promo.body.id, { kind: "free_shipping", scope: "shipping" }, MERCH);
+    const accounts = async () => (await admin.query(`SELECT count(*)::int AS n FROM stored_value_accounts`)).rows[0].n as number;
+    const before = await accounts();
+    await admin.query(`CREATE FUNCTION refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit'; END $$`);
+    await admin.query(`CREATE TRIGGER refuse_audit BEFORE INSERT ON outbox_events FOR EACH ROW WHEN (NEW.topic = 'platform.audit.v1') EXECUTE FUNCTION refuse_audit()`);
+    try {
+      expect((await send("POST v1/merchants/:m/price-lists", M, { name: "Unrecorded", currency: "GBP", prices_include_tax: false }, MERCH)).status).toBe(500);
+      expect((await send("POST v1/promotion-versions/:id/publish", draft.body.id, {}, MERCH)).status).toBe(500);
+      expect((await send("POST v1/merchants/:m/gift-cards", M, { currency: "GBP", amount_minor: "1" }, ADMIN, { "idempotency-key": uuidv7() })).status).toBe(500);
+    } finally {
+      await admin.query(`DROP FUNCTION refuse_audit() CASCADE`);
+    }
+    expect((await admin.query(`SELECT 1 FROM price_lists WHERE name = 'Unrecorded'`)).rowCount).toBe(0);
+    expect((await admin.query(`SELECT status FROM promotion_versions WHERE id = $1`, [draft.body.id])).rows).toEqual([{ status: "draft" }]);
+    expect(await accounts()).toBe(before);
   });
 });
