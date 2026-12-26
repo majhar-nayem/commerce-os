@@ -27,13 +27,13 @@ export interface Version {
 }
 
 export interface Window {
-  valid_from: string;
+  valid_from?: string | undefined;
   valid_until?: string | null | undefined;
 }
 
 /** The window as a tstzrange literal's bounds; until must come after from. */
 export function bounds(w: Window): { from: Date; until: Date | null } {
-  const from = new Date(w.valid_from);
+  const from = w.valid_from === undefined ? new Date() : new Date(w.valid_from);
   const until = w.valid_until === undefined || w.valid_until === null ? null : new Date(w.valid_until);
   if (until !== null && until <= from) {
     throw unprocessable("invalid_window", "valid_until must be after valid_from");

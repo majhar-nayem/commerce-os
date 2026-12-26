@@ -70,11 +70,13 @@ role reads, no role → 404). Creates and publishes accept `Idempotency-Key`; is
 
 | | |
 |---|---|
-| `POST/GET /v1/merchants/{m}/price-lists`, `GET /v1/price-lists/{id}` | price lists |
+| `POST/GET /v1/merchants/{m}/price-lists`, `GET /v1/price-lists/{id}` | price lists; one shows its latest 100 versions |
 | `POST /v1/price-lists/{id}/versions`, `GET/PUT …/price-list-versions/{id}[/prices]`, `POST …/publish` | versions, draft prices, publish `{supersedes_version_id?}` |
+| `GET /v1/price-lists/{id}/prices?product_id&sku&unpriced&after&limit` | what each variant costs now, or that it has no price; by SKU, with the version in force and the `upcoming` one |
+| `POST /v1/price-lists/{id}/changes` | change some prices at once: `{base_version_id, changes: [{variant_id, amount_minor \| null, compare_at_minor?}]}` makes a new version with the rest as they were, in force until the old one would have ended. `409 version_conflict` with `current_version_id` when another version took over since. A version that was scheduled before still begins as it was written |
 | `POST/GET /v1/merchants/{m}/tax-regions`, `GET/PATCH /v1/tax-regions/{id}`, `POST …/versions`, `POST /v1/tax-rule-versions/{id}/publish` | tax |
 | `POST/GET /v1/merchants/{m}/shipping-zones`, `POST /v1/shipping-zones/{id}/rates`, `POST /v1/shipping-rates/{id}/retire` | shipping |
-| `POST/GET /v1/merchants/{m}/promotions`, `POST /v1/promotions/{id}/versions\|codes`, `POST /v1/promotion-versions/{id}/publish\|retire`, `POST /v1/promotion-codes/{id}/disable` | promotions |
+| `POST/GET /v1/merchants/{m}/promotions` (each with what it gives now, `in_force`, and whether it needs no code, `automatic`), `POST /v1/promotions/{id}/versions\|codes`, `POST /v1/promotion-versions/{id}/publish\|retire`, `POST /v1/promotion-codes/{id}/disable` | promotions |
 | `GET /v1/promotions/{id}/codes?after=` | a promotion's codes, 200 a page (merchandisers) |
 | `POST /v1/merchants/{m}/gift-cards`, `GET /v1/stored-value/{id}` | gift cards (admins) |
 
