@@ -66,3 +66,18 @@ const settings = (await api("/v1/tenant")).body;
 if (settings.tolerance_ceiling_abs_minor === "0") {
   await api("/v1/tenant", { method: "PATCH", body: { version: settings.version, tolerance_ceiling_abs_minor: "1000" } });
 }
+
+/** Somebody of the demo, in the tenant and with a role over one merchant. */
+export async function person(name, role, merchant_id) {
+  let user = (await api("/v1/users")).body.users.find((u) => u.email === `${name}@demo.test`);
+  if (!user) {
+    user = (await api("/v1/users", { method: "POST", body: { email: `${name}@demo.test`, display_name: `${name[0].toUpperCase()}${name.slice(1)} Demo` } })).body.user;
+  }
+  if (user.status === "invited") {
+    // A new link each time: one from an interrupted run was shown once, and is gone.
+    const { invitation } = (await api(`/v1/users/${user.id}/invitation`, { method: "POST", body: {} })).body;
+    await send(`${EDGE}/v1/invitations/accept`, { method: "POST", token: await token(name), body: { token: invitation.token } });
+  }
+  await api("/v1/role-bindings", { method: "POST", ok: [409], body: { principal_type: "user", principal_id: user.id, role, merchant_id } });
+  return user.id;
+}

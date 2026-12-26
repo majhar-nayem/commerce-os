@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { rename, writeFile } from "node:fs/promises";
 import { api, me, until } from "./api.mjs";
+import { help } from "./help.mjs";
 import { CATEGORIES, GOODS, priceOf, stockOf, variantsOf } from "./goods.mjs";
 
 const HANDLE = "taant-ghar";
@@ -118,6 +119,8 @@ export async function shop() {
     const draft = await until("recon to take the rules", () => post(`/v1/scopes/${scope.id}/rule-sets`, { name: "Own orders captures and payouts", definition: RULES }), 30);
     await post(`/v1/rule-set-versions/${draft.id}/activate`, {});
   }
+
+  await help(merchant.id);
 
   // Found by search with its price: every event has been through.
   await until("every product to be found with its price", async () => {

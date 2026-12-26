@@ -1,7 +1,7 @@
 # A shop and its books on one machine: selling (catalog, pricing, inventory, checkout, orders,
-# payments), reconciliation (ingestion, recon, exceptions), letters to shoppers (dispatcher), platform,
-# the edge, the storefront and the console, with what they need. For trying it out and for end-to-end tests, not for production: one
-# broker, one database server, plain HTTP on localhost, a payment sandbox. Start it with ./up.sh.
+# payments), helping shoppers (support), reconciliation (ingestion, recon, exceptions), letters to
+# shoppers (dispatcher), platform, the edge, the storefront and the console, with what they need. For
+# trying it out and for end-to-end tests, not for production: one broker, one database server, plain HTTP on localhost, a payment sandbox. Start it with ./up.sh.
 name: commerceos
 
 x-service: &service
@@ -50,6 +50,7 @@ services:
       ORDERS_DATABASE_PASSWORD: ${ORDERS_DATABASE_PASSWORD}
       PAYMENTS_DATABASE_PASSWORD: ${PAYMENTS_DATABASE_PASSWORD}
       DISPATCHER_DATABASE_PASSWORD: ${DISPATCHER_DATABASE_PASSWORD}
+      SUPPORT_DATABASE_PASSWORD: ${SUPPORT_DATABASE_PASSWORD}
     volumes:
       - ../../db:/db:ro
       - ./databases.sh:/databases.sh:ro
@@ -221,6 +222,12 @@ services:
     environment:
       TENANCY_REPLICA_SERVICE: dispatcher
       TENANCY_REPLICA_DATABASE_URL: postgres://dispatcher_maint:${DISPATCHER_DATABASE_PASSWORD}@postgres:5432/dispatcher
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  support-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: support
+      TENANCY_REPLICA_DATABASE_URL: postgres://support_maint:${SUPPORT_DATABASE_PASSWORD}@postgres:5432/support
       TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
 
   ingestion:
@@ -399,6 +406,29 @@ services:
       DISPATCHER_SMTP_PLAIN: "true"
     depends_on: *stores
 
+  # Its answers are recorded and shown, not mailed: it has no mail provider but a sandbox yet.
+  support:
+    <<: *service
+    image: commerceos/support:compose
+    build: { context: ../.., dockerfile: services/support/Dockerfile }
+    environment:
+      SUPPORT_DATABASE_URL: postgres://support_app:${SUPPORT_DATABASE_PASSWORD}@postgres:5432/support
+      SUPPORT_MAINT_DATABASE_URL: postgres://support_maint:${SUPPORT_DATABASE_PASSWORD}@postgres:5432/support
+      SUPPORT_KAFKA_BROKERS: kafka:9092
+      SUPPORT_GATEWAY_TOKEN: ${SUPPORT_GATEWAY_TOKEN}
+      SUPPORT_SERVICE_TOKEN: ${SUPPORT_SERVICE_TOKEN}
+      SUPPORT_ORDERS_URL: http://orders:8080
+      SUPPORT_ORDERS_TOKEN: ${ORDERS_SERVICE_TOKEN}
+      SUPPORT_PAYMENTS_URL: http://payments:8080
+      SUPPORT_PAYMENTS_TOKEN: ${PAYMENTS_SERVICE_TOKEN}
+      SUPPORT_EXCEPTIONS_URL: http://exceptions:8080
+      SUPPORT_EXCEPTIONS_TOKEN: ${EXCEPTIONS_GATEWAY_TOKEN} # read as the person who looks
+      SUPPORT_PII_KEYS: k1=${SUPPORT_PII_KEY}
+      SUPPORT_LOOKUP_KEY: ${SUPPORT_LOOKUP_KEY}
+      SUPPORT_MAIL_DOMAIN: taant-ghar.example
+      SUPPORT_MAIL_PORT: 0
+    depends_on: *stores
+
   # Takes every letter and sends none on: they are read at http://localhost:8025.
   mail:
     <<: *service
@@ -454,6 +484,8 @@ services:
       EDGE_ORDERS_GATEWAY_TOKEN: ${ORDERS_GATEWAY_TOKEN}
       EDGE_DISPATCHER_URL: http://dispatcher:8080
       EDGE_DISPATCHER_GATEWAY_TOKEN: ${DISPATCHER_GATEWAY_TOKEN}
+      EDGE_SUPPORT_URL: http://support:8080
+      EDGE_SUPPORT_GATEWAY_TOKEN: ${SUPPORT_GATEWAY_TOKEN}
     ports: ["127.0.0.1:3000:8080"]
     depends_on:
       redis: { condition: service_healthy }
@@ -490,7 +522,7 @@ services:
       SANDBOX_WEBHOOK_SECRET: ${SANDBOX_WEBHOOK_SECRET}
       PAYMENTS_ACCOUNTS_FILE: /accounts/accounts.json
     volumes: [./seed:/seed:ro, accounts:/accounts]
-    depends_on: [edge, platform, ingestion, recon, exceptions, catalog, pricing, inventory, dispatcher]
+    depends_on: [edge, platform, ingestion, recon, exceptions, catalog, pricing, inventory, dispatcher, support]
 
 networks:
   # Nothing in here reaches the internet, or is reached from outside but through a published port.
