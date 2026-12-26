@@ -235,9 +235,11 @@ func (s *Service) ConfirmPickup(ctx context.Context, tenantID string, p Principa
 			return conflict("not_held", "the order does not wait for this decision")
 		}
 		decided = true
-		_, err = tx.Exec(ctx, `UPDATE orders_seen SET method = 'pickup', method_set_by = $3, last_error_code = NULL, attempts = 0,
-			       next_attempt_at = now() + $4::interval WHERE tenant_id = $1 AND order_id = $2::uuid`, tx.TenantID, id, p.ID, claimFor.String())
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE orders_seen SET method = 'pickup', method_set_by = $3, last_error_code = NULL, attempts = 0,
+			       next_attempt_at = now() + $4::interval WHERE tenant_id = $1 AND order_id = $2::uuid`, tx.TenantID, id, p.ID, claimFor.String()); err != nil {
+			return err
+		}
+		return audit(ctx, tx, p, o.MerchantID, "order.pickup_confirmed", "order", id, map[string]any{"held_for": o.problem})
 	}); err != nil {
 		return d, err
 	}

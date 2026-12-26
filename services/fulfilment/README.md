@@ -62,6 +62,7 @@ nobody has a role here, and no order can be planned.
 | Personal data | no address, name or carrier text in any row, event, log line or error; labels and webhook bodies are sealed (AES-256-GCM, bound to tenant and object) |
 | Tenants and merchants | forced RLS; another tenant's or merchant's ID answers 404 |
 | Goods move on a person's decision | API keys and agents may only read |
+| Every write is on record (WF-15) | each write of the console leaves one audit entry in its own transaction: `order.pickup_confirmed`, `shipment.packed`, `.void_requested`, `.ship_requested`, `pickup.made_ready`, `.collect_requested`, `carrier_account.connected`, `.status_changed`. A request to void, ship or collect is recorded when it is accepted; how it ended is on the parcel or pickup. A refused or repeated request leaves none, nor does a wrong collection code, a carrier's webhook or the worker. No entry has an address, a code or a secret's reference. Opening a label shows an address, so each look is on record too: `shipment.label_opened` |
 
 ## API
 

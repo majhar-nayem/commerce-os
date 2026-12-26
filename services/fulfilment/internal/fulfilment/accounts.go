@@ -60,10 +60,13 @@ func (s *Service) ConnectCarrier(ctx context.Context, tenantID string, p Princip
 					return "", invalid("a reference names no secret of this merchant")
 				}
 			}
-			err = tx.QueryRow(ctx, `INSERT INTO carrier_accounts (tenant_id, merchant_id, carrier, mode, credentials_ref, webhook_secret_ref)
+			if err := tx.QueryRow(ctx, `INSERT INTO carrier_accounts (tenant_id, merchant_id, carrier, mode, credentials_ref, webhook_secret_ref)
 				VALUES ($1, $2, $3, $4, $5, nullif($6, '')) RETURNING id::text`, tx.TenantID, merchantID, in.Carrier, in.Mode, in.CredentialsRef,
-				in.WebhookSecretRef).Scan(&id)
-			return id, err
+				in.WebhookSecretRef).Scan(&id); err != nil {
+				return "", err
+			}
+			return id, audit(ctx, tx, p, merchantID, "carrier_account.connected", "carrier_account", id,
+				map[string]any{"carrier": in.Carrier, "mode": in.Mode, "webhooks": in.WebhookSecretRef != ""})
 		})
 		if err != nil {
 			return err
@@ -119,12 +122,20 @@ func (s *Service) SetCarrierStatus(ctx context.Context, tenantID string, p Princ
 		if err := authorize(ctx, tx, p, merchants[0], "carrier account", admins); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `UPDATE carrier_accounts SET status = $3 WHERE tenant_id = $1 AND id = $2::uuid RETURNING `+accountCols, tx.TenantID, id, status)
+		rows, err := tx.Query(ctx, `UPDATE carrier_accounts SET status = $3 WHERE tenant_id = $1 AND id = $2::uuid RETURNING `+accountCols+`, old.status`,
+			tx.TenantID, id, status)
 		if err != nil {
 			return err
 		}
-		a, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[CarrierAccount])
-		return err
+		changed, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[struct {
+			CarrierAccount
+			Was string
+		}])
+		if a = changed.CarrierAccount; err != nil || changed.Was == a.Status {
+			return err
+		}
+		return audit(ctx, tx, p, merchants[0], "carrier_account.status_changed", "carrier_account", a.ID,
+			map[string]any{"status": a.Status, "previous_status": changed.Was})
 	})
 	return a, err
 }

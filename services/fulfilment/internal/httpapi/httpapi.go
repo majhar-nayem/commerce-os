@@ -28,6 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/fulfilment/internal/fulfilment"
 	"github.com/majhar-nayem/commerce-os/services/fulfilment/internal/store"
 )
@@ -189,7 +190,10 @@ func (a *API) console(h handler) http.Handler {
 			problem(w, http.StatusUnauthorized, "unauthenticated", "missing or malformed principal headers")
 			return
 		}
-		c.principal = fulfilment.Principal{Type: typ, ID: id}
+		c.principal = fulfilment.Principal{Type: typ, ID: id, CorrelationID: c.correlationID}
+		if a.GatewayToken != "" { // only the gateway can say where a request came from
+			c.principal.ClientIP = outbox.AuditIP(r.Header.Get("X-Client-Ip"))
+		}
 		h(w, r, c)
 	})
 }
