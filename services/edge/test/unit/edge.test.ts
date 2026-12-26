@@ -100,7 +100,7 @@ describe("shops", () => {
 describe("what one shopper may do in a minute", () => {
   it("counts each address and kind apart, and starts again", () => {
     let now = 0;
-    const l = new Limits({ starts: 2, asks: 3 }, () => now);
+    const l = new Limits({ starts: 2, asks: 3, signs: 1 }, () => now);
     for (let i = 0; i < 2; i++) l.take("starts", "203.0.113.7");
     expect(() => l.take("starts", "::ffff:203.0.113.7")).toThrow(expect.objectContaining({ status: 429 }));
     l.take("asks", "203.0.113.7");
@@ -108,8 +108,17 @@ describe("what one shopper may do in a minute", () => {
     now = 60_000;
     l.take("starts", "203.0.113.7");
   });
+  it("shoppers nobody names sign in from one allowance, and do the rest freely", () => {
+    const l = new Limits({ starts: 1, asks: 1, signs: 1 }, () => 0);
+    for (let i = 0; i < 10; i++) {
+      l.take("signs", undefined);
+      l.take("asks", undefined);
+    }
+    expect(() => l.take("signs", undefined)).toThrow(expect.objectContaining({ status: 429 }));
+    l.take("signs", "203.0.113.7");
+  });
   it("with more addresses than it remembers, the new ones share one allowance", () => {
-    const l = new Limits({ starts: 2, asks: 2 }, () => 0, 1);
+    const l = new Limits({ starts: 2, asks: 2, signs: 1 }, () => 0, 1);
     for (const a of ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.1"]) l.take("starts", a);
     expect(() => l.take("starts", "203.0.113.4")).toThrow();
   });

@@ -290,7 +290,7 @@ export async function buildApp(d: AppDeps) {
 
   /**
    * Whom a request counts against. Every shopper of a storefront comes from its one address, so one
-   * that has the token says whose request it is; when it does not say, it limits its shoppers itself.
+   * that has the token says whose request it is. When it does not say, only signing in is limited here.
    */
   const shopperOf = (req: FastifyRequest): string | undefined => {
     if (!vouched(req.headers["x-storefront-token"], cfg.storefrontToken)) {
@@ -307,17 +307,18 @@ export async function buildApp(d: AppDeps) {
 
   async function serveShopper(route: ShopRoute, req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
     const correlationID = correlate(req, reply);
-    const shopper = route.limit === undefined ? undefined : shopperOf(req);
-    if (route.limit !== undefined && shopper !== undefined) {
-      limits.take(route.limit, shopper);
+    if (route.limit !== undefined) {
+      limits.take(route.limit, shopperOf(req));
     }
     const shop = await shops.of(req.headers["x-shop"], correlationID);
+    const session = route.customer === true ? req.headers["x-customer-token"] : undefined;
+    const customerID = session === undefined || session === "" ? undefined : await forwarder.customer(cfg.platform, shop, String(session), correlationID);
     const sent = bodyOf(req);
     return relay(route.service, req, reply, {
       path: pathOf((route.to ?? route.path).replace(":merchant", shop.merchantID), req) + (route.merchant === "query" ? withMerchant(queryOf(req), shop.merchantID) : queryOf(req)),
       body: route.merchant === "body" && sent !== undefined ? bodyWithMerchant(await readBody(sent, MAX_SHOP_BODY, 10_000), shop.merchantID) : sent,
       correlationID,
-      caller: { shopOf: shop.tenantID },
+      caller: { shopOf: shop.tenantID, customerID },
       maxBody: MAX_SHOP_BODY,
       bodyMs: 10_000,
       timeoutMs: 60_000, // paying waits for the provider

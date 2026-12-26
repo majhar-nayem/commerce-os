@@ -18,9 +18,10 @@ export interface Identity {
   id: string;
 }
 
-/** Somebody in a shop, not signed in: only whose shop it is. */
+/** Somebody in a shop: whose shop it is, and which customer they are when they signed in there. */
 export interface Visitor {
   shopOf: string;
+  customerID?: string | undefined;
 }
 
 /** An answer from platform that says no: passed on as it is. */
@@ -109,6 +110,32 @@ export class Forwarder {
     return shop;
   }
 
+  /** Whose session a shopper shows. Asked on every request, so that one that was ended is over at once. */
+  async customer(platform: Upstream, shop: Shop, token: string, correlationID: string): Promise<string> {
+    if (!/^[\x21-\x7e]{1,100}$/.test(token)) {
+      throw sessionOver();
+    }
+    let res: Dispatcher.ResponseData;
+    try {
+      res = await request(`${platform.url}/v1/storefront/authn?merchant_id=${shop.merchantID}`, {
+        dispatcher: this.agent,
+        headersTimeout: 10_000,
+        headers: { "x-gateway-token": platform.gatewayToken, "x-tenant-id": shop.tenantID, "x-customer-token": token, "x-correlation-id": correlationID },
+      });
+      await res.body.dump();
+    } catch (err) {
+      throw new Problem(503, "platform_unavailable", "the service that knows the customers did not answer", { cause: err });
+    }
+    if (res.statusCode === 401) {
+      throw sessionOver();
+    }
+    const id = String(res.headers["x-customer-id"]);
+    if (res.statusCode !== 204 || !UUID.test(id)) {
+      throw new Problem(503, "platform_unavailable", "the service that knows the customers could not say", { cause: new Error(`authn answered ${res.statusCode}`) });
+    }
+    return id;
+  }
+
   async forward(up: Upstream, o: Outgoing): Promise<{ status: number; headers: Record<string, string>; body: Readable }> {
     const headers: Record<string, string> = {
       "x-gateway-token": up.gatewayToken,
@@ -126,6 +153,9 @@ export class Forwarder {
       headers.authorization = `Bearer ${o.caller.token}`;
     } else if ("shopOf" in o.caller) {
       headers["x-tenant-id"] = o.caller.shopOf;
+      if (o.caller.customerID !== undefined) {
+        headers["x-customer-id"] = o.caller.customerID;
+      }
     } else {
       headers["x-tenant-id"] = o.caller.tenantID;
       headers["x-principal-type"] = o.caller.type;
@@ -174,6 +204,7 @@ export async function readBody(body: Readable, max: number, ms: number): Promise
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const sessionOver = (): Problem => new Problem(401, "session_over", "sign in again");
 const tooLarge = (): Problem => new Problem(413, "body_too_large", "the request body is too large");
 
 /** Counts what passes, as a chunked body does not say its length, and gives it so long to arrive. */

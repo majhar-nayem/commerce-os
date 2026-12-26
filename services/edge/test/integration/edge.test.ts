@@ -19,6 +19,8 @@ const USER = "22222222-2222-4222-8222-222222222222";
 const SHOP_TENANT = "44444444-4444-4444-8444-444444444444";
 const SHOP_MERCHANT = "55555555-5555-4555-8555-555555555555";
 const PLATFORM_TOKEN = "platform-gateway-token-for-tests-0001";
+const CUSTOMER = "88888888-8888-4888-8888-888888888888";
+const SESSION = `cst_${"s".repeat(43)}`;
 const RECON_TOKEN = "recon-gateway-token-for-tests-0000001";
 
 const listen = (s: Server): Promise<string> =>
@@ -125,6 +127,8 @@ let seen: Seen[] = [];
 let authn: (req: IncomingMessage) => { status: number; body?: object } = () => ({ status: 204 });
 let shopAsks: string[] = [];
 let shopStatus = 200;
+let customerAsks: string[] = [];
+let customerStatus: number | undefined;
 let reconAnswer: (res: ServerResponse, seen: Seen) => void;
 const platform = createServer(async (req, res) => {
   const body = await text(req);
@@ -134,6 +138,12 @@ const platform = createServer(async (req, res) => {
       return void res.writeHead(204, { "x-tenant-id": TENANT, "x-principal-type": "user", "x-principal-id": USER }).end();
     }
     return void res.writeHead(a.status, { "content-type": "application/problem+json" }).end(JSON.stringify(a.body));
+  }
+  if (req.url?.startsWith("/v1/storefront/authn")) {
+    customerAsks.push(req.url);
+    const h = req.headers;
+    const known = h["x-customer-token"] === SESSION && h["x-tenant-id"] === SHOP_TENANT && h["x-gateway-token"] === PLATFORM_TOKEN;
+    return void res.writeHead(customerStatus ?? (known ? 204 : 401), known ? { "x-customer-id": CUSTOMER } : {}).end();
   }
   if (req.url?.startsWith("/v1/shops/")) {
     shopAsks.push(req.url);
@@ -202,6 +212,8 @@ beforeEach(() => {
   seen = [];
   shopAsks = [];
   shopStatus = 200;
+  customerAsks = [];
+  customerStatus = undefined;
   authn = () => ({ status: 204 });
   reconAnswer = (res) => res.writeHead(200, { "content-type": "application/json", "x-internal": "yes", "set-cookie": "a=b" }).end(`{"ok":true}`);
   Object.assign(idp, { lifetime: 300, renewal: "ok", nonceOverride: undefined, renewals: 0 });
@@ -478,7 +490,7 @@ describe("shoppers", () => {
   beforeEach(async () => {
     // A new one each time: it remembers the shops it has asked about.
     const at = await address(recon);
-    shop = await build(Object.fromEntries(["CATALOG", "PRICING", "INVENTORY", "CHECKOUT"].flatMap((n) => [[`EDGE_${n}_URL`, at], [`EDGE_${n}_GATEWAY_TOKEN`, `${n.toLowerCase()}-gateway-token-for-tests-0000001`]]).concat([["EDGE_STOREFRONT_TOKEN", STOREFRONT], ["EDGE_SHOPPER_STARTS_PER_MINUTE", "3"]])));
+    shop = await build(Object.fromEntries(["CATALOG", "PRICING", "INVENTORY", "CHECKOUT", "ORDERS"].flatMap((n) => [[`EDGE_${n}_URL`, at], [`EDGE_${n}_GATEWAY_TOKEN`, `${n.toLowerCase()}-gateway-token-for-tests-0000001`]]).concat([["EDGE_STOREFRONT_TOKEN", STOREFRONT], ["EDGE_SHOPPER_STARTS_PER_MINUTE", "3"], ["EDGE_SHOPPER_SIGN_INS_PER_MINUTE", "2"]])));
     return () => shop.close();
   });
   const visit = (url: string, o: { method?: "GET" | "POST"; headers?: Record<string, string>; payload?: string; cookies?: Cookies } = {}) =>
@@ -550,6 +562,44 @@ describe("shoppers", () => {
     expect(await times(5, from)).toBe(0); // it counts its shoppers itself
     expect(seen.every((s) => s.headers["x-storefront-token"] === undefined && s.headers["x-shopper-address"] === undefined)).toBe(true);
     expect((await visit(`/api/v1/storefront/carts/${CART}`)).statusCode).toBe(200); // looking is free
+  });
+
+  it("a customer is who platform says their session is, on every request", async () => {
+    const mine = { "x-customer-token": SESSION, "x-customer-id": USER };
+    for (const url of ["/api/v1/storefront/orders?limit=5", `/api/v1/storefront/orders/${CART}`, "/api/v1/storefront/carts/current", "/api/v1/storefront/account"]) {
+      const r = await visit(url, { headers: mine });
+      expect(r.statusCode, url).toBe(200);
+      expect(r.headers["x-customer-id"]).toBeUndefined();
+    }
+    expect(seen.map((s) => [s.headers["x-customer-id"], s.headers["x-tenant-id"], s.headers["x-customer-token"]])).toEqual(Array(4).fill([CUSTOMER, SHOP_TENANT, undefined]));
+    expect(seen[0]?.url).toBe("/v1/storefront/orders?limit=5");
+    expect(customerAsks).toEqual(Array(4).fill(`/v1/storefront/authn?merchant_id=${SHOP_MERCHANT}`));
+  });
+
+  it("a session that is over is refused, and one that cannot be looked up is not called over", async () => {
+    for (const token of [`cst_${"x".repeat(43)}`, "a b", "x".repeat(200)]) {
+      const r = await visit(`/api/v1/storefront/carts/${CART}`, { headers: { "x-customer-token": token, "x-cart-token": "t1" } });
+      expect([r.statusCode, r.json().code], token).toEqual([401, "session_over"]);
+    }
+    customerStatus = 500;
+    const r = await visit("/api/v1/storefront/account", { headers: { "x-customer-token": SESSION } });
+    expect([r.statusCode, r.json().code]).toEqual([503, "platform_unavailable"]);
+    expect(seen).toEqual([]);
+    // Looking around the shop does not ask.
+    customerAsks = [];
+    expect((await visit("/api/v1/storefront/search?q=x", { headers: { "x-customer-token": "over" } })).statusCode).toBe(200);
+    expect(customerAsks).toEqual([]);
+  });
+
+  it("signing in is for the shop's own merchant, only so often, and opens nothing of the console's", async () => {
+    const attempt = () => visit("/api/v1/storefront/account/sessions", { method: "POST", headers: { "content-type": "application/json" }, payload: JSON.stringify({ merchant_id: USER, email: "a@example.com", password: "p" }) });
+    expect([(await attempt()).statusCode, (await attempt()).statusCode, (await attempt()).statusCode]).toEqual([200, 200, 429]);
+    expect(JSON.parse(seen[0]?.body ?? "")).toEqual({ merchant_id: SHOP_MERCHANT, email: "a@example.com", password: "p" });
+    seen = [];
+    expect((await visit("/api/v1/storefront/authn", { headers: { "x-customer-token": SESSION } })).statusCode).toBe(404); // the edge's own question
+    authn = () => ({ status: 401, body: { code: "unauthenticated" } });
+    expect((await app.inject({ url: "/api/v1/me", headers: { authorization: `Bearer ${SESSION}` } })).statusCode).toBe(401);
+    expect(seen).toEqual([]);
   });
 
   it("without a shop there is nothing", async () => {
