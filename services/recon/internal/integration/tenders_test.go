@@ -128,8 +128,8 @@ func TestAnAcceptedDifferenceOnATender(t *testing.T) {
 	resolution := uuid.NewString()
 	for i, w := range []struct{ revision, status int }{{1, http.StatusCreated}, {1, http.StatusOK}, {2, http.StatusConflict}, {0, http.StatusUnprocessableEntity}} {
 		req := httptest.NewRequest("POST", "/v1/scopes/"+sc.ID+"/directives", strings.NewReader(fmt.Sprintf(`{"kind": "accept_variance",
-			"subjects": [%q, %q], "subject_revisions": {%q: %d}, "justification": "the provider rounded the capture", "resolution_id": %q}`,
-			captureID, tender, tender, w.revision, resolution)))
+			"subjects": [%q, %q], "subject_revisions": {%q: %d}, "justification": %q, "resolution_id": %q}`,
+			captureID, tender, tender, w.revision, strings.Repeat("টাকা ", 400), resolution)))
 		req.Header.Set("X-Tenant-Id", f.tenant)
 		req.Header.Set("X-Principal-Type", "user")
 		req.Header.Set("X-Principal-Id", f.approver.ID)

@@ -44,6 +44,7 @@ describe("validateProposal", () => {
     ["repeated records", base({ parameters: { record_ids: [A, A] } }), "invalid_parameters"],
     ["an unmatch of three", base({ kind: "unmatch", parameters: { record_ids: [A, B, C] } }), "invalid_parameters"],
     ["an unknown parameter", base({ parameters: { record_ids: [A, B], amount: 5 } }), "invalid_parameters"],
+    ["a note with a control character", base({ kind: "accept_variance", note: "agreed by phone\u0007" }), "invalid_note"],
     ["a variance without a note", base({ kind: "accept_variance" }), "note_required"],
     ["a dismissal with a short note", base({ kind: "dismiss_false_positive", note: "no", parameters: {} }), "note_required"],
     ["a snooze in the past", base({ kind: "expected_later", parameters: { until: "2026-12-20T00:00:00Z" } }), "invalid_parameters"],
@@ -53,6 +54,11 @@ describe("validateProposal", () => {
     ["a suggestion not from an investigation", base({ suggested_by: "human:me" }), "invalid_suggested_by"],
   ])("refuses %s", (_name, input, want) => {
     expect(code(() => validateProposal(input, subjects, NOW))).toBe(want);
+  });
+
+  it("keeps the lines of a note", () => {
+    const p = validateProposal(base({ kind: "dismiss_false_positive", note: "test data\r\nfrom staging", parameters: {} }), subjects, NOW);
+    expect(p.note).toBe("test data\nfrom staging");
   });
 
   it("defaults a false-positive suppression to 90 days", () => {

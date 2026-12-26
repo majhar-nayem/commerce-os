@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -493,7 +494,7 @@ func (s *Service) RecordDirective(ctx context.Context, p Principal, scopeID stri
 	if !slices.Contains(directiveKinds, d.Kind) {
 		return store.Directive{}, false, &InvalidError{"invalid_kind", "kind must be one of " + strings.Join(directiveKinds, ", ")}
 	}
-	if j := strings.TrimSpace(d.Justification); len(j) < 10 || len(j) > 2000 {
+	if j := strings.TrimSpace(d.Justification); utf8.RuneCountInString(j) < 10 || utf8.RuneCountInString(j) > 2000 {
 		return store.Directive{}, false, &InvalidError{"invalid_justification", "a justification of 10 to 2000 characters is required"}
 	}
 	want := map[string][2]int{"force_match": {2, 50}, "force_unmatch": {2, 2}, "accept_variance": {2, 50},
