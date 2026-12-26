@@ -152,8 +152,9 @@ func (s *Service) Redeliver(ctx context.Context, tx store.Tx, p core.Principal, 
 	case d.AttemptCount >= maxAttempts:
 		return d, core.Conflict("attempts_exhausted", "the delivery has had all of its %d attempts", maxAttempts)
 	}
-	var status string
-	if err := tx.QueryRow(ctx, `SELECT status FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2`, tx.TenantID, d.EndpointID).Scan(&status); err != nil {
+	var status, merchant string
+	if err := tx.QueryRow(ctx, `SELECT status, coalesce(merchant_id::text, '') FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2`,
+		tx.TenantID, d.EndpointID).Scan(&status, &merchant); err != nil {
 		return d, err
 	}
 	if status != "active" {
@@ -163,7 +164,12 @@ func (s *Service) Redeliver(ctx context.Context, tx store.Tx, p core.Principal, 
 		UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = now(), attempt_limit = least($4, attempt_count + $5)
 		 WHERE tenant_id = $1 AND id = $2 AND event_occurred_at = $3 RETURNING `+deliveryCols,
 		tx.TenantID, d.ID, d.EventOccurredAt, maxAttempts, redeliverBudget)
-	return one(rows, err, scanDelivery, "delivery")
+	now, err := one(rows, err, scanDelivery, "delivery")
+	if err != nil {
+		return now, err
+	}
+	return now, core.Audit(ctx, tx, p, merchant, "webhook_delivery.redelivery_requested", "webhook_delivery", d.ID, map[string]any{
+		"endpoint_id": d.EndpointID, "event_id": d.EventID, "event_type": d.EventType, "previous_status": d.Status, "attempt_count": d.AttemptCount})
 }
 
 // Ping queues a synthetic event for one endpoint, so a person can see it work before relying on it.
@@ -187,7 +193,11 @@ func (s *Service) Ping(ctx context.Context, tx store.Tx, p core.Principal, endpo
 	rows, err := tx.Query(ctx, `
 		INSERT INTO webhook_deliveries (tenant_id, event_occurred_at, endpoint_id, event_id, event_type, payload, merchant_id, attempt_limit)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, 1) RETURNING `+deliveryCols, tx.TenantID, now, e.ID, id.String(), pingType, body, e.MerchantID)
-	return one(rows, err, scanDelivery, "delivery")
+	d, err := one(rows, err, scanDelivery, "delivery")
+	if err != nil {
+		return d, err
+	}
+	return d, audit(ctx, tx, p, e, "webhook_endpoint.test_requested", map[string]any{"delivery_id": d.ID})
 }
 
 // Payload is the body a receiver gets. data is JSON.
