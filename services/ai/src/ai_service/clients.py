@@ -1,7 +1,7 @@
 """Reading from the other services. This module can only GET: there is no method here that changes anything, so no
 tool built on it can either (INV-AI-2).
 
-recon, exceptions and orders are read through their public API with the requesting person's identity, so each of them
+recon, ingestion, exceptions and orders are read through their public API with the requesting person's identity, so each of them
 decides what that person may see. payments and support are read through their internal API, which takes the merchant
 from this service; the person's role is checked here first.
 """
@@ -67,7 +67,9 @@ class Reader(Protocol):
     async def exception(self, s: Scope, exception_id: str) -> object: ...
     async def run(self, s: Scope, run_id: str) -> object: ...
     async def run_items(self, s: Scope, run_id: str, *, outcome: str, after: str, limit: int) -> object: ...
+    async def run_item(self, s: Scope, run_id: str, record_id: str) -> object: ...
     async def decompositions(self, s: Scope, run_id: str) -> object: ...
+    async def record(self, s: Scope, record_id: str) -> object: ...
     async def order(self, s: Scope, order_id: str) -> object: ...
     async def payment(self, s: Scope, intent_id: str) -> object: ...
     async def payment_activity(self, s: Scope, intent_id: str) -> object: ...
@@ -87,6 +89,7 @@ class HttpReader:
         *,
         exceptions: Endpoint,
         recon: Endpoint,
+        ingestion: Endpoint,
         orders: Endpoint,
         payments: Endpoint,
         support: Endpoint,
@@ -96,6 +99,7 @@ class HttpReader:
         self._timeout = timeout_s
         self._exceptions = exceptions
         self._recon = recon
+        self._ingestion = ingestion
         self._orders = orders
         self._payments = payments
         self._support = support
@@ -109,6 +113,12 @@ class HttpReader:
     async def run_items(self, s: Scope, run_id: str, *, outcome: str, after: str, limit: int) -> object:
         params = {"limit": str(limit), **({"outcome": outcome} if outcome else {}), **({"after": _id(after)} if after else {})}
         return await self._as_person(self._recon, s, f"/v1/runs/{_id(run_id)}/items", params)
+
+    async def run_item(self, s: Scope, run_id: str, record_id: str) -> object:
+        return await self._as_person(self._recon, s, f"/v1/runs/{_id(run_id)}/items/{_id(record_id)}")
+
+    async def record(self, s: Scope, record_id: str) -> object:
+        return await self._as_person(self._ingestion, s, f"/v1/records/{_id(record_id)}")
 
     async def decompositions(self, s: Scope, run_id: str) -> object:
         return await self._as_person(self._recon, s, f"/v1/runs/{_id(run_id)}/payout-decompositions")
