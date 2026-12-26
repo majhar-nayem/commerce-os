@@ -257,6 +257,16 @@ def test_a_uuid_from_a_file_is_not_an_id() -> None:
     assert [f.kind for f in res.facts if f.value == w.STRANGER] == ["order"]
 
 
+def test_a_record_the_problem_was_compared_with_says_so() -> None:
+    body = w.exception()
+    body["exception"]["subjects"] = [
+        {"kind": "order_tender", "id": w.uid(0x900), "external_id": "COS-1#1"},
+        {"kind": "provider_transaction", "id": w.uid(0x901), "external_id": "ch_1", "related": True},
+    ]
+    res, _, _ = exception_result(body, w.EXCEPTION)
+    assert [(f.kind, f.value) for f in res.facts if f.field == "relation"] == [("provider_transaction", "compared_with")]
+
+
 def test_a_long_ticket_is_cut_to_what_the_cost_limit_can_carry() -> None:
     def body(n: int, text: str, **over: Any) -> dict[str, Any]:
         msgs = [{"id": w.uid(i), "direction": "inbound", "body": f"m{i} {text}"} for i in range(n)]

@@ -186,6 +186,8 @@ def exception_result(body: object, exception_id: str) -> tuple[ToolResult, str, 
         if kind not in KINDS:
             continue
         r = Record(str(kind), s.get("id")).link("account_id", s.get("account_id")).link("group_id", s.get("group_id"))
+        if s.get("related") is True:  # not the problem: what it was compared with
+            r.code("relation", "compared_with")
         external = s.get("external_id")
         # An order of the first-party store is known outside by its own UUID; other references are free text from a file.
         if kind == "order" and isinstance(external, str) and UUID_RE.fullmatch(external):
