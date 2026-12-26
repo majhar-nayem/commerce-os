@@ -84,8 +84,10 @@ func (a *API) auth(h handler) http.Handler {
 			return
 		}
 		corr := r.Header.Get("X-Correlation-Id")
-		if _, err := uuid.Parse(corr); err != nil {
+		if u, err := uuid.Parse(corr); err != nil || len(corr) != 36 {
 			corr = uuid.NewString()
+		} else {
+			corr = u.String()
 		}
 		w.Header().Set("X-Correlation-Id", corr)
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)

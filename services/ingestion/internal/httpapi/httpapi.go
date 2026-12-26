@@ -96,8 +96,10 @@ func (a *API) auth(h handler) http.Handler {
 		// "urn:uuid:abc…" must all be the same tenant.
 		p.TenantID, p.ID = tenant.String(), principal.String()
 		corr := r.Header.Get("X-Correlation-Id")
-		if _, err := uuid.Parse(corr); err != nil {
+		if u, err := uuid.Parse(corr); err != nil || len(corr) != 36 {
 			corr = uuid.NewString()
+		} else {
+			corr = u.String()
 		}
 		w.Header().Set("X-Correlation-Id", corr)
 		p.CorrelationID = corr
