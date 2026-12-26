@@ -48,6 +48,7 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /v1/runs/{id}", a.auth(a.getRun))
 	mux.Handle("POST /v1/runs/{id}/cancel", a.auth(a.cancel))
 	mux.Handle("GET /v1/runs/{id}/items", a.auth(a.items))
+	mux.Handle("GET /v1/runs/{id}/items/{record_id}", a.auth(a.item))
 	mux.Handle("GET /v1/runs/{id}/payout-decompositions", a.auth(a.decompositions))
 	return mux
 }
@@ -326,6 +327,15 @@ func (a *API) items(w http.ResponseWriter, r *http.Request, p runner.Principal) 
 		next = items[len(items)-1].RecordID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_after": next})
+}
+
+func (a *API) item(w http.ResponseWriter, r *http.Request, p runner.Principal) {
+	e, err := a.Service.ExplainItem(r.Context(), p, r.PathValue("id"), r.PathValue("record_id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
 }
 
 func (a *API) decompositions(w http.ResponseWriter, r *http.Request, p runner.Principal) {

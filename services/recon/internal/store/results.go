@@ -125,22 +125,86 @@ type ItemFilter struct {
 
 // ListItems pages a completed run's items by record id.
 func (tx Tx) ListItems(ctx context.Context, runID string, createdAt time.Time, f ItemFilter) ([]recon.Item, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT record_id::text, record_revision, record_kind, account_id::text, outcome, coalesce(group_id::text, ''),
-		       amount_minor, currency, variance_minor, age_days, coalesce(rule_key, ''), coalesce(trace_id::text, '')
-		  FROM reconciliation_items
+	rows, err := tx.Query(ctx, itemColumns+`
 		 WHERE run_id = $1::uuid AND run_created_at = $2 AND ($3 = '' OR outcome = $3)
 		   AND ($4 = '' OR record_id > $4::uuid)
 		 ORDER BY record_id LIMIT $5`, runID, createdAt, f.Outcome, f.After, f.Limit)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (recon.Item, error) {
-		var it recon.Item
-		err := r.Scan(&it.RecordID, &it.Revision, &it.Kind, &it.AccountID, &it.Outcome, &it.GroupID, &it.Amount,
-			&it.Currency, &it.Variance, &it.AgeDays, &it.RuleKey, &it.TraceID)
-		return it, err
-	})
+	return pgx.CollectRows(rows, scanItem)
+}
+
+const itemColumns = `
+		SELECT record_id::text, record_revision, record_kind, account_id::text, outcome, coalesce(group_id::text, ''),
+		       amount_minor, currency, variance_minor, age_days, coalesce(rule_key, ''), coalesce(trace_id::text, '')
+		  FROM reconciliation_items`
+
+func scanItem(r pgx.CollectableRow) (recon.Item, error) {
+	var it recon.Item
+	err := r.Scan(&it.RecordID, &it.Revision, &it.Kind, &it.AccountID, &it.Outcome, &it.GroupID, &it.Amount,
+		&it.Currency, &it.Variance, &it.AgeDays, &it.RuleKey, &it.TraceID)
+	return it, err
+}
+
+// GetItem reads a completed run's verdict on one record.
+func (tx Tx) GetItem(ctx context.Context, runID string, createdAt time.Time, recordID string) (recon.Item, error) {
+	items, err := tx.ItemsOf(ctx, runID, createdAt, []string{recordID})
+	if err != nil {
+		return recon.Item{}, err
+	}
+	if len(items) == 0 {
+		return recon.Item{}, ErrNotFound
+	}
+	return items[0], nil
+}
+
+// ItemsOf reads a run's verdicts on some records, by record id; a record without one is left out.
+func (tx Tx) ItemsOf(ctx context.Context, runID string, createdAt time.Time, recordIDs []string) ([]recon.Item, error) {
+	rows, err := tx.Query(ctx, itemColumns+`
+		 WHERE run_id = $1::uuid AND run_created_at = $2 AND record_id = ANY($3::uuid[]) ORDER BY record_id`,
+		runID, createdAt, recordIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanItem)
+}
+
+// GetTrace reads a decision trace of a run.
+func (tx Tx) GetTrace(ctx context.Context, runID string, createdAt time.Time, id string) (recon.Trace, error) {
+	var t recon.Trace
+	var detail []byte
+	err := tx.QueryRow(ctx, `
+		SELECT id::text, subject_record_id::text, coalesce(rule_key, ''), reason_code, trace
+		  FROM decision_traces WHERE run_id = $1::uuid AND run_created_at = $2 AND id = $3::uuid`, runID, createdAt, id).
+		Scan(&t.ID, &t.SubjectRecordID, &t.RuleKey, &t.Reason, &detail)
+	if err != nil {
+		return t, notFound(err)
+	}
+	return t, json.Unmarshal(detail, &t.Detail)
+}
+
+// GetGroup reads a match group of a run, with the number of its members in place of the members.
+func (tx Tx) GetGroup(ctx context.Context, runID string, createdAt time.Time, id string) (GroupHead, error) {
+	var g GroupHead
+	err := tx.QueryRow(ctx, `
+		SELECT id::text, cardinality, status, coalesce(rule_key, ''), coalesce(directive_id::text, ''), variance_minor,
+		       currency, member_count
+		  FROM match_groups WHERE run_id = $1::uuid AND run_created_at = $2 AND id = $3::uuid`, runID, createdAt, id).
+		Scan(&g.ID, &g.Cardinality, &g.Status, &g.RuleKey, &g.DirectiveID, &g.Variance, &g.Currency, &g.MemberCount)
+	return g, notFound(err)
+}
+
+// GroupHead is a match group without its members.
+type GroupHead struct {
+	ID          string `json:"id"`
+	Cardinality string `json:"cardinality"`
+	Status      string `json:"status"`
+	RuleKey     string `json:"rule_key,omitempty"`
+	DirectiveID string `json:"directive_id,omitempty"` // set when a person's decision formed it
+	Variance    int64  `json:"variance_minor"`
+	Currency    string `json:"currency"`
+	MemberCount int    `json:"member_count"`
 }
 
 // ListDecompositions returns a completed run's payout decompositions with their components.

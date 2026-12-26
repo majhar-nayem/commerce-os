@@ -320,6 +320,124 @@ func (s *Service) ListItems(ctx context.Context, p Principal, runID string, f st
 	return out, err
 }
 
+// maxCompared bounds the records an explanation lists: a payout can settle thousands.
+const maxCompared = 100
+
+// Explanation is why a run decided as it did on one record (DecisionTrace, INV-R-3).
+type Explanation struct {
+	RuleSetVersionID string           `json:"rule_set_version_id"`
+	Item             recon.Item       `json:"item"`
+	Group            *store.GroupHead `json:"group,omitempty"`
+	// Trace is missing only for an excluded record.
+	Trace *ExplainedTrace `json:"trace,omitempty"`
+	// CounterpartCount is how many records it was matched with. The trace names the first maxCompared.
+	CounterpartCount int `json:"counterpart_count"`
+	// Compared are the same run's verdicts on the counterparts and candidates that the trace names,
+	// in its order.
+	Compared []recon.Item `json:"compared"`
+}
+
+// ExplainedTrace is a decision trace as the API shows it.
+type ExplainedTrace struct {
+	ID              string          `json:"id"`
+	SubjectRecordID string          `json:"subject_record_id"`
+	RuleKey         string          `json:"rule_key,omitempty"`
+	Reason          string          `json:"reason"`
+	Detail          ExplainedDetail `json:"detail"`
+}
+
+// ExplainedDetail is recon.TraceDetail with candidates that say no more than the engine worked out.
+type ExplainedDetail struct {
+	recon.TraceDetail
+	Candidates []ExplainedCandidate `json:"candidates,omitempty"` // in place of the embedded ones
+}
+
+// ExplainedCandidate is a counterpart a rule considered.
+type ExplainedCandidate struct {
+	RecordID string `json:"record_id"`
+	RuleKey  string `json:"rule_key"`
+	// AmountGap is how far apart the two amounts are that the rule compares; missing when it did not compare them.
+	AmountGap    *int64 `json:"amount_gap_minor,omitempty"`
+	DateGapHours int64  `json:"date_gap_hours"`
+	Failed       string `json:"failed,omitempty"`
+}
+
+func explained(t recon.Trace) *ExplainedTrace {
+	out := &ExplainedTrace{ID: t.ID, SubjectRecordID: t.SubjectRecordID, RuleKey: t.RuleKey, Reason: t.Reason,
+		Detail: ExplainedDetail{TraceDetail: t.Detail}}
+	for _, c := range t.Detail.Candidates {
+		e := ExplainedCandidate{RecordID: c.RecordID, RuleKey: c.RuleKey, DateGapHours: c.DateGapHours, Failed: c.Failed}
+		// The tender rule compares sums, not pairs, and stores 0. The other two checks come before it is known that
+		// the amounts can be compared. The stored sign is the rule's left less its right, whoever asks: only the size is said.
+		if c.RuleKey != recon.RuleKeyTender && c.Failed != "currency" && c.Failed != "forbidden_by_directive" {
+			gap := max(c.Variance, -c.Variance)
+			e.AmountGap = &gap
+		}
+		out.Detail.Candidates = append(out.Detail.Candidates, e)
+	}
+	return out
+}
+
+// ExplainItem reads a completed run's verdict on one record with its decision trace.
+func (s *Service) ExplainItem(ctx context.Context, p Principal, runID, recordID string) (Explanation, error) {
+	out := Explanation{Compared: []recon.Item{}}
+	parsed, err := uuid.Parse(recordID)
+	if err != nil {
+		return out, ErrNotFound
+	}
+	recordID = parsed.String()
+	err = s.withRun(ctx, p, runID, ReadRoles, func(tx store.Tx, r store.Run) error {
+		if r.Status != "completed" {
+			return &ConflictError{"the run has no results: it is " + r.Status}
+		}
+		out.RuleSetVersionID = r.RuleSetVersionID
+		var err error
+		if out.Item, err = tx.GetItem(ctx, r.ID, r.RequestedAt, recordID); err != nil {
+			return err
+		}
+		if out.Item.GroupID != "" {
+			g, err := tx.GetGroup(ctx, r.ID, r.RequestedAt, out.Item.GroupID)
+			if err != nil {
+				return fmt.Errorf("runner: group of item %s: %w", recordID, missing(err))
+			}
+			out.Group = &g
+		}
+		if out.Item.TraceID == "" {
+			return nil
+		}
+		t, err := tx.GetTrace(ctx, r.ID, r.RequestedAt, out.Item.TraceID)
+		if err != nil {
+			return fmt.Errorf("runner: trace of item %s: %w", recordID, missing(err))
+		}
+		out.CounterpartCount = len(t.Detail.Counterparts)
+		t.Detail.Counterparts = t.Detail.Counterparts[:min(out.CounterpartCount, maxCompared)]
+		out.Trace = explained(t)
+		ids := slices.Clone(t.Detail.Counterparts)
+		for _, c := range t.Detail.Candidates {
+			ids = append(ids, c.RecordID)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		out.Compared, err = tx.ItemsOf(ctx, r.ID, r.RequestedAt, ids)
+		// In the trace's order: a group's tender or payout comes first, so a caller that reads part has it.
+		slices.SortFunc(out.Compared, func(a, b recon.Item) int {
+			return slices.Index(ids, a.RecordID) - slices.Index(ids, b.RecordID)
+		})
+		return err
+	})
+	return out, err
+}
+
+// missing turns "not found" into a plain error: a result that names a row the run does not have is corrupt,
+// and the caller must not read it as "no such record".
+func missing(err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return errors.New("the run names it but does not have it")
+	}
+	return err
+}
+
 // ListDecompositions reads a completed run's payout decompositions.
 func (s *Service) ListDecompositions(ctx context.Context, p Principal, runID string) ([]recon.Decomposition, error) {
 	var out []recon.Decomposition

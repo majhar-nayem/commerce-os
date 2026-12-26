@@ -18,7 +18,7 @@ import (
 // never on the order in which they arrived.
 
 const (
-	ruleKeyTender   = "builtin_order_tender"
+	RuleKeyTender   = "builtin_order_tender"
 	defaultHoldDays = 180
 	maxHoldDays     = 730
 )
@@ -293,8 +293,8 @@ func (s *runState) matchTender(t *Record, txns []*Record) {
 	var captures, refunds []*Record
 	reject := func(r *Record, failed string) {
 		s.notes[r.ID] = failed
-		s.candidate(r, t, Rule{Key: ruleKeyTender, Priority: -1}, gapOf(r, t), failed)
-		s.candidate(t, r, Rule{Key: ruleKeyTender, Priority: -1}, gapOf(r, t), failed)
+		s.candidate(r, t, Rule{Key: RuleKeyTender, Priority: -1}, gapOf(r, t), failed)
+		s.candidate(t, r, Rule{Key: RuleKeyTender, Priority: -1}, gapOf(r, t), failed)
 	}
 	for _, r := range txns {
 		switch {
@@ -339,7 +339,7 @@ func (s *runState) matchTender(t *Record, txns []*Record) {
 		if len(members) > 1 {
 			card = "1:N"
 		}
-		s.group(t, members, card, "confirmed", ruleKeyTender, "", 0, 0, "matched_by_payment_intent")
+		s.group(t, members, card, "confirmed", RuleKeyTender, "", 0, 0, "matched_by_payment_intent")
 		rest(captures[nc:], 0, true)
 		rest(refunds[nr:], 0, true)
 	case capturesAgree:
