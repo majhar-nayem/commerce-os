@@ -178,6 +178,8 @@ async function build(over: Record<string, string> = {}) {
     EDGE_RECON_GATEWAY_TOKEN: RECON_TOKEN,
     EDGE_EXCEPTIONS_URL: "http://127.0.0.1:1",
     EDGE_EXCEPTIONS_GATEWAY_TOKEN: RECON_TOKEN,
+    EDGE_SUPPORT_URL: await address(recon), // any service will do to see what arrives
+    EDGE_SUPPORT_GATEWAY_TOKEN: RECON_TOKEN,
     ...over,
   });
   return buildApp({
@@ -401,6 +403,16 @@ describe("forwarding", () => {
     for (const site of ["same-origin", "none", undefined]) {
       expect((await get(site)).statusCode, site).toBe(200);
     }
+  });
+
+  it("a DELETE is a write like any other, and goes only where one is listed", async () => {
+    const { cookies } = await signIn();
+    const path = `/v1/tickets/${RUN}/links/order/${RUN}`;
+    expect((await app.inject({ method: "DELETE", url: `/api${path}`, cookies })).json().code).toBe("cross_origin");
+    expect(seen).toEqual([]);
+    expect((await app.inject({ method: "DELETE", url: `/api${path}`, cookies, headers: { origin: ORIGIN } })).statusCode).toBe(200);
+    expect(seen[0]).toMatchObject({ method: "DELETE", url: path, headers: { "x-principal-id": USER } });
+    expect((await app.inject({ method: "DELETE", url: `/api/v1/tickets/${RUN}`, cookies, headers: { origin: ORIGIN } })).statusCode).toBe(404);
   });
 
   it("passes on the tenant asked for and platform's refusal", async () => {

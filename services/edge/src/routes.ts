@@ -2,12 +2,12 @@
 // that is not here does not exist from outside, so a new internal route is private until it is listed.
 // Platform's operator API is left out on purpose, and /v1/authn is the edge's own question. What a shopper
 // can reach without signing in is in shops.ts.
-export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai", "catalog", "pricing", "inventory", "checkout", "orders", "dispatcher"] as const;
+export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai", "catalog", "pricing", "inventory", "checkout", "orders", "support", "dispatcher"] as const;
 export type ServiceName = (typeof SERVICES)[number];
 
 export interface PublicRoute {
   service: ServiceName;
-  method: "GET" | "POST" | "PUT" | "PATCH";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** As the service names it; served under /api. */
   path: string;
   /**
@@ -147,6 +147,51 @@ const TABLE: Partial<Record<ServiceName, string>> = {
     GET   /v1/stock-items/:id/movements
     POST  /v1/stock-items/:id/movements
     POST  /v1/merchants/:id/transfers`,
+  orders: `
+    GET   /v1/merchants/:id/orders
+    GET   /v1/orders/:id
+    GET   /v1/orders/:id/contact
+    POST  /v1/orders/:id/cancel
+    POST  /v1/orders/:id/returns
+    POST  /v1/returns/:id/approve
+    POST  /v1/returns/:id/reject
+    POST  /v1/returns/:id/receive
+    POST  /v1/returns/:id/inspect
+    POST  /v1/returns/:id/settle
+    POST  /v1/orders/:id/refunds
+    GET   /v1/merchants/:id/refunds/pending
+    POST  /v1/refunds/:id/approve
+    POST  /v1/refunds/:id/reject
+    POST  /v1/refunds/:id/retry
+    GET   /v1/merchants/:id/captures/failed
+    POST  /v1/captures/:id/retry`,
+  support: `
+    GET   /v1/merchants/:id/tickets
+    POST  /v1/merchants/:id/tickets
+    POST  /v1/merchants/:id/tickets/search
+    GET   /v1/tickets/:id
+    PATCH /v1/tickets/:id
+    GET   /v1/tickets/:id/requester
+    GET   /v1/tickets/:id/evidence
+    POST  /v1/tickets/:id/status
+    POST  /v1/tickets/:id/assign
+    POST  /v1/tickets/:id/messages
+    POST  /v1/tickets/:id/assist
+    POST  /v1/tickets/:id/actions
+    POST  /v1/tickets/:id/merge
+    POST  /v1/tickets/:id/macros/:macro
+    POST  /v1/tickets/:id/links
+    DELETE /v1/tickets/:id/links/:kind/:ref
+    GET   /v1/support/settings
+    POST  /v1/support/business-hours
+    PUT   /v1/support/business-hours/:id
+    POST  /v1/support/sla-policies
+    PUT   /v1/support/sla-policies/:id
+    POST  /v1/support/routing-rules
+    PUT   /v1/support/routing-rules/:id
+    PUT   /v1/support/team-members
+    POST  /v1/support/macros
+    PUT   /v1/support/macros/:id`,
   dispatcher: `
     POST  /v1/message-templates/install-defaults`,
 };

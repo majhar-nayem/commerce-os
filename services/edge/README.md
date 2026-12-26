@@ -59,7 +59,7 @@ member of nothing).
 | `EDGE_SESSION_IDLE`, `EDGE_SESSION_MAX` | `1h`, `12h` |
 | `EDGE_OIDC_ISSUER`, `EDGE_OIDC_CLIENT_ID`, `EDGE_OIDC_CLIENT_SECRET`, `EDGE_OIDC_SCOPES` | the provider |
 | `EDGE_OIDC_DISCOVERY_URL` | when the provider is reached by another address than its issuer; its answer must still name the issuer |
-| `EDGE_{PLATFORM,RECON,EXCEPTIONS,INGESTION,AI,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS,DISPATCHER}_URL`, `…_GATEWAY_TOKEN` | the services; all but platform may be left out, and their routes then answer 503 `not_configured` |
+| `EDGE_{PLATFORM,RECON,EXCEPTIONS,INGESTION,AI,CATALOG,PRICING,INVENTORY,CHECKOUT,ORDERS,SUPPORT,DISPATCHER}_URL`, `…_GATEWAY_TOKEN` | the services; all but platform may be left out, and their routes then answer 503 `not_configured` |
 | `EDGE_STOREFRONT_TOKEN` | a storefront that sends it as `X-Storefront-Token` is believed when it names the shopper in `X-Shopper-Address`; when it names nobody, limiting its shoppers is its own affair, but for signing in |
 | `EDGE_SHOPPER_STARTS_PER_MINUTE`, `EDGE_SHOPPER_ASKS_PER_MINUTE` | carts and checkouts, `30`; quotes, bag lines and payments, `300` |
 | `EDGE_SHOPPER_SIGN_INS_PER_MINUTE` | passwords tried and links asked for, `20`; ten times that for all together when a storefront does not name its shoppers |
@@ -88,4 +88,5 @@ runs it with the real ones.
   until it expires, and then another. That wants a cap on what one shopper may hold.
 - Carts and checkouts are opened by tenant and token, not by shop: whoever holds a cart of a shop that
   was closed can still finish it through another shop of the same tenant.
-- The staff's routes of orders, dispatcher and support come with their screens.
+- The staff's routes of dispatcher, checkout and fulfilment, and those of support's mailboxes and
+  articles, come with their screens.
