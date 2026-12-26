@@ -9,17 +9,19 @@ docker compose -p commerceos down           # stop, keep the data
 docker compose -p commerceos down -v        # stop and delete the data
 ```
 
-Then open http://localhost:3001 for the shop and http://localhost:3000 for the console. The first run writes random secrets to `.env` here (ignored by git,
+Then open http://localhost:3001 for the shop and http://localhost:3000 for the console. A stack that was filled before shoppers had accounts needs new data (`down -v`) to have
+them. The first run writes random secrets to `.env` here (ignored by git,
 readable by you only); `DEMO_PASSWORD` in it is the password of the three demo people: `amina`
-(admin), `rahim` (reconciler) and `farida` (approver).
+(admin), `rahim` (reconciler) and `farida` (approver). Shoppers have accounts of their own: open one in
+the shop with any address, and find its letter at http://localhost:8025, where all mail stays.
 
 | | |
 |---|---|
-| Services | platform, ingestion, recon, exceptions, catalog, pricing, inventory, checkout, orders, payments, one tenancy replica per service that checks roles, and [edge](../../services/edge/README.md) with the [console](../../apps/console/README.md) |
+| Services | platform, ingestion, recon, exceptions, catalog, pricing, inventory, checkout, orders, payments, dispatcher, one tenancy replica per service that checks roles, and [edge](../../services/edge/README.md) with the [console](../../apps/console/README.md) |
 | Shop | the [storefront](../../apps/storefront/README.md), for the demo shop Taant Ghar |
-| With | PostgreSQL 18 (a database and two logins per service; row-level security forced; migrations applied at every start), Kafka, Redis, OpenSearch, Keycloak, and a payment sandbox (below) |
-| Open to this machine | 3000 (console and API), 3001 (shop), 8081 (sign-in) and 8082 (payment sandbox), on 127.0.0.1 only. Only the edge, the shop, the sandbox and Keycloak are on a network that leads outside; the rest is on one without a way out. |
-| Left out | fulfilment, support, dispatcher, analytics, and ai (needs a model provider) |
+| With | PostgreSQL 18 (a database and two logins per service; row-level security forced; migrations applied at every start), Kafka, Redis, OpenSearch, Keycloak, a mail catcher (Mailpit) and a payment sandbox (below) |
+| Open to this machine | 3000 (console and API), 3001 (shop), 8025 (the letters it sent), 8081 (staff sign-in) and 8082 (payment sandbox), on 127.0.0.1 only. Only the edge, the shop, the sandbox, the mail catcher and Keycloak are on a network that leads outside; the rest is on one without a way out. |
+| Left out | fulfilment, support, analytics, and ai (needs a model provider) |
 
 ## The demo data
 

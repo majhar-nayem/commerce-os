@@ -1,6 +1,6 @@
 # A shop and its books on one machine: selling (catalog, pricing, inventory, checkout, orders,
-# payments), reconciliation (ingestion, recon, exceptions), platform, the edge, the storefront and the
-# console, with what they need. For trying it out and for end-to-end tests, not for production: one
+# payments), reconciliation (ingestion, recon, exceptions), letters to shoppers (dispatcher), platform,
+# the edge, the storefront and the console, with what they need. For trying it out and for end-to-end tests, not for production: one
 # broker, one database server, plain HTTP on localhost, a payment sandbox. Start it with ./up.sh.
 name: commerceos
 
@@ -49,6 +49,7 @@ services:
       CHECKOUT_DATABASE_PASSWORD: ${CHECKOUT_DATABASE_PASSWORD}
       ORDERS_DATABASE_PASSWORD: ${ORDERS_DATABASE_PASSWORD}
       PAYMENTS_DATABASE_PASSWORD: ${PAYMENTS_DATABASE_PASSWORD}
+      DISPATCHER_DATABASE_PASSWORD: ${DISPATCHER_DATABASE_PASSWORD}
     volumes:
       - ../../db:/db:ro
       - ./databases.sh:/databases.sh:ro
@@ -153,6 +154,9 @@ services:
       PLATFORM_OIDC_ISSUER: http://localhost:8081/realms/commerceos
       PLATFORM_OIDC_AUDIENCE: commerceos
       PLATFORM_OIDC_JWKS_URL: http://keycloak:8080/realms/commerceos/protocol/openid-connect/certs
+      PLATFORM_CUSTOMER_KEYS: k1=${PLATFORM_CUSTOMER_KEY}
+      PLATFORM_CUSTOMER_LINK_KEY: ${PLATFORM_CUSTOMER_LINK_KEY}
+      PLATFORM_DISPATCHER_TOKEN: ${PLATFORM_DISPATCHER_TOKEN}
     depends_on:
       databases: { condition: service_completed_successfully }
       topics: { condition: service_completed_successfully }
@@ -211,6 +215,12 @@ services:
     environment:
       TENANCY_REPLICA_SERVICE: payments
       TENANCY_REPLICA_DATABASE_URL: postgres://payments_maint:${PAYMENTS_DATABASE_PASSWORD}@postgres:5432/payments
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  dispatcher-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: dispatcher
+      TENANCY_REPLICA_DATABASE_URL: postgres://dispatcher_maint:${DISPATCHER_DATABASE_PASSWORD}@postgres:5432/dispatcher
       TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
 
   ingestion:
@@ -367,6 +377,37 @@ services:
     depends_on:
       seed: { condition: service_completed_successfully } # it writes the shop's payment account
 
+  dispatcher:
+    <<: *service
+    image: commerceos/dispatcher:compose
+    build: { context: ../.., dockerfile: services/dispatcher/Dockerfile }
+    environment:
+      DISPATCHER_DATABASE_URL: postgres://dispatcher_app:${DISPATCHER_DATABASE_PASSWORD}@postgres:5432/dispatcher
+      DISPATCHER_MAINT_DATABASE_URL: postgres://dispatcher_maint:${DISPATCHER_DATABASE_PASSWORD}@postgres:5432/dispatcher
+      DISPATCHER_KAFKA_BROKERS: kafka:9092
+      DISPATCHER_GATEWAY_TOKEN: ${DISPATCHER_GATEWAY_TOKEN}
+      DISPATCHER_ORDERS_URL: http://orders:8080
+      DISPATCHER_ORDERS_TOKEN: ${ORDERS_SERVICE_TOKEN}
+      DISPATCHER_PLATFORM_URL: http://platform:8080
+      DISPATCHER_PLATFORM_TOKEN: ${PLATFORM_DISPATCHER_TOKEN}
+      DISPATCHER_SECRET_KEYS: k1=${DISPATCHER_SECRET_KEY}
+      DISPATCHER_ADDRESS_KEY: ${DISPATCHER_ADDRESS_KEY}
+      DISPATCHER_ENV: development # the mail server is plain here
+      DISPATCHER_EMAIL_PROVIDER: smtp
+      DISPATCHER_SMTP_ADDR: mail:1025
+      DISPATCHER_SMTP_FROM: shop@taant-ghar.example
+      DISPATCHER_SMTP_PLAIN: "true"
+    depends_on: *stores
+
+  # Takes every letter and sends none on: they are read at http://localhost:8025.
+  mail:
+    <<: *service
+    image: axllent/mailpit:v1.28
+    environment: { MP_DISABLE_VERSION_CHECK: "true", MP_MAX_MESSAGES: "500" }
+    tmpfs: [/tmp]
+    ports: ["127.0.0.1:8025:8025"]
+    networks: [inside, outside]
+
   # Stands in for Stripe: no money, no cards. See sandbox/server.mjs.
   sandbox:
     <<: *service
@@ -409,6 +450,10 @@ services:
       EDGE_CHECKOUT_URL: http://checkout:8080
       EDGE_STOREFRONT_TOKEN: ${STOREFRONT_TOKEN}
       EDGE_CHECKOUT_GATEWAY_TOKEN: ${CHECKOUT_GATEWAY_TOKEN}
+      EDGE_ORDERS_URL: http://orders:8080
+      EDGE_ORDERS_GATEWAY_TOKEN: ${ORDERS_GATEWAY_TOKEN}
+      EDGE_DISPATCHER_URL: http://dispatcher:8080
+      EDGE_DISPATCHER_GATEWAY_TOKEN: ${DISPATCHER_GATEWAY_TOKEN}
     ports: ["127.0.0.1:3000:8080"]
     depends_on:
       redis: { condition: service_healthy }
@@ -445,7 +490,7 @@ services:
       SANDBOX_WEBHOOK_SECRET: ${SANDBOX_WEBHOOK_SECRET}
       PAYMENTS_ACCOUNTS_FILE: /accounts/accounts.json
     volumes: [./seed:/seed:ro, accounts:/accounts]
-    depends_on: [edge, platform, ingestion, recon, exceptions, catalog, pricing, inventory]
+    depends_on: [edge, platform, ingestion, recon, exceptions, catalog, pricing, inventory, dispatcher]
 
 networks:
   # Nothing in here reaches the internet, or is reached from outside but through a published port.

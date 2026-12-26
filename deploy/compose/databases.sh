@@ -23,7 +23,7 @@ migrate() {
 }
 
 sql postgres < /db/bootstrap.sql
-for svc in platform ingestion recon exceptions catalog pricing inventory checkout orders payments; do
+for svc in platform ingestion recon exceptions catalog pricing inventory checkout orders payments dispatcher; do
   password="${svc^^}_DATABASE_PASSWORD"
   if [ -z "$(sql postgres -c "SELECT 1 FROM pg_database WHERE datname = '$svc'")" ]; then
     sql postgres -c "CREATE DATABASE $svc OWNER svc_owner"

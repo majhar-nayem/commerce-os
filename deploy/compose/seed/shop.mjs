@@ -16,7 +16,7 @@ const RULES = { format: 1, rules: [], payouts: { enabled: true, bank_window_days
 export async function shop() {
   const merchant =
     (await get("/v1/merchants")).merchants.find((m) => m.shop_handle === HANDLE) ??
-    (await post("/v1/merchants", { name: "Taant Ghar", timezone: "Asia/Dhaka", reporting_currency: "BDT", approval_threshold_minor: "100000", shop_handle: HANDLE }));
+    (await post("/v1/merchants", { name: "Taant Ghar", timezone: "Asia/Dhaka", reporting_currency: "BDT", approval_threshold_minor: "100000", shop_handle: HANDLE, shop_url: "http://localhost:3001" }));
   const of = `/v1/merchants/${merchant.id}`;
 
   const had = (await get(`${of}/accounts`)).accounts;
@@ -93,6 +93,10 @@ export async function shop() {
   if (!(await published(`/v1/promotions/${promo.id}`))) {
     await publish("promotion-versions", `/v1/promotions/${promo.id}`, { valid_from: since, kind: "percent_off", scope: "order", percent: "0.10" });
   }
+
+  // ---------------------------------------------------------------------------------------- letters
+  // Without an active text for a kind of letter, dispatcher sends none of it.
+  await until("dispatcher to know the admin", async () => (await api("/v1/message-templates/install-defaults", { method: "POST" })).body);
 
   // ------------------------------------------------------------------------------------------ stock
   const locations = await until("inventory to know the merchant", async () => (await get(`${of}/locations`)).locations);

@@ -8,6 +8,7 @@ topic() {
 }
 topic platform.tenancy.v1 -1
 topic platform.audit.v1 604800000
+topic platform.customers.v1 604800000
 topic ingestion.imports.v1 604800000
 topic ingestion.records.v1 604800000
 topic recon.runs.v1 604800000
@@ -20,3 +21,5 @@ topic inventory.stock.v1 604800000
 topic checkout.v1 604800000
 topic orders.commands.v1 604800000
 topic payments.commands.v1 604800000
+topic fulfilment.v1 604800000
+topic support.tickets.v1 604800000
