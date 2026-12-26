@@ -2,3 +2,4 @@ packages:
   - libs/ts/*
   - contracts/gen/ts
   - services/*
+  - apps/*
