@@ -236,6 +236,7 @@ describe("the happy paths", () => {
     expect(done.status).toBe(200);
     expect(done.body).toMatchObject({ status: "completed", payment: { status_seen: "authorised" } });
     const order = fakes.orders.get(done.body.order_id);
+    expect(done.body.order_number).toBe(order?.order_number);
     expect(order?.key).toBe(`checkout:${s.body.id}:place_order`);
     expect(order?.body).toMatchObject({
       checkout_id: s.body.id,

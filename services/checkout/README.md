@@ -106,7 +106,7 @@ the edge signed the shopper in; a guest sends `X-Cart-Token` / `X-Checkout-Token
 | `POST carts/{id}/lines` `{variant_id, delta, expected_version?}` | add or remove (optimistic with `expected_version`) |
 | `POST carts/{id}/merge` | at sign-in: the anonymous cart joins the customer's |
 | `POST checkouts` (`Idempotency-Key` required) `{cart_id, cart_version, contact, ship_to?, shipping_rate_id?, fulfilment_method?, codes?, gift_cards?}` | StartCheckout: copy the cart, price a binding quote |
-| `GET checkouts/{id}` | the checkout |
+| `GET checkouts/{id}` | the checkout; `order_id` and `order_number` once it has an order |
 | `POST checkouts/{id}/pay` `{quote_id}` | accept that quote: reserve, hold, create the intent; returns `client_secret_ref` |
 | `POST checkouts/{id}/payment-return` | back from 3-D Secure or a redirect |
 | `POST checkouts/{id}/abandon` | before the pivot only (`409 too_late` after) |

@@ -45,6 +45,7 @@ export interface Row {
   payment_status_seen: string | null;
   payment_amount_seen_minor: bigint | null;
   order_id: string | null;
+  order_number: string | null;
   placed_at: Date | null;
   failure_reason: string | null;
   expires_at: Date;
@@ -74,7 +75,7 @@ export class LeaseLost extends Error {
 
 const COLS = `id::text, merchant_id::text, cart_ref, cart_version, customer_id::text, currency, status, quote_id::text, quote_hash,
   quote_total_minor, quote_expires_at, stored_value_minor, provider_amount_minor, payment_intent_id::text, payment_status_seen,
-  payment_amount_seen_minor, order_id::text, placed_at, failure_reason, expires_at, created_at,
+  payment_amount_seen_minor, order_id::text, order_number, placed_at, failure_reason, expires_at, created_at,
   expires_at <= clock_timestamp() AS past_expiry, coalesce(quote_expires_at <= clock_timestamp(), false) AS quote_past`;
 const STEP_COLS = `step, state, attempts, remote_ref, error_code, idempotency_key`;
 
