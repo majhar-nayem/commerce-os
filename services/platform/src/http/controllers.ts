@@ -255,6 +255,7 @@ const AuditQuery = z.strictObject({
   subject_type: z.string().max(40).optional(),
   subject_id: z.string().max(200).optional(),
   action: z.string().max(120).optional(),
+  service: z.string().max(40).optional(),
   merchant_id: z.string().max(36).optional(),
   from: z.string().max(40).optional(),
   to: z.string().max(40).optional(),

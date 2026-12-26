@@ -459,6 +459,9 @@ describe("WF-15 the audit chain", () => {
     const mine = await call("GET", `/v1/audit?actor_type=user&actor_id=${acme.adminID}&limit=200`, adminH);
     expect(mine.body.entries.length).toBeGreaterThan(0);
     expect(mine.body.entries.every((e: { actor: { id: string } }) => e.actor.id === acme.adminID)).toBe(true);
+    const own = await call("GET", "/v1/audit?service=platform&limit=200", adminH);
+    expect(own.body.entries.length).toBeGreaterThan(0);
+    expect((await call("GET", "/v1/audit?service=orders", adminH)).body.entries).toEqual([]);
   });
 
   it("a replayed request is appended once", async () => {
