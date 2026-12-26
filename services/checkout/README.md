@@ -154,6 +154,9 @@ The integration suite (33 tests) drives saga S4 through the API and the sweeper:
 Pricing, inventory, payments and orders are fakes (`test/integration/fakes.ts`) that keep the
 idempotency their real counterparts promise.
 
+Checkout writes nothing to the audit log (WF-15): only shoppers and other services call it, and what a shopper did
+is kept with the checkout.
+
 ## Open
 
 - **The `payments.v1` consumer.** Today payments nudges checkout over HTTP, and the sweeper polls waiting

@@ -317,7 +317,7 @@ sequenceDiagram
 - **Alternative flows:** A1 stream audit events to an external SIEM via webhook or log shipping.
 - **Failure scenarios:** chain break detected → integrity alarm (critical alert), the export marks the break position; very large period → asynchronous export job.
 - **Expected outcome:** a trustworthy record of who did what, when, and why.
-- **Acceptance criteria:** every state-changing API call and every resolution, approval, rule activation, role change and connector change produces exactly one audit entry (contract test per endpoint); the chain verifier detects any modified, deleted or reordered entry (tamper tests); the application role cannot update or delete audit entries (validated [✓ db/tests/platform_test.sql: "audit log is append-only for the app role"] [✓ db/tests/platform_test.sql: "audit log cannot be deleted by the app role"]).
+- **Acceptance criteria:** every state-changing API call and every resolution, approval, rule activation, role change and connector change produces exactly one audit entry (a test per service drives every write route, and in most it fails when a new one has no entry: `TestEveryWriteLeavesOneAuditEntry` in the Go services, "every write is on record" in the TypeScript ones); the chain verifier detects any modified, deleted or reordered entry (tamper tests); the application role cannot update or delete audit entries (validated [✓ db/tests/platform_test.sql: "audit log is append-only for the app role"] [✓ db/tests/platform_test.sql: "audit log cannot be deleted by the app role"]).
 
 ## WF-16 AI-assisted exception investigation (later release)
 
