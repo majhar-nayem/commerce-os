@@ -146,8 +146,10 @@ func reconcile(cfg Config, dir string) (*Run, error) {
 			if err := enc.Encode(l); err != nil {
 				return nil, err
 			}
-			records = append(records, recon.FromSnapshot(l))
-			run.external[l.RecordID] = l.Record.ExternalID
+			for _, r := range recon.FromSnapshot(l) {
+				records = append(records, r)
+				run.external[r.ID] = r.ExternalID
+			}
 		}
 		snaps = append(snaps, sha256.Sum256(buf.Bytes()))
 	}

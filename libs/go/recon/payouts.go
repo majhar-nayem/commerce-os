@@ -76,6 +76,9 @@ func (s *runState) decomposePayouts() error {
 			d.BankLineIDs = []string{bank.ID}
 			bankTaken[bank.ID] = true
 			s.balanced[key] = true
+			for _, m := range ms {
+				s.paid[m.ID] = true
+			}
 			s.settle(p, bank, ms)
 		}
 		s.decomps = append(s.decomps, d)
@@ -99,13 +102,14 @@ func (s *runState) payoutMembers() map[string][]*Record {
 
 // settle forms the settlement group of a balanced payout: the payout, its deposit, and the members
 // nothing else accounts for: records matched in earlier runs (settled) and open ones no rule
-// targets (fees, adjustments). A targeted record left unmatched stays a finding.
+// targets (fees, adjustments). A targeted record left unmatched stays a finding, and so does a capture or
+// refund that belongs to an order of the store, whether that order arrived yet or not.
 func (s *runState) settle(p, bank *Record, ms []*Record) {
 	var rights []*Record
 	rights = append(rights, bank)
 	for _, m := range ms {
 		inPool := s.inPool[m.ID]
-		if (!inPool && !s.consumed[m.ID]) || (inPool && s.available(m) && !s.in.Rules.targets(m)) {
+		if (!inPool && !s.consumed[m.ID]) || (inPool && s.available(m) && !s.awaitsOrder(m) && !s.in.Rules.targets(m)) {
 			rights = append(rights, m)
 			if !inPool {
 				s.consumed[m.ID] = true

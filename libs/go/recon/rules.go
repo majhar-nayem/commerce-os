@@ -22,11 +22,14 @@ import (
 //	            "equal": [{"left": "payment_reference", "right": "payment_reference"}],
 //	            "amount": {"left": "amount", "right": "amount", "abs_minor": 0, "bps": 0},
 //	            "date_window_days": 3, "confidence": "auto"}],
-//	 "payouts": {"enabled": true, "bank_window_days": 5}}
+//	 "payouts": {"enabled": true, "bank_window_days": 5},
+//	 "tenders": {"hold_days": 180}}
 type RuleSet struct {
 	Format  int        `json:"format"`
 	Rules   []Rule     `json:"rules"`
 	Payouts PayoutRule `json:"payouts"`
+	// Tenders is optional; without it the built-in rule runs with its defaults.
+	Tenders *TenderRule `json:"tenders,omitempty"`
 }
 
 // Rule is one matching rule.
@@ -139,14 +142,17 @@ func (rs *RuleSet) Validate(ceiling Ceiling) error {
 	if rs.Format != 1 {
 		return fail("format must be 1")
 	}
-	if len(rs.Rules) == 0 && !rs.Payouts.Enabled {
-		return fail("a rule set needs at least one rule or payout decomposition")
+	if len(rs.Rules) == 0 && !rs.Payouts.Enabled && rs.Tenders == nil {
+		return fail("a rule set needs at least one rule, payout decomposition or the tenders section")
 	}
 	if len(rs.Rules) > MaxRules {
 		return fail("at most %d rules", MaxRules)
 	}
 	if rs.Payouts.BankWindowDays < 0 || rs.Payouts.BankWindowDays > MaxBankWindow {
 		return fail("payouts.bank_window_days must be 0..%d", MaxBankWindow)
+	}
+	if t := rs.Tenders; t != nil && (t.HoldDays < 1 || t.HoldDays > maxHoldDays) {
+		return fail("tenders.hold_days must be 1..%d", maxHoldDays)
 	}
 	keys, prios := map[string]bool{}, map[int]bool{}
 	for i, r := range rs.Rules {
@@ -159,7 +165,7 @@ func (rs *RuleSet) Validate(ceiling Ceiling) error {
 		case r.Priority < 0 || prios[r.Priority]:
 			return fail("%s.priority must be unique and non-negative", at)
 		case r.Kind != "one_to_one":
-			// [OPEN] one_to_many, many_to_one and aggregate rules are not in engine version 1.
+			// [OPEN] one_to_many, many_to_one and aggregate rules are not in the engine.
 			return fail("%s.kind %q is not supported by engine version %s (one_to_one only)", at, r.Kind, EngineVersion)
 		case r.Confidence != "auto" && r.Confidence != "review":
 			return fail("%s.confidence must be auto or review", at)

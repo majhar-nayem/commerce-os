@@ -27,6 +27,7 @@ type runState struct {
 	in        Input
 	pool      []*Record // open records considered by this run, sorted
 	settled   []*Record // matched earlier, carried only for their payout's decomposition
+	held      []*Record // matched earlier with a tender that may still change
 	inPool    map[string]bool
 	dups      []*Record // records that lost a natural-key clash
 	items     map[string]*Item
@@ -43,6 +44,26 @@ type runState struct {
 	consumed  map[string]bool   // settled records closed by a balanced payout
 	unapplied []Unapplied
 	decomps   []Decomposition
+
+	active     map[string]bool      // directives in effect
+	tender     map[string]string    // matched record id -> the tender of its group
+	decided    map[string]string    // tender id -> the directive that formed its group before this run
+	refusedOn  map[string]string    // directive id -> why it does not take a held group apart
+	formedBy   map[string]string    // matched record id -> the directive that formed its group
+	related    map[string][]*Record // what a finding's record was compared with
+	paid       map[string]bool      // transactions whose payout is balanced
+	settlement map[string]bool      // records grouped as part of a payout's settlement
+	linked     map[string]bool      // transactions on a tender's payment intent
+	quiet      map[string]bool      // unmatched, but no problem of their own: no finding
+	sums       map[string]*TenderSums
+}
+
+// entry is the best revision of one record while the pool is assembled.
+type entry struct {
+	rec   *Record
+	item  OpenItem // what was carried forward about it
+	was   string   // the tender whose match a new revision of this record undid
+	fresh bool     // first seen in this run
 }
 
 // Run executes the matching pipeline (§5.6.4). It is a pure function of its input.
@@ -53,11 +74,21 @@ func Run(in Input) (*Result, error) {
 	s := &runState{in: in, items: map[string]*Item{}, traces: map[string]*Trace{}, grouped: map[string]string{},
 		confirmed: map[string]bool{}, excluded: map[string]bool{}, tooLarge: map[string]bool{},
 		forbidden: map[[2]string]bool{}, cands: map[string][]Candidate{}, notes: map[string]string{},
-		balanced: map[string]bool{}, consumed: map[string]bool{}, inPool: map[string]bool{}}
+		balanced: map[string]bool{}, consumed: map[string]bool{}, inPool: map[string]bool{},
+		active: map[string]bool{}, tender: map[string]string{}, formedBy: map[string]string{}, related: map[string][]*Record{}, decided: map[string]string{}, refusedOn: map[string]string{},
+		paid: map[string]bool{}, settlement: map[string]bool{}, linked: map[string]bool{}, quiet: map[string]bool{},
+		sums: map[string]*TenderSums{}}
+	for _, d := range in.Directives {
+		s.active[d.ID] = true
+		if d.Kind == "force_unmatch" && len(d.Subjects) == 2 {
+			s.forbidden[pairKey(d.Subjects[0], d.Subjects[1])] = true
+		}
+	}
 	if err := s.assemble(); err != nil {
 		return nil, err
 	}
 	s.applyDirectives()
+	s.matchTenders()
 	rules := slices.Clone(in.Rules.Rules)
 	slices.SortFunc(rules, func(a, b Rule) int { return cmp.Compare(a.Priority, b.Priority) })
 	for _, r := range rules {
@@ -77,27 +108,29 @@ func Run(in Input) (*Result, error) {
 // assemble builds the pool: base open items plus inputs, one revision per natural key (the
 // highest); a different record claiming the same key and revision is a duplicate.
 func (s *runState) assemble() error {
-	type entry struct {
-		rec   *Record
-		state string
-	}
 	best := map[string]entry{}
 	var dups []*Record
-	add := func(r Record, state string) error {
+	add := func(r Record, from OpenItem, fresh bool) error {
 		if r.ID == "" || r.Revision < 1 || r.Currency == "" || r.Amount == math.MinInt64 || r.Fee == math.MinInt64 {
 			return fmt.Errorf("%w: record %q is incomplete or out of range", ErrInvariant, r.ID)
 		}
 		rc := r
 		k := rc.naturalKey()
 		cur, ok := best[k]
+		next := entry{rec: &rc, item: from, fresh: fresh}
+		if ok { // it takes the place of cur, and with it what was known about cur
+			next.was = cmp.Or(cur.item.Tender, cur.was)
+			next.item.OnTender = cur.item.OnTender && intentKey(&rc) == intentKey(cur.rec)
+			next.item.PaidOut = cur.item.PaidOut && rc.Fields["payout_external_id"] == cur.rec.Fields["payout_external_id"]
+		}
 		switch {
 		case !ok || rc.Revision > cur.rec.Revision:
-			best[k] = entry{&rc, state}
+			best[k] = next
 		case rc.Revision == cur.rec.Revision && rc.ID != cur.rec.ID:
 			// Keep the lower id; report the other. Deterministic whatever the input order.
 			if rc.ID < cur.rec.ID {
 				dups = append(dups, cur.rec)
-				best[k] = entry{&rc, state}
+				best[k] = next
 			} else {
 				dups = append(dups, &rc)
 			}
@@ -107,28 +140,47 @@ func (s *runState) assemble() error {
 		return nil
 	}
 	for _, o := range s.in.Base {
-		if o.State != StateOpen && o.State != StateSettled {
+		if o.State != StateOpen && o.State != StateSettled && o.State != StateMatched ||
+			o.State == StateMatched && o.Tender == "" || o.State == StateOpen && o.Tender != "" {
 			return fmt.Errorf("%w: open item state %q", ErrInvariant, o.State)
 		}
-		if err := add(o.Record, o.State); err != nil {
+		if err := add(o.Record, o, false); err != nil {
 			return err
 		}
 	}
 	for _, r := range s.in.Records {
-		if err := add(r, StateOpen); err != nil {
+		if err := add(r, OpenItem{State: StateOpen}, true); err != nil {
 			return err
 		}
 	}
+	reopened := s.reopen(best)
 	for _, e := range best {
-		if e.state == StateSettled {
-			s.settled = append(s.settled, e.rec)
-		} else {
+		id, t := e.rec.ID, e.item.Tender
+		s.paid[id] = e.item.PaidOut
+		if e.rec.Kind == KindOrderTender {
+			s.decided[id] = e.item.Directive
+		}
+		if e.item.OnTender {
+			s.linked[id] = true
+		}
+		switch {
+		case e.item.State == StateOpen || reopened[t]:
 			s.pool = append(s.pool, e.rec)
-			s.inPool[e.rec.ID] = true
+			s.inPool[id] = true
+			continue
+		case e.item.State == StateSettled:
+			s.settled = append(s.settled, e.rec)
+		default:
+			s.held = append(s.held, e.rec)
+		}
+		if t != "" {
+			s.tender[id] = t
+			s.formedBy[id] = e.item.Directive
 		}
 	}
 	slices.SortFunc(s.pool, recordOrder)
 	slices.SortFunc(s.settled, recordOrder)
+	slices.SortFunc(s.held, recordOrder)
 	slices.SortFunc(dups, recordOrder)
 	s.dups = dups
 	for _, d := range dups {
@@ -157,8 +209,18 @@ func (s *runState) applyDirectives() {
 	ds := slices.Clone(s.in.Directives)
 	slices.SortFunc(ds, func(a, b Directive) int { return cmp.Compare(a.ID, b.ID) })
 	byID := map[string]*Record{}
+	onIntent := map[string][]*Record{}
 	for _, r := range s.pool {
 		byID[r.ID] = r
+		if k := intentKey(r); k != "" && r.Kind == KindProviderTransaction {
+			onIntent[k] = append(onIntent[k], r)
+		}
+	}
+	open := func(id string) *Record {
+		if r := byID[id]; r != nil && s.available(r) {
+			return r
+		}
+		return nil
 	}
 	skip := func(d Directive, reason string) { s.unapplied = append(s.unapplied, Unapplied{d.ID, reason}) }
 	for _, d := range ds {
@@ -183,49 +245,91 @@ func (s *runState) applyDirectives() {
 		}
 		if len(d.Subjects) != 2 {
 			skip(d, "force_unmatch_needs_two_subjects")
-			continue
 		}
-		s.forbidden[pairKey(d.Subjects[0], d.Subjects[1])] = true
 	}
 	for _, d := range ds {
 		if d.Kind != "force_match" && d.Kind != "accept_variance" {
 			continue
 		}
-		var members []*Record
-		ok := len(d.Subjects) >= 2
-		for _, id := range d.Subjects {
-			r := byID[id]
-			if r == nil || !s.available(r) || slices.Contains(members, r) {
-				ok = false
-				break
+		members, variance, refused := s.decide(d, open, onIntent)
+		if refused != "" {
+			if !slices.ContainsFunc(d.Subjects, func(id string) bool { return !s.inPool[id] && s.formedBy[id] == d.ID }) { // else it is in force
+				skip(d, cmp.Or(s.refusedOn[d.ID], refused))
 			}
-			members = append(members, r)
-		}
-		if !ok {
-			skip(d, "subjects_not_open")
 			continue
 		}
-		if slices.ContainsFunc(members, func(r *Record) bool { return r.Currency != members[0].Currency }) {
-			skip(d, "mixed_currencies") // INV-R-6: no FX evidence in a manual group
-			continue
-		}
-		// variance = |first| - sum of |rest|, in checked arithmetic: 50 large subjects can overflow.
-		parts := []money.Amount{{Minor: magnitude(members[0].Amount), Currency: money.Code(members[0].Currency)}}
-		for _, r := range members[1:] {
-			parts = append(parts, money.Amount{Minor: -magnitude(r.Amount), Currency: money.Code(r.Currency)})
-		}
-		sum, err := money.Sum(money.Code(members[0].Currency), parts...)
-		if err != nil {
-			skip(d, "amount_overflow")
-			continue
-		}
-		variance := sum.Minor
 		card := "1:1"
 		if len(members) > 2 {
 			card = "1:N"
 		}
 		s.group(members[0], members[1:], card, "confirmed", "", d.ID, variance, 0, "matched_by_directive")
 	}
+}
+
+// decide checks a force_match or accept_variance against the records it names, and returns them with the
+// difference it accepts, or why it cannot be applied. open gives a record that is free to be matched.
+func (s *runState) decide(d Directive, open func(id string) *Record, onIntent map[string][]*Record) (
+	members []*Record, variance int64, refused string) {
+	var tenders, others int // others: neither tender nor provider transaction
+	for _, id := range d.Subjects {
+		r := open(id)
+		if r == nil || slices.Contains(members, r) {
+			return nil, 0, "subjects_not_open"
+		}
+		members = append(members, r)
+		switch r.Kind {
+		case KindOrderTender:
+			tenders++
+		case KindProviderTransaction:
+		default:
+			others++
+		}
+	}
+	if len(members) < 2 {
+		return nil, 0, "subjects_not_open"
+	}
+	if tenders > 0 && (others > 0 || tenders == len(members)) {
+		return nil, 0, "tender_needs_transactions"
+	}
+	if slices.ContainsFunc(members, func(r *Record) bool { return r.Currency != members[0].Currency }) {
+		return nil, 0, "mixed_currencies" // INV-R-6: no FX evidence in a manual group
+	}
+	for _, t := range members {
+		if t.Kind != KindOrderTender {
+			continue
+		}
+		if refused := s.refuseTender(d, t, members, open, onIntent[intentKey(t)]); refused != "" {
+			return nil, 0, refused
+		}
+	}
+	// variance = |first| - sum of |rest|, in checked arithmetic: 50 large subjects can overflow.
+	parts := []money.Amount{{Minor: magnitude(members[0].Amount), Currency: money.Code(members[0].Currency)}}
+	for _, r := range members[1:] {
+		parts = append(parts, money.Amount{Minor: -magnitude(r.Amount), Currency: money.Code(r.Currency)})
+	}
+	if tenders > 0 { // refunds take away from captures: what is left of the tenders - what the provider kept
+		slices.SortStableFunc(members, func(a, b *Record) int { // a tender leads its group
+			return cmp.Compare(btoi(b.Kind == KindOrderTender), btoi(a.Kind == KindOrderTender))
+		})
+		for i, r := range members {
+			parts[i] = money.Amount{Minor: r.Amount, Currency: money.Code(r.Currency)}
+			if r.Kind != KindOrderTender {
+				parts[i].Minor = -r.Amount
+			}
+		}
+	}
+	sum, err := money.Sum(money.Code(members[0].Currency), parts...)
+	if err != nil {
+		return nil, 0, "amount_overflow"
+	}
+	return members, sum.Minor, ""
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func pairKey(a, b string) [2]string {
@@ -253,7 +357,7 @@ type pair struct {
 func (s *runState) applyRule(rule Rule) error {
 	blocksL, blocksR := map[string][]*Record{}, map[string][]*Record{}
 	for _, r := range s.pool {
-		if !s.available(r) {
+		if !s.available(r) || s.linked[r.ID] {
 			continue
 		}
 		if rule.Left.selects(r) {
@@ -330,7 +434,7 @@ func (s *runState) evaluate(rule Rule, l, r *Record) (pair, string) {
 	case s.forbidden[pairKey(l.ID, r.ID)]:
 		return p, "forbidden_by_directive"
 	case l.Currency != r.Currency:
-		return p, "currency" // INV-R-6: engine version 1 has no FX evidence rules
+		return p, "currency" // INV-R-6: the engine has no FX evidence rules
 	}
 	for _, e := range rule.Equal {
 		if l.field(e.Left) == "" || l.field(e.Left) != r.field(e.Right) {
@@ -397,6 +501,12 @@ func (s *runState) group(left *Record, rights []*Record, card, status, ruleKey, 
 		if status == "confirmed" {
 			s.confirmed[r.ID] = true
 		}
+		if left.Kind == KindOrderTender {
+			s.tender[r.ID], s.formedBy[r.ID] = left.ID, directiveID
+		}
+		if ruleKey == ruleKeyPayoutSettle {
+			s.settlement[r.ID] = true
+		}
 	}
 	s.groups = append(s.groups, g)
 }
@@ -412,6 +522,7 @@ func (s *runState) item(r *Record, outcome, groupID string, variance int64, rule
 }
 
 func (s *runState) trace(r *Record, ruleKey, reason string, d TraceDetail) *Trace {
+	d.Tender = s.sums[r.ID]
 	t := &Trace{ID: deriveID(s.in.Fingerprint, "trace", r.ID), SubjectRecordID: r.ID, RuleKey: ruleKey, Reason: reason, Detail: d}
 	s.traces[t.ID] = t
 	if it := s.items[r.ID]; it != nil {

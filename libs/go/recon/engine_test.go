@@ -276,7 +276,7 @@ func TestLatestRevisionWins(t *testing.T) {
 	old := order("A", 9_000, day(1, 10))
 	newer := order("A", 10_000, day(1, 10))
 	newer.ID, newer.Revision = "o-A2", 2
-	res := run(t, Input{Rules: rules(t, starter), Base: []OpenItem{{StateOpen, old}},
+	res := run(t, Input{Rules: rules(t, starter), Base: []OpenItem{{State: StateOpen, Record: old}},
 		Records: []Record{newer, capture("c1", "A", "", 10_000, 0, day(1, 11))}})
 	if item(t, res, "o-A2").Outcome != OutcomeMatched {
 		t.Fatalf("items %+v", res.Items)

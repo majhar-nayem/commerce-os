@@ -34,6 +34,40 @@ worker ──claim (SKIP LOCKED, lease 60 s, fencing token)──▶ load + veri
 | Tenant isolation | Tenant work runs as `app_rw` under forced RLS; the queue claim is the only cross-tenant step (`svc_maintenance`). An import event must name the tenant's own content-addressed snapshot key and an account of its merchant, so an event cannot make recon read another tenant's object; the worker re-checks every key it opens. Callers with no role on the merchant get 404. |
 | Events are never lost | `RunCompleted` / `RunFailed` go through the transactional outbox; findings, and the facts analytics reads (`libs/go/recon/facts.go`), travel by claim check (URI + hash), never in the event (D6). The consumer commits offsets only after the database transaction, and de-duplicates on the envelope id. An event no retry can fix (a foreign key, a reused commit sequence, an out-of-order commit) is rejected and logged instead of blocking its partition; an account the tenancy replica does not know yet is retried. |
 
+## The store's own orders
+
+A first-party order arrives with its tenders. Each provider tender is a record of its own (`order_tender`), and a
+built-in rule matches it before any rule of the scope: by payment intent, exactly, at zero tolerance (Part 05
+§5.14.12). The tender, its captures and its refunds form one group.
+
+- **It matches** when the captures add up to the captured part of the tender and the refunds to the refunded part.
+  A record beyond that, such as a second capture or a refund the store never made, is a finding on its own and
+  leaves the match alone.
+- **It is behind** when the provider shows less than the order says. Only the tender is a finding
+  (`unmatched_order`, or `unsettled_refund` with the missing amount); what did arrive waits quietly.
+- **Nothing captured yet, or never:** no finding, and not counted in the match rate. The same goes for an order
+  for nothing.
+- **Every finding names the other records on the payment intent** (`related`, at most 49), so a person can decide
+  about the tender and its captures together.
+- **It is matched again** when the order gets a new revision, or a record appears or is corrected on its payment
+  intent. The result does not depend on what arrived first (property test). For this a matched group stays in the
+  open items for `tenders.hold_days` after its last activity (1 to 730, default 180). A change after that is
+  reported as unmatched. The held records count towards the size of a run
+  (2,000,000): with the default, about 11,000 records a day. Beyond that runs fail with `too_large`, and lowering
+  `hold_days` then no longer helps, so choose it with the volume in mind.
+- **A person's decision covers the amounts they saw.** A `force_match` or `accept_variance` on a tender names its
+  revision (`subject_revisions`) and applies to no other (`subject_revised`), however late it is approved. It
+  must also name every transaction the provider reported on the payment intent (`transactions_missing`), except
+  those a person set apart with `force_unmatch`: otherwise it would settle a difference that was never shown.
+  Revoking it takes the group apart; do that first to decide again when a further transaction arrives. After a `force_unmatch` is revoked, a group that matched meanwhile stands, so
+  of two equal captures the other one may be the one reported.
+- **A capture waits for its order.** With a `tenders` section, a capture or refund that names a payment intent
+  stays a finding (`no_tender`) until its order arrives, and is never explained away as part of a payout.
+  This covers imported orders in the same scope too: give their captures and refunds a rule, or a scope of their own. The
+  section is required for a scope with a `commerceos` account.
+- Rules of the scope never see a transaction that was on one of the store's payment intents, even after the
+  tender has left.
+
 ## API
 
 Gateway-asserted identity (`X-Tenant-Id`, `X-Principal-Type`, `X-Principal-Id`); RFC 9457 errors.
@@ -50,7 +84,7 @@ Gateway-asserted identity (`X-Tenant-Id`, `X-Principal-Type`, `X-Principal-Id`);
 | `POST` | `/v1/runs/{id}/cancel` | reconciler |
 | `GET` | `/v1/runs/{id}/items?outcome=&after=&limit=` | viewer+ |
 | `GET` | `/v1/runs/{id}/payout-decompositions` | viewer+ |
-| `POST` | `/v1/scopes/{id}/directives` `{kind, subjects, justification, resolution_id?, revokes_directive_id?}` | approver (users only) |
+| `POST` | `/v1/scopes/{id}/directives` `{kind, subjects, subject_revisions?, justification, resolution_id?, revokes_directive_id?}` | approver (users only) |
 
 A rule set (format 1):
 
@@ -61,8 +95,11 @@ A rule set (format 1):
    "block": {"left": "order_reference", "right": "external_id"},
    "amount": {"left": "amount", "right": "amount", "abs_minor": 100, "bps": 0},
    "date_window_days": 3, "confidence": "auto"}],
- "payouts": {"enabled": true, "bank_window_days": 5}}
+ "payouts": {"enabled": true, "bank_window_days": 5},
+ "tenders": {"hold_days": 180}}
 ```
+
+`tenders` is required for a scope with a `commerceos` account, and optional otherwise.
 
 ## `cos`: the same engine on a laptop
 
@@ -97,6 +134,17 @@ A worker holds a run in memory: a snapshot over 256 MiB, or a run over two milli
 with `too_large` instead of exhausting the process. Every later run of that scope fails the same way
 until the limit is raised or the scope is split: the failure says so rather than skipping the input.
 
+**Upgrading across engine versions.** The engine's version is part of every fingerprint. A worker requests a run
+that was queued for an earlier version again, and leaves one of a newer version in the queue. Version 1 workers
+do neither: stop every version 1 process, the API and the consumer included, before version 2 starts.
+Upgrade the exceptions service first, since it opens a finding kind it does not know as `data_quality`.
+`cos replay` needs the engine that made the report.
+
+A scope that already has a `commerceos` account needs two more steps. Activate a rule set with a `tenders`
+section: the section is checked on activation, not when a run starts. And if version 1 already carried store
+orders forward, they stay unmatched orders: reconcile the accounts in a new scope and set the old one's `status`
+to `archived` in the database (there is no API for that yet).
+
 ```bash
 services/recon/scripts/integration.sh      # PostgreSQL 18, real migrations, RLS on
 docker build -f services/recon/Dockerfile -t commerceos/recon .
@@ -104,8 +152,11 @@ docker build -f services/recon/Dockerfile -t commerceos/recon .
 
 ## Open
 
-- The built-in rule `capture ↔ order.tender` (Part 05 §5.14.12): store orders arrive with their tenders,
-  but until it exists a scope that includes the `commerceos` account shows them as unmatched orders.
+- Store orders: gift-card and store-credit tenders are not checked against pricing's ledger (no record kind for
+  redemptions yet), and a capture settled in another currency than the order never matches (no FX evidence rule).
+- A tender whose capture was settled inside a paid payout before the scope had a `tenders` section stays
+  unmatched: settled records are not carried forward.
+- There is no grace period: a capture that the provider has not reported yet is a finding until it arrives.
 - One-to-many, many-to-one and aggregate rules; partitioned execution of very large scopes
   (`run_partitions` exists in the schema, the worker runs a scope in one piece).
 - What-if runs and diffs (WF-18); tenant-required approval before rule activation (WF-02).

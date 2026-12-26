@@ -9,6 +9,7 @@
 package recon
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,11 +19,14 @@ import (
 
 // EngineVersion is the engine's semantics version, part of every run fingerprint. Any change to
 // matching behaviour, hashing or output encoding must bump it.
-const EngineVersion = "1"
+//
+// Version 2 added the built-in rule for the store's own orders.
+const EngineVersion = "2"
 
 // Record kinds (Part 08 reconciliation_items.record_kind).
 const (
 	KindOrder               = "order"
+	KindOrderTender         = "order_tender" // one provider tender of a first-party order
 	KindProviderTransaction = "provider_transaction"
 	KindPayout              = "payout"
 	KindBankLine            = "bank_statement_line"
@@ -44,6 +48,10 @@ type Record struct {
 	At         time.Time `json:"at"`                 // instant; dates are midnight UTC
 	// Fields holds the matchable text fields by name (see Fields in rules.go); empty ones are absent.
 	Fields map[string]string `json:"fields,omitempty"`
+	// Captured and Refunded apply to tenders: what the order says was taken and given back so far. Amount is
+	// what is left of it.
+	Captured int64 `json:"captured_minor,omitempty"`
+	Refunded int64 `json:"refunded_minor,omitempty"`
 	// PayoutStatus and PayoutDate apply to payouts: the date a deposit is expected from.
 	PayoutStatus string    `json:"payout_status,omitempty"`
 	PayoutDate   time.Time `json:"payout_date,omitzero"`
@@ -64,8 +72,31 @@ func (r *Record) field(name string) string {
 
 func normalise(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
 
-// FromSnapshot converts one snapshot line into an engine record.
-func FromSnapshot(l snapshot.Line) Record {
+// FromSnapshot converts one snapshot line into engine records. A first-party order becomes one record per
+// provider tender, since those are what a provider can confirm; its gift cards and store credit are not
+// matched against providers (§5.14.12), so an order paid only with them gives none.
+func FromSnapshot(l snapshot.Line) []Record {
+	if o := l.Record.Order; o != nil && len(o.Tenders) > 0 {
+		var out []Record
+		for i, t := range o.Tenders {
+			if t.Kind != parse.TenderProvider {
+				continue
+			}
+			f := map[string]string{"order_reference": l.Record.ExternalID, "payment_reference": t.PaymentIntentID,
+				"provider_account_id": t.ProviderAccountID}
+			if o.MerchantStatus != "" {
+				f["merchant_status"] = o.MerchantStatus
+			}
+			out = append(out, Record{ID: l.TenderIDs[i], Revision: l.Revision, Kind: KindOrderTender, AccountID: l.AccountID,
+				ExternalID: fmt.Sprintf("%s#%d", l.Record.ExternalID, t.Index), Currency: l.Record.Currency,
+				Amount: t.Captured - t.Refunded, Captured: t.Captured, Refunded: t.Refunded, At: o.OrderedAt.UTC(), Fields: f})
+		}
+		return out
+	}
+	return []Record{fromLine(l)}
+}
+
+func fromLine(l snapshot.Line) Record {
 	src := l.Record
 	r := Record{ID: l.RecordID, Revision: l.Revision, Kind: string(src.Kind), AccountID: l.AccountID,
 		ExternalID: src.ExternalID, Synthetic: src.Identity == "synthetic", Currency: src.Currency,
@@ -112,7 +143,7 @@ func FromSnapshot(l snapshot.Line) Record {
 // FromParsed converts a freshly parsed record (the CLI, which has no stored ids) using the given
 // id; revision 1.
 func FromParsed(id, accountID string, rec *parse.Record) Record {
-	return FromSnapshot(snapshot.Line{V: snapshot.Version, AccountID: accountID, RecordID: id, Revision: 1, Record: rec})
+	return fromLine(snapshot.Line{V: snapshot.Version, AccountID: accountID, RecordID: id, Revision: 1, Record: rec})
 }
 
 func dateOf(t time.Time) time.Time {

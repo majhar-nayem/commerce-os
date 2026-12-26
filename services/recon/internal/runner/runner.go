@@ -173,6 +173,13 @@ func (s *Service) WorkOnce(ctx context.Context) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
+	if errors.Is(err, errOutdated) {
+		log.Info("run was requested for an earlier engine; requesting it again")
+		if err := s.supersede(ctx, c, false); err != nil {
+			log.Error("could not request the run again; the lease will expire and the run retry", "error", err)
+		}
+		return true, nil
+	}
 	s.handleFailure(ctx, c, err, log)
 	return true, nil
 }
@@ -286,6 +293,9 @@ func (s *Service) load(ctx context.Context, c store.Claim) (*plan, error) {
 		r, err := tx.LockLeased(ctx, c.RunID, c.Token)
 		if err != nil {
 			return err
+		}
+		if r.EngineVersion != recon.EngineVersion {
+			return errOutdated
 		}
 		p.run = r
 		if p.scope, err = tx.GetScope(ctx, r.ScopeID, false); err != nil {
@@ -442,7 +452,7 @@ func (s *Service) execute(ctx context.Context, c store.Claim) error {
 				if s.MaxRunRecords > 0 && len(records)+len(p.baseItems) >= s.MaxRunRecords {
 					return errTooMany
 				}
-				records = append(records, recon.FromSnapshot(l))
+				records = append(records, recon.FromSnapshot(l)...)
 				return nil
 			})
 		})
@@ -519,6 +529,9 @@ func (s *Service) put(ctx context.Context, prefix string, want [32]byte, write f
 	return obj, nil
 }
 
+// errOutdated is a run whose fingerprint names an earlier engine: this one would give another result.
+var errOutdated = errors.New("runner: the run was requested for another engine version")
+
 // errSuperseded aborts the completion transaction when the head moved.
 var errSuperseded = errors.New("runner: head moved")
 
@@ -570,18 +583,19 @@ func (s *Service) complete(ctx context.Context, c store.Claim, p *plan, res *rec
 	if !errors.Is(err, errSuperseded) {
 		return err
 	}
-	return s.supersede(ctx, c, p.run.ScopeID)
+	return s.supersede(ctx, c, true)
 }
 
 // supersede ends a run whose base is no longer the head and queues its replacement, which starts
-// from the new head (INV-R-8). After three supersedes in a row the run fails instead of looping.
-func (s *Service) supersede(ctx context.Context, c store.Claim, scopeID string) error {
+// from the new head (INV-R-8). After three supersedes in a row because the head moved, the run fails instead
+// of looping; a run of an earlier engine is replaced at most once, so it does not count.
+func (s *Service) supersede(ctx context.Context, c store.Claim, moved bool) error {
 	return s.Store.InTenant(ctx, c.TenantID, func(tx store.Tx) error {
 		r, err := tx.LockLeased(ctx, c.RunID, c.Token)
 		if err != nil {
 			return err
 		}
-		if r.SupersedeCount >= maxSupersedes {
+		if moved && r.SupersedeCount >= maxSupersedes {
 			if err := tx.EndRun(ctx, r.ID, c.Token, "failed", FailSupersedeLimit, "the scope head kept moving", 0); err != nil {
 				return err
 			}
@@ -594,7 +608,11 @@ func (s *Service) supersede(ctx context.Context, c store.Claim, scopeID string) 
 			return err
 		}
 		s.Log.Info("run superseded; re-queued from the new head", "tenant_id", c.TenantID, "run_id", r.ID)
-		_, _, err = tx.RequestRun(ctx, r.ScopeID, s.requestOptions(r.RequestedBy, r.SupersedeCount+1))
+		count := r.SupersedeCount
+		if moved {
+			count++
+		}
+		_, _, err = tx.RequestRun(ctx, r.ScopeID, s.requestOptions(r.RequestedBy, count))
 		return err
 	})
 }

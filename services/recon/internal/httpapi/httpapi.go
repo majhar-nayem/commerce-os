@@ -339,18 +339,19 @@ func (a *API) decompositions(w http.ResponseWriter, r *http.Request, p runner.Pr
 
 func (a *API) directive(w http.ResponseWriter, r *http.Request, p runner.Principal) {
 	var body struct {
-		Kind          string   `json:"kind"`
-		Subjects      []string `json:"subjects"`
-		Justification string   `json:"justification"`
-		ResolutionID  string   `json:"resolution_id"`
-		Revokes       string   `json:"revokes_directive_id"`
+		Kind          string         `json:"kind"`
+		Subjects      []string       `json:"subjects"`
+		Revisions     map[string]int `json:"subject_revisions"`
+		Justification string         `json:"justification"`
+		ResolutionID  string         `json:"resolution_id"`
+		Revokes       string         `json:"revokes_directive_id"`
 	}
 	if err := decode(r, &body); err != nil {
 		a.badBody(w, err)
 		return
 	}
 	d, created, err := a.Service.RecordDirective(r.Context(), p, r.PathValue("id"), runner.DirectiveRequest{
-		Kind: body.Kind, Subjects: body.Subjects, Justification: body.Justification, ResolutionID: body.ResolutionID,
+		Kind: body.Kind, Subjects: body.Subjects, SubjectRevisions: body.Revisions, Justification: body.Justification, ResolutionID: body.ResolutionID,
 		Revokes: body.Revokes})
 	if err != nil {
 		a.fail(w, r, err)

@@ -54,13 +54,19 @@ const (
 type facts struct {
 	records map[string]*Record // by id
 	settled map[string]bool    // matched in an earlier run and only settled with their payout now
+	idle    map[string]bool    // no money was due or taken yet, so there is no verdict
 	carries map[string]bool    // the left record of each match with a variance
 	payouts []PayoutFact
 }
 
 // newFacts prepares the facts of a finished result.
 func (s *runState) newFacts(res *Result, byID map[string]*Record) *facts {
-	f := &facts{records: byID, settled: s.consumed, carries: map[string]bool{}}
+	f := &facts{records: byID, settled: s.consumed, idle: map[string]bool{}, carries: map[string]bool{}}
+	for _, r := range s.pool {
+		if s.nothingDue(r) || s.notes[r.ID] == "nothing_captured" {
+			f.idle[r.ID] = true
+		}
+	}
 	for _, g := range res.Groups {
 		for _, m := range g.Members {
 			if g.Variance != 0 && m.Role == "left" {
@@ -138,12 +144,13 @@ func (f *facts) record(it Item) RecordFact {
 
 // WriteFacts writes the facts, one JSON object per line: records, then payouts, each in a total order. A
 // record that was matched in an earlier run and is only settled with its payout now is left out: it keeps
-// the verdict, and the variance, it got then.
+// the verdict, and the variance, it got then. So is an order that nothing was due or captured on: counting it
+// as unmatched would say that money is missing.
 func (res *Result) WriteFacts(w io.Writer) error {
 	buf := bufio.NewWriter(w)
 	enc := json.NewEncoder(buf)
 	for _, it := range res.Items {
-		if res.facts.settled[it.RecordID] {
+		if res.facts.settled[it.RecordID] || res.facts.idle[it.RecordID] {
 			continue
 		}
 		if err := enc.Encode(res.facts.record(it)); err != nil {
