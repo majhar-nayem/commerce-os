@@ -603,8 +603,8 @@ One repository per aggregate root; repositories never return another context's a
 | Data | Owner (writes) | Others obtain it via | Never via |
 |---|---|---|---|
 | Tenants, merchants, users, roles, provider-account registry | platform | `platform.tenancy.v1` → local read-only replicas (authorisation and scope validation without a synchronous call per request) | platform DB |
-| Canonical records | ingestion | Parquet snapshots (bulk, engine); gRPC `GetRecords` (point lookups, UI and AI) | ingestion DB |
-| Runs, groups, items, traces, decompositions | recon | gRPC queries; findings files; `recon.runs.v1` | recon DB |
+| Canonical records | ingestion | Parquet snapshots (bulk, engine); `GET /v1/records/{id}` (point lookups, UI and AI); gRPC `GetRecords` (several at once) | ingestion DB |
+| Runs, groups, items, traces, decompositions | recon | REST queries, `GET /v1/runs/{id}/items/{record_id}` for a decision trace; findings files; `recon.runs.v1` | recon DB |
 | Exceptions, resolutions | exceptions | REST/gRPC queries; `exceptions.v1` | exceptions DB |
 | Analytics | analytics (derived) | Query API | — |
 | Audit log | platform (audit-writer) | Audit API (admin, auditor) | — |
