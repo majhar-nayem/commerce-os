@@ -30,7 +30,7 @@ shop    ──/api/v1/storefront/… + X-Shop──▶ edge ──/v1/shops/{han
 | A customer is who platform says | A signed-in shopper shows `X-Customer-Token`. Platform is asked whose it is on every request that depends on it, and only its answer becomes `X-Customer-Id`. A session that is over is a 401 `session_over`, not a guest. |
 | One stranger can only ask so often | Opening carts and checkouts, trying codes, paying and signing in are limited per address and minute (429); an IPv6 address counts with its /64. |
 | The page never holds a token that opens the API | The cookie is an HttpOnly, SameSite=Lax random id. Redis has its hash as the key and the tokens under AES-256-GCM, so neither a copy of Redis nor a script in the page yields a usable token. Tokens are renewed by one request at a time. The provider's sign-out address, which the page is given when the session has ended, names the person by their ID token, as OpenID Connect asks. |
-| Another site cannot act for the reader | Writes with a cookie need `Origin` to be this origin. The CSP allows this origin's files only and no framing. |
+| Another site cannot act for the reader | Writes with a cookie need `Origin` to be this origin. Reads with one are refused when the browser says (`Sec-Fetch-Site`) that another site caused them, since some are recorded in the reader's name. The CSP allows this origin's files only and no framing. |
 | A lost answer is not called a failure | A service that was never reached is 503. A write that was sent and not answered is 504 `outcome_unknown`: it may have been done. Nothing is retried here. |
 | Sessions end | After an hour without use, twelve hours in all, on sign-out (here and at the provider), and when the provider refuses to renew. |
 

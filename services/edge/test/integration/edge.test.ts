@@ -391,6 +391,18 @@ describe("forwarding", () => {
     expect(asked).toBe("Bearer cos_test_abc");
   });
 
+  it("a link on another site cannot make a read in somebody's name", async () => {
+    const { cookies } = await signIn();
+    const get = (site?: string) => app.inject({ url: "/api/v1/scopes", cookies, headers: site === undefined ? {} : { "sec-fetch-site": site } });
+    for (const site of ["cross-site", "same-site"]) {
+      expect((await get(site)).json().code, site).toBe("cross_origin");
+    }
+    expect(seen).toEqual([]);
+    for (const site of ["same-origin", "none", undefined]) {
+      expect((await get(site)).statusCode, site).toBe(200);
+    }
+  });
+
   it("passes on the tenant asked for and platform's refusal", async () => {
     const { cookies } = await signIn();
     authn = (req) => (req.headers["x-tenant-slug"] === "acme" ? { status: 204 } : { status: 401, body: { code: "tenant_required", tenants: ["acme", "globex"] } });
