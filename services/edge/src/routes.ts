@@ -105,11 +105,14 @@ const TABLE: Partial<Record<ServiceName, string>> = {
     POST  /v1/variants/:id/activate
     GET   /v1/merchants/:id/categories
     POST  /v1/merchants/:id/categories
-    PATCH /v1/categories/:id`,
+    PATCH /v1/categories/:id
+    DELETE /v1/categories/:id`,
   pricing: `
     GET   /v1/merchants/:id/price-lists
     POST  /v1/merchants/:id/price-lists
     GET   /v1/price-lists/:id
+    GET   /v1/price-lists/:id/prices
+    POST  /v1/price-lists/:id/changes
     POST  /v1/price-lists/:id/versions
     GET   /v1/price-list-versions/:id
     PUT   /v1/price-list-versions/:id/prices
