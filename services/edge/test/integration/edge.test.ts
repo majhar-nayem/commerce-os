@@ -217,7 +217,7 @@ beforeEach(() => {
   customerAsks = [];
   customerStatus = undefined;
   authn = () => ({ status: 204 });
-  reconAnswer = (res) => res.writeHead(200, { "content-type": "application/json", "x-internal": "yes", "set-cookie": "a=b" }).end(`{"ok":true}`);
+  reconAnswer = (res) => res.writeHead(200, { "content-type": "application/json", "x-internal": "yes", "set-cookie": "a=b", "x-as-of": "never", "x-lagging": "true" }).end(`{"ok":true}`);
   Object.assign(idp, { lifetime: 300, renewal: "ok", nonceOverride: undefined, renewals: 0 });
 });
 afterAll(async () => {
@@ -372,6 +372,8 @@ describe("forwarding", () => {
     expect([h.cookie, h.authorization, h["x-anything"]]).toEqual([undefined, undefined, undefined]);
     // Nor does anything internal come back.
     expect([r.headers["x-internal"], r.headers["set-cookie"]]).toEqual([undefined, undefined]);
+    // How fresh a report is does: a CSV file has no other place to say it.
+    expect([r.headers["x-as-of"], r.headers["x-lagging"]]).toEqual(["never", "true"]);
     expect(r.headers["cache-control"]).toBe("no-store");
     expect(r.headers["x-correlation-id"]).toBe(h["x-correlation-id"]);
   });

@@ -2,7 +2,7 @@
 // that is not here does not exist from outside, so a new internal route is private until it is listed.
 // Platform's operator API is left out on purpose, and /v1/authn is the edge's own question. What a shopper
 // can reach without signing in is in shops.ts.
-export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai", "catalog", "pricing", "inventory", "checkout", "orders", "support", "dispatcher"] as const;
+export const SERVICES = ["platform", "recon", "exceptions", "ingestion", "ai", "catalog", "pricing", "inventory", "checkout", "orders", "support", "dispatcher", "fulfilment", "analytics"] as const;
 export type ServiceName = (typeof SERVICES)[number];
 
 export interface PublicRoute {
@@ -17,6 +17,8 @@ export interface PublicRoute {
   as?: "token";
   /** Takes a file: a larger body, and more time to answer. */
   upload?: true;
+  /** Waits for a model: more time to answer. */
+  slow?: true;
 }
 
 const TABLE: Partial<Record<ServiceName, string>> = {
@@ -179,7 +181,6 @@ const TABLE: Partial<Record<ServiceName, string>> = {
     POST  /v1/tickets/:id/status
     POST  /v1/tickets/:id/assign
     POST  /v1/tickets/:id/messages
-    POST  /v1/tickets/:id/assist
     POST  /v1/tickets/:id/actions
     POST  /v1/tickets/:id/merge
     POST  /v1/tickets/:id/macros/:macro
@@ -197,11 +198,29 @@ const TABLE: Partial<Record<ServiceName, string>> = {
     PUT   /v1/support/macros/:id`,
   dispatcher: `
     POST  /v1/message-templates/install-defaults`,
+  fulfilment: `
+    GET   /v1/merchants/:id/fulfilment-orders
+    GET   /v1/merchants/:id/fulfilment-problems
+    GET   /v1/fulfilment-orders/:id
+    POST  /v1/orders/:id/confirm-pickup
+    POST  /v1/fulfilment-orders/:id/shipments
+    GET   /v1/shipments/:id
+    GET   /v1/shipments/:id/label
+    POST  /v1/shipments/:id/void
+    POST  /v1/shipments/:id/ship
+    POST  /v1/pickups/:id/ready
+    POST  /v1/pickups/:id/collect
+    GET   /v1/merchants/:id/carrier-accounts
+    POST  /v1/merchants/:id/carrier-accounts
+    PATCH /v1/carrier-accounts/:id`,
+  analytics: `
+    GET   /v1/merchants/:id/reports/:name`,
 };
 
 export const ROUTES: readonly PublicRoute[] = [
   { service: "platform", method: "POST", path: "/v1/invitations/accept", as: "token" },
   { service: "ingestion", method: "POST", path: "/v1/imports", upload: true },
+  { service: "support", method: "POST", path: "/v1/tickets/:id/assist", slow: true },
   ...SERVICES.flatMap((service) =>
     (TABLE[service] ?? "")
       .trim()

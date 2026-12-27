@@ -10,7 +10,7 @@ import type { Shop } from "./shops.js";
 const REQUEST_HEADERS = ["accept", "content-type", "content-length", "idempotency-key"];
 /** What a shopper shows for the cart or checkout they were given. */
 const SHOPPER_HEADERS = ["x-cart-token", "x-checkout-token"];
-const RESPONSE_HEADERS = ["content-type", "content-length", "location", "retry-after", "content-disposition"];
+const RESPONSE_HEADERS = ["content-type", "content-length", "location", "retry-after", "content-disposition", "x-as-of", "x-lagging"]; // the last two: how fresh a report is
 
 export interface Identity {
   tenantID: string;
