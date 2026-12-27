@@ -61,12 +61,6 @@ if (signedIn.status === 401) {
 export const me = (await api("/v1/me")).body;
 console.log(`tenant ${me.tenant.slug}, admin ${me.principal.display_name}`);
 
-// No rule may accept a difference until an admin says how much is acceptable: 10.00 here.
-const settings = (await api("/v1/tenant")).body;
-if (settings.tolerance_ceiling_abs_minor === "0") {
-  await api("/v1/tenant", { method: "PATCH", body: { version: settings.version, tolerance_ceiling_abs_minor: "1000" } });
-}
-
 /** Somebody of the demo, in the tenant and with a role over one merchant. */
 export async function person(name, role, merchant_id) {
   let user = (await api("/v1/users")).body.users.find((u) => u.email === `${name}@demo.test`);

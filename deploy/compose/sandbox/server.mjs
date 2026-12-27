@@ -6,6 +6,9 @@
 // It was written from Stripe's documentation and payments' adapter, and has not been compared with
 // Stripe itself. It also writes what a provider would report afterwards (/sandbox/*.csv), which is
 // what reconciliation compares the orders with.
+//
+// And it stands in for the carrier's messages: POST /sandbox/parcels?tracking_number=…&status=DELIVERED
+// tells fulfilment so, signed as the carrier would.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -13,6 +16,7 @@ import { createServer } from "node:http";
 const PORT = Number(process.env.SANDBOX_PORT ?? 8082);
 const STATE = process.env.SANDBOX_STATE_FILE ?? "/state/state.json";
 const WEBHOOKS = process.env.SANDBOX_WEBHOOK_URL ?? "http://payments:8081/webhooks";
+const CARRIER_WEBHOOKS = "http://fulfilment:8081/webhooks/carriers";
 /** payments' own file: the one account here, with its key and webhook secret. */
 const [account] = JSON.parse(readFileSync(process.env.SANDBOX_ACCOUNTS_FILE, "utf8"));
 const asset = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -136,6 +140,26 @@ function announce(type, object) {
       }
     }
   })();
+}
+
+// -------------------------------------------------------------------------------------- the carrier
+
+const PARCEL = new Set(["IN_TRANSIT", "DELIVERED", "EXCEPTION", "RETURNED"]);
+
+async function aboutParcel(query) {
+  const [tracking_number, status] = [query.get("tracking_number") ?? "", query.get("status") ?? ""];
+  if (!/^SBX[A-Z0-9]{1,40}$/.test(tracking_number) || !PARCEL.has(status)) return [400, { error: `say tracking_number=SBX… and status=${[...PARCEL].join("|")}` }];
+  // The seed connects the carrier when fulfilment runs, which is after this has started.
+  if (!existsSync(process.env.SANDBOX_CARRIER_FILE)) return [409, { error: "the shop has no carrier yet" }];
+  const { account_id } = JSON.parse(readFileSync(process.env.SANDBOX_CARRIER_FILE, "utf8"));
+  const body = JSON.stringify({ id: newID("trk"), type: "tracking", tracking_number, status, occurred_at: new Date().toISOString() });
+  const t = now();
+  const v1 = createHmac("sha256", process.env.SANDBOX_CARRIER_SECRET).update(`${t}.${body}`).digest("hex");
+  const res = await fetch(`${CARRIER_WEBHOOKS}/${account_id}`, {
+    method: "POST", body, headers: { "content-type": "application/json", "x-carrier-signature": `t=${t},v1=${v1}` }, signal: AbortSignal.timeout(5_000),
+  });
+  await res.arrayBuffer();
+  return res.ok ? [202, { told: "fulfilment", tracking_number, status }] : [502, { error: `fulfilment answered ${res.status}` }];
 }
 
 // -------------------------------------------------------------------------------------- the shopper
@@ -286,6 +310,7 @@ createServer(async (req, res) => {
       const p = payOut();
       return p === undefined ? json(409, { error: "nothing to pay out" }) : json(201, { id: p.id, amount: money(p.amount), currency: p.currency, transactions: p.members.length });
     }
+    if (req.method === "POST" && path === "/sandbox/parcels") return json(...(await aboutParcel(url.searchParams)));
     const file = csv[path.replace("/sandbox/", "")];
     if (req.method === "GET" && file !== undefined) return send(200, { "content-type": "text/csv; charset=utf-8", "cache-control": "no-store" }, `${file().join("\n")}\n`);
     return json(404, { error: "no such page" });

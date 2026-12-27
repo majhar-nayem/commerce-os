@@ -1,7 +1,9 @@
 # A shop and its books on one machine: selling (catalog, pricing, inventory, checkout, orders,
-# payments), helping shoppers (support), reconciliation (ingestion, recon, exceptions), letters to
-# shoppers (dispatcher), platform, the edge, the storefront and the console, with what they need. For
-# trying it out and for end-to-end tests, not for production: one broker, one database server, plain HTTP on localhost, a payment sandbox. Start it with ./up.sh.
+# payments, fulfilment), helping shoppers (support), reconciliation (ingestion, recon, exceptions),
+# reports (analytics), letters to shoppers (dispatcher), ai, platform, the edge, the storefront and the
+# console, with what they need. For trying it out and for end-to-end tests, not for production: one
+# broker, one database server, plain HTTP on localhost, a payment sandbox, a carrier that moves nothing
+# and an ai without a model. Start it with ./up.sh.
 name: commerceos
 
 x-service: &service
@@ -51,6 +53,8 @@ services:
       PAYMENTS_DATABASE_PASSWORD: ${PAYMENTS_DATABASE_PASSWORD}
       DISPATCHER_DATABASE_PASSWORD: ${DISPATCHER_DATABASE_PASSWORD}
       SUPPORT_DATABASE_PASSWORD: ${SUPPORT_DATABASE_PASSWORD}
+      FULFILMENT_DATABASE_PASSWORD: ${FULFILMENT_DATABASE_PASSWORD}
+      AI_DATABASE_PASSWORD: ${AI_DATABASE_PASSWORD}
     volumes:
       - ../../db:/db:ro
       - ./databases.sh:/databases.sh:ro
@@ -114,7 +118,37 @@ services:
       retries: 60
     networks: [inside]
 
-  # The object store shared by ingestion, recon and exceptions; the services run as this user.
+  # What analytics keeps its tables in.
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_USER: stack
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    mem_limit: 1g
+    ulimits: { nofile: { soft: 65536, hard: 65536 } }
+    volumes: [clickhouse:/var/lib/clickhouse]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, "http://127.0.0.1:8123/ping"]
+      interval: 2s
+      retries: 60
+    networks: [inside]
+
+  analytics-database:
+    image: clickhouse/clickhouse-server:25.8
+    entrypoint: [bash, /clickhouse.sh]
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      ANALYTICS_API_DATABASE_PASSWORD: ${ANALYTICS_API_DATABASE_PASSWORD}
+      ANALYTICS_PROJECTOR_DATABASE_PASSWORD: ${ANALYTICS_PROJECTOR_DATABASE_PASSWORD}
+    volumes:
+      - ../../db/nosql/clickhouse:/ddl:ro
+      - ./clickhouse.sh:/clickhouse.sh:ro
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    networks: [inside]
+
+  # The object store shared by ingestion, recon, exceptions and analytics; the services run as this user.
   objects:
     image: postgres:18
     entrypoint: [chown, "65532:65532", /objects]
@@ -228,6 +262,18 @@ services:
     environment:
       TENANCY_REPLICA_SERVICE: support
       TENANCY_REPLICA_DATABASE_URL: postgres://support_maint:${SUPPORT_DATABASE_PASSWORD}@postgres:5432/support
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  fulfilment-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: fulfilment
+      TENANCY_REPLICA_DATABASE_URL: postgres://fulfilment_maint:${FULFILMENT_DATABASE_PASSWORD}@postgres:5432/fulfilment
+      TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
+  ai-replica:
+    <<: *replica
+    environment:
+      TENANCY_REPLICA_SERVICE: ai
+      TENANCY_REPLICA_DATABASE_URL: postgres://ai_maint:${AI_DATABASE_PASSWORD}@postgres:5432/ai
       TENANCY_REPLICA_KAFKA_BROKERS: kafka:9092
 
   ingestion:
@@ -381,8 +427,29 @@ services:
       PAYMENTS_CHECKOUT_URL: http://checkout:8080
       PAYMENTS_CHECKOUT_TOKEN: ${CHECKOUT_SERVICE_TOKEN}
     volumes: [accounts:/accounts:ro, webhooks:/var/lib/payments/webhooks]
-    depends_on:
-      seed: { condition: service_completed_successfully } # it writes the shop's payment account
+    depends_on: &shop
+      accounts: { condition: service_completed_successfully } # it writes the shop's accounts and their secrets
+
+  # Its carrier is a sandbox inside the service: labels say so, and no parcel moves.
+  fulfilment:
+    <<: *service
+    image: commerceos/fulfilment:compose
+    build: { context: ../.., dockerfile: services/fulfilment/Dockerfile }
+    environment:
+      FULFILMENT_DATABASE_URL: postgres://fulfilment_app:${FULFILMENT_DATABASE_PASSWORD}@postgres:5432/fulfilment
+      FULFILMENT_MAINT_DATABASE_URL: postgres://fulfilment_maint:${FULFILMENT_DATABASE_PASSWORD}@postgres:5432/fulfilment
+      FULFILMENT_KAFKA_BROKERS: kafka:9092
+      FULFILMENT_GATEWAY_TOKEN: ${FULFILMENT_GATEWAY_TOKEN}
+      FULFILMENT_SERVICE_TOKEN: ${FULFILMENT_SERVICE_TOKEN}
+      FULFILMENT_INVENTORY_URL: http://inventory:8080
+      FULFILMENT_INVENTORY_TOKEN: ${INVENTORY_SERVICE_TOKEN}
+      FULFILMENT_ORDERS_URL: http://orders:8080
+      FULFILMENT_ORDERS_TOKEN: ${ORDERS_SERVICE_TOKEN}
+      FULFILMENT_PII_KEYS: k1=${FULFILMENT_PII_KEY}
+      FULFILMENT_PICKUP_CODE_KEY: ${FULFILMENT_PICKUP_CODE_KEY}
+      FULFILMENT_SECRETS_FILE: /carriers/carriers.json
+    volumes: [carriers:/carriers:ro, labels:/var/lib/fulfilment/objects]
+    depends_on: *shop
 
   dispatcher:
     <<: *service
@@ -423,11 +490,61 @@ services:
       SUPPORT_PAYMENTS_TOKEN: ${PAYMENTS_SERVICE_TOKEN}
       SUPPORT_EXCEPTIONS_URL: http://exceptions:8080
       SUPPORT_EXCEPTIONS_TOKEN: ${EXCEPTIONS_GATEWAY_TOKEN} # read as the person who looks
+      SUPPORT_FULFILMENT_URL: http://fulfilment:8080
+      SUPPORT_FULFILMENT_TOKEN: ${FULFILMENT_SERVICE_TOKEN}
+      SUPPORT_AI_URL: http://ai:8080
+      SUPPORT_AI_TOKEN: ${AI_SERVICE_TOKEN}
       SUPPORT_PII_KEYS: k1=${SUPPORT_PII_KEY}
       SUPPORT_LOOKUP_KEY: ${SUPPORT_LOOKUP_KEY}
       SUPPORT_MAIL_DOMAIN: taant-ghar.example
       SUPPORT_MAIL_PORT: 0
     depends_on: *stores
+
+  # There is no model behind it: its answers come from fixed rules, and it says so ("fake-rules-1").
+  # What it reads, and how it checks an answer before it shows it, is the real thing.
+  ai:
+    <<: *service
+    image: commerceos/ai:compose
+    build: { context: ../.., dockerfile: services/ai/Dockerfile }
+    environment:
+      AI_ENV: development
+      AI_PROVIDER: fake
+      AI_DATABASE_URL: postgres://ai_app:${AI_DATABASE_PASSWORD}@postgres:5432/ai
+      AI_MAINT_DATABASE_URL: postgres://ai_maint:${AI_DATABASE_PASSWORD}@postgres:5432/ai
+      AI_KAFKA_BROKERS: kafka:9092
+      AI_GATEWAY_TOKEN: ${AI_GATEWAY_TOKEN}
+      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN}
+      # The first four are read as the person who asked, as the edge would.
+      AI_EXCEPTIONS_URL: http://exceptions:8080
+      AI_EXCEPTIONS_TOKEN: ${EXCEPTIONS_GATEWAY_TOKEN}
+      AI_RECON_URL: http://recon:8080
+      AI_RECON_TOKEN: ${RECON_GATEWAY_TOKEN}
+      AI_INGESTION_URL: http://ingestion:8080
+      AI_INGESTION_TOKEN: ${INGESTION_GATEWAY_TOKEN}
+      AI_ORDERS_URL: http://orders:8080
+      AI_ORDERS_TOKEN: ${ORDERS_GATEWAY_TOKEN}
+      AI_PAYMENTS_URL: http://payments:8080
+      AI_PAYMENTS_TOKEN: ${PAYMENTS_SERVICE_TOKEN}
+      AI_SUPPORT_URL: http://support:8080
+      AI_SUPPORT_TOKEN: ${SUPPORT_SERVICE_TOKEN}
+    depends_on: *stores
+
+  analytics:
+    <<: *service
+    image: commerceos/analytics:compose
+    build: { context: ../.., dockerfile: services/analytics/Dockerfile }
+    environment:
+      ANALYTICS_CLICKHOUSE_URL: http://analytics_reader:${ANALYTICS_API_DATABASE_PASSWORD}@clickhouse:8123/analytics
+      ANALYTICS_PROJECTOR_CLICKHOUSE_URL: http://analytics_writer:${ANALYTICS_PROJECTOR_DATABASE_PASSWORD}@clickhouse:8123/analytics
+      ANALYTICS_KAFKA_BROKERS: kafka:9092
+      ANALYTICS_GATEWAY_TOKEN: ${ANALYTICS_GATEWAY_TOKEN}
+      ANALYTICS_SERVICE_TOKEN: ${ANALYTICS_SERVICE_TOKEN}
+      ANALYTICS_OBJECT_DIR: /objects
+    volumes: [objects:/objects:ro]
+    depends_on:
+      analytics-database: { condition: service_completed_successfully }
+      topics: { condition: service_completed_successfully }
+      objects: { condition: service_completed_successfully }
 
   # Takes every letter and sends none on: they are read at http://localhost:8025.
   mail:
@@ -438,17 +555,19 @@ services:
     ports: ["127.0.0.1:8025:8025"]
     networks: [inside, outside]
 
-  # Stands in for Stripe: no money, no cards. See sandbox/server.mjs.
+  # Stands in for Stripe: no money, no cards. It also tells fulfilment how a parcel is doing, when asked
+  # to. See sandbox/server.mjs.
   sandbox:
     <<: *service
     image: node:24
     command: [node, /sandbox/server.mjs]
     environment:
       SANDBOX_ACCOUNTS_FILE: /accounts/accounts.json
+      SANDBOX_CARRIER_FILE: /accounts/carrier.json
+      SANDBOX_CARRIER_SECRET: ${CARRIER_WEBHOOK_SECRET}
     volumes: [./sandbox:/sandbox:ro, accounts:/accounts:ro, sandbox:/state]
     ports: ["127.0.0.1:8082:8082"]
-    depends_on:
-      seed: { condition: service_completed_successfully }
+    depends_on: *shop
     networks: [inside, outside]
 
   edge:
@@ -486,6 +605,12 @@ services:
       EDGE_DISPATCHER_GATEWAY_TOKEN: ${DISPATCHER_GATEWAY_TOKEN}
       EDGE_SUPPORT_URL: http://support:8080
       EDGE_SUPPORT_GATEWAY_TOKEN: ${SUPPORT_GATEWAY_TOKEN}
+      EDGE_FULFILMENT_URL: http://fulfilment:8080
+      EDGE_FULFILMENT_GATEWAY_TOKEN: ${FULFILMENT_GATEWAY_TOKEN}
+      EDGE_ANALYTICS_URL: http://analytics:8080
+      EDGE_ANALYTICS_GATEWAY_TOKEN: ${ANALYTICS_GATEWAY_TOKEN}
+      EDGE_AI_URL: http://ai:8080
+      EDGE_AI_GATEWAY_TOKEN: ${AI_GATEWAY_TOKEN}
     ports: ["127.0.0.1:3000:8080"]
     depends_on:
       redis: { condition: service_healthy }
@@ -505,24 +630,50 @@ services:
       STOREFRONT_STRIPE_JS_URL: http://localhost:8082/v3/stripe.js
       STOREFRONT_STRIPE_PUBLISHABLE_KEY: pk_test_sandbox
     ports: ["127.0.0.1:3001:8080"]
-    depends_on: [edge]
+    depends_on:
+      seed: { condition: service_completed_successfully } # a shop opens when it has something to sell
     networks: [inside, outside]
 
-  # Fills the demo through the public API, then exits. Safe to run again. What it cannot give through
-  # the API is the payment provider's keys: those go to payments in a file, as an operator's would.
-  seed:
+  # Fills the demo through the public API, in two parts that exit when they are done. Both are safe to
+  # run again. The first makes the shop's accounts, and writes what cannot be given through the API:
+  # the keys of the payment provider and of the carrier go to payments and fulfilment in files, as an
+  # operator's would. The second needs every service.
+  accounts: &seed
     <<: *service
     restart: "no"
     image: node:24
-    command: [node, /seed/main.mjs]
+    command: [node, /seed/accounts.mjs]
     environment:
       DEMO_PASSWORD: ${DEMO_PASSWORD}
       PLATFORM_BOOTSTRAP_TOKEN: ${PLATFORM_BOOTSTRAP_TOKEN}
+      ACCOUNTS_DIR: /accounts
+      CARRIERS_DIR: /carriers
       SANDBOX_SECRET_KEY: ${SANDBOX_SECRET_KEY}
       SANDBOX_WEBHOOK_SECRET: ${SANDBOX_WEBHOOK_SECRET}
-      PAYMENTS_ACCOUNTS_FILE: /accounts/accounts.json
+      CARRIER_CREDENTIALS: ${CARRIER_CREDENTIALS}
+      CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET}
+    volumes: [./seed:/seed:ro, accounts:/accounts, carriers:/carriers]
+    depends_on: [edge, platform]
+  seed:
+    <<: *seed
     volumes: [./seed:/seed:ro, accounts:/accounts]
-    depends_on: [edge, platform, ingestion, recon, exceptions, catalog, pricing, inventory, dispatcher, support]
+    command: [node, /seed/main.mjs]
+    environment:
+      DEMO_PASSWORD: ${DEMO_PASSWORD}
+      ACCOUNTS_DIR: /accounts
+    depends_on:
+      accounts: { condition: service_completed_successfully }
+      ingestion: { condition: service_started }
+      recon: { condition: service_started }
+      exceptions: { condition: service_started }
+      catalog: { condition: service_started }
+      pricing: { condition: service_started }
+      inventory: { condition: service_started }
+      dispatcher: { condition: service_started }
+      support: { condition: service_started }
+      fulfilment: { condition: service_started }
+      ai: { condition: service_started }
+      analytics: { condition: service_started }
 
 networks:
   # Nothing in here reaches the internet, or is reached from outside but through a published port.
@@ -535,5 +686,8 @@ volumes:
   objects:
   opensearch:
   accounts:
+  carriers:
   webhooks:
+  labels:
+  clickhouse:
   sandbox:
