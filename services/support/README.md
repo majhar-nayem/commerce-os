@@ -131,7 +131,8 @@ consumer directly. It has not run against a Kafka broker, the real neighbours or
 
 Once, by hand and outside this suite, support's and ai's real images ran together on PostgreSQL 18, with a fake
 model and stubbed orders. All three kinds of help reached the agent, a draft with the source of its figure. With ai
-switched off the answer was 403 `ai_disabled`, with ai stopped 503 `assist_unavailable`.
+switched off the answer was 403 `ai_disabled`, with ai stopped 503 `assist_unavailable`. The
+[stack](../../deploy/compose/README.md) runs them together with every other service.
 
 ## Open
 

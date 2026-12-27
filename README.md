@@ -25,7 +25,7 @@ for CSV exports, or a service you host yourself.
 
 ## Try it
 
-With Docker and about 4 GB of memory:
+With Docker and about 5 GB of memory:
 
 ```bash
 git clone https://github.com/majhar-nayem/commerce-os.git
@@ -163,7 +163,10 @@ a bug. Good places to begin:
 Not there yet:
 
 - **Real connections.** The payment provider and the carrier are sandboxes; mail goes to a local catcher.
-- **The local stack leaves out** fulfilment, analytics and AI. They are built and tested on their own.
+- **A real model.** In the local stack AI answers from fixed rules. The adapter for Anthropic's API has only met a
+  fake of it.
+- **Pages for parcels and reports.** Fulfilment and analytics run in the stack and answer through the API, but the
+  console does not show them yet.
 - **Deployment** beyond Docker Compose, and measured performance. No benchmark is published until it has
   been measured.
 - **The specification's** later parts, on architecture, security and operations.

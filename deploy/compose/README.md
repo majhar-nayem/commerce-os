@@ -18,17 +18,18 @@ the shop with any address, and find its letter at http://localhost:8025, where a
 
 | | |
 |---|---|
-| Services | platform, ingestion, recon, exceptions, catalog, pricing, inventory, checkout, orders, payments, dispatcher, support, one tenancy replica per service that checks roles, and [edge](../../services/edge/README.md) with the [console](../../apps/console/README.md) |
+| Services | platform, ingestion, recon, exceptions, catalog, pricing, inventory, checkout, orders, payments, fulfilment, dispatcher, support, analytics, ai, one tenancy replica per service that checks roles in PostgreSQL, and [edge](../../services/edge/README.md) with the [console](../../apps/console/README.md) |
 | Shop | the [storefront](../../apps/storefront/README.md), for the demo shop Taant Ghar |
-| With | PostgreSQL 18 (a database and two logins per service; row-level security forced; migrations applied at every start), Kafka, Redis, OpenSearch, Keycloak, a mail catcher (Mailpit) and a payment sandbox (below) |
+| With | PostgreSQL 18 (a database and two logins per service; row-level security forced; migrations applied at every start), Kafka, Redis, OpenSearch, ClickHouse for analytics, Keycloak, a mail catcher (Mailpit) and a payment sandbox (below) |
 | Open to this machine | 3000 (console and API), 3001 (shop), 8025 (the letters it sent), 8081 (staff sign-in) and 8082 (payment sandbox), on 127.0.0.1 only. Only the edge, the shop, the sandbox, the mail catcher and Keycloak are on a network that leads outside; the rest is on one without a way out. |
-| Left out | fulfilment (so nothing ships), analytics, and ai (needs a model provider). Support answers tickets, but its replies are recorded and not mailed: it has only a sandbox mail provider yet. |
+| Not the real thing | The carrier is a sandbox inside fulfilment: its labels say so, and nothing travels. ai has no model: its answers come from fixed rules and carry the name `fake-rules-1`, while what it reads and how it checks an answer are real. Support's replies are recorded and not mailed: it has only a sandbox mail provider yet. |
+| Without pages yet | fulfilment and analytics: the API answers (below), the console does not show them |
 
 ## The demo data
 
 `seed/` acts through the public API only, as the demo people, so filling the stack is also a test of
 it end to end. It sets up the shop (12 products in 26 variants, prices, stock, tax, delivery and the
-discount code `WELCOME10`), its help desk (hours, time limits, macros and three questions), and a second merchant whose books are worth looking at: it registers
+discount code `WELCOME10`), its carrier, its help desk (hours, time limits, macros and three questions) and AI for the tenant, and a second merchant whose books are worth looking at: it registers
 accounts, activates rules, sends four CSV files and waits for the run. The files are synthetic and the same on every machine but for their dates:
 280 orders, their payments, 14 payouts and a bank statement, with these things wrong:
 
@@ -45,6 +46,29 @@ accounts, activates rules, sends four CSV files and waits for the run. The files
 The seed fails if the run finds anything else. An interrupted one goes on where it stopped if it
 is started again the same day (the files are dated by it); only between creating the tenant and its
 admin accepting it cannot, and says so.
+
+It comes in two parts. The first (`accounts`) makes the tenant, the shop and its accounts, and writes the
+secrets that no API takes, the payment provider's and the carrier's, to files on a volume. Payments,
+fulfilment and the sandbox start with those, and the rest is filled in after (`seed`).
+
+## Parcels and reports
+
+Signed in at the console as `amina`, these work from the browser's own developer tools. A program with an
+API key may read the first and the last; packing and shipping take a person, and packing an
+`Idempotency-Key` header. `{m}` is the shop's merchant ID, from `GET /api/v1/merchants`:
+
+| | |
+|---|---|
+| `GET /api/v1/merchants/{m}/fulfilment-orders` | what is to be packed, a few seconds after a payment |
+| `POST /api/v1/fulfilment-orders/{id}/shipments` | pack it, then `GET …/shipments/{id}/label` and `POST …/shipments/{id}/ship` |
+| `GET /api/v1/merchants/{m}/reports/sales?from=2026-12-01&to=2026-12-31` | and the [other reports](../../services/analytics/README.md#api); `&format=csv` for a file |
+
+The [test](../../apps/console/e2e/parcels.spec.ts) that follows an order from the shop to the report shows
+each call. The sandbox carrier tells how a parcel is doing when it is asked to:
+
+```
+curl -X POST 'http://localhost:8082/sandbox/parcels?tracking_number=SBX…&status=DELIVERED'
+```
 
 ## The payment sandbox
 
