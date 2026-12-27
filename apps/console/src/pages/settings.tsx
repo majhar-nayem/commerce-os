@@ -1,13 +1,14 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, NavLink, Navigate, Route, Routes } from "react-router";
+import { Link, NavLink, Navigate, Route, Routes, useSearchParams } from "react-router";
+import { useSaid } from "../announce.js";
 import { api, query } from "../api.js";
 import { useAccounts } from "../merchant.js";
 import { formatMinor, isCurrency, parseMinor } from "../money.js";
 import { useSession } from "../session.js";
 import type { ApiKey, AuditEntry, Binding, Merchant, User } from "../types.js";
 import { ActionError, Amount, Button, Dialog, Empty, ErrorNote, Field, Loading, showMissing, Tag, Time, useAction, useTitle } from "../ui.js";
-import { accountKind, plain, ROLES } from "../words.js";
+import { accountKind, AUDITED, auditedPart, plain, ROLES } from "../words.js";
 
 const ADMIN = ["admin"];
 
@@ -650,24 +651,64 @@ async function verifyAll(): Promise<{ ok: boolean; verified: number; at?: string
   }
 }
 
-/** The exception an entry is about, itself or through a decision on it. */
-const exceptionOf = (e: AuditEntry): string | undefined => {
-  const id = e.subject.type === "exception" ? e.subject.id : e.details.exception_id;
-  return e.merchant_id !== null && typeof id === "string" ? id : undefined;
+/** What has a page of its own here, in the order an entry about several is led back by. */
+const PAGES = [
+  ["exception", "exceptions", "Exception"],
+  ["ticket", "tickets", "Ticket"],
+  ["order", "orders", "Order"],
+  ["promotion", "catalog/promotions", "Promotion"],
+  ["stock_item", "stock", "Stock"],
+  ["product", "catalog/products", "Product"],
+  ["run", "runs", "Run"],
+] as const;
+
+/** The page of what an entry is about, itself or through something of it. */
+const pageOf = (e: AuditEntry): { to: string; name: string } | undefined => {
+  if (e.merchant_id === null) {
+    return undefined;
+  }
+  const own = PAGES.find(([type]) => type === e.subject.type);
+  const [type, path, name] = own ?? PAGES.find(([t]) => typeof e.details[`${t}_id`] === "string") ?? [];
+  return type === undefined ? undefined : { to: `/m/${e.merchant_id}/${path}/${own === undefined ? String(e.details[`${type}_id`]) : e.subject.id}`, name: name as string };
 };
 
 function Audit() {
   useTitle("Audit log");
+  const { merchants } = useSession();
+  const [params, setParams] = useSearchParams();
+  const service = params.get("service") ?? "";
+  const person = params.get("person") ?? "";
+  const merchant = params.get("merchant") ?? "";
+  const filtered = service !== "" || person !== "" || merchant !== "";
+  const set = (k: string, v: string) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (v === "") {
+          next.delete(k);
+        } else {
+          next.set(k, v);
+        }
+        return next;
+      },
+      { replace: true },
+    );
   const q = useInfiniteQuery({
-    queryKey: ["audit"],
-    queryFn: ({ pageParam, signal }) => api<{ entries: AuditEntry[]; next_before_seq: string | null }>(`audit${query({ limit: 50, before_seq: pageParam })}`, { signal }),
+    queryKey: ["audit", service, person, merchant],
+    queryFn: ({ pageParam, signal }) =>
+      api<{ entries: AuditEntry[]; next_before_seq: string | null }>(
+        `audit${query({ service, actor_type: person === "" ? "" : "user", actor_id: person, merchant_id: merchant, limit: 50, before_seq: pageParam })}`,
+        { signal },
+      ),
     initialPageParam: "",
     getNextPageParam: (last) => last.next_before_seq ?? undefined,
+    placeholderData: keepPreviousData,
   });
   const users = useQuery({ queryKey: ["users"], queryFn: ({ signal }) => api<{ users: User[] }>("users", { signal }) });
   const verify = useAction(verifyAll);
-  const who = (a: AuditEntry["actor"]) => (a.type === "user" ? (users.data?.users.find((u) => u.id === a.id)?.display_name ?? "A person") : plain(a.type));
+  const who = (a: AuditEntry["actor"]) => (a.type === "user" ? (users.data?.users.find((u) => u.id === a.id)?.display_name ?? "A person") : a.type === "service" ? `${plain(a.id)} service` : plain(a.type));
   const entries = q.data?.pages.flatMap((p) => p.entries) ?? [];
+  useSaid(q.data === undefined || q.isPlaceholderData ? undefined : entries.length === 0 ? "Nothing to show" : `${entries.length} shown`, [service, person, merchant, entries.length].join());
   return (
     <section aria-labelledby="audit">
       <div className="section-head">
@@ -676,7 +717,50 @@ function Audit() {
           {verify.isPending ? "Checking…" : "Check that nothing was altered"}
         </Button>
       </div>
-      <p className="quiet">Who changed people, roles, keys, merchants and settings, imported files, changed rules, and decided on exceptions. Notes and comments are not copied here: they are kept with the exception.</p>
+      <p className="quiet">Who changed what, asked for money to move and decided, in every part of the system. What people wrote, such as notes and reasons, is not copied here: it stays with the thing itself.</p>
+      <form className="filters" aria-label="Filters" onSubmit={(e) => e.preventDefault()}>
+        <label>
+          Part
+          <select value={service} onChange={(e) => set("service", e.target.value)}>
+            <option value="">All</option>
+            {service !== "" && !AUDITED.includes(service) && <option value={service}>{auditedPart(service)}</option>}
+            {AUDITED.map((s) => (
+              <option key={s} value={s}>
+                {auditedPart(s)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Person
+          <select value={person} onChange={(e) => set("person", e.target.value)}>
+            <option value="">Anybody</option>
+            {person !== "" && !users.data?.users.some((u) => u.id === person) && <option value={person}>A person</option>}
+            {users.data?.users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.display_name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Merchant
+          <select value={merchant} onChange={(e) => set("merchant", e.target.value)}>
+            <option value="">All</option>
+            {merchant !== "" && !merchants.some((m) => m.id === merchant) && <option value={merchant}>A merchant</option>}
+            {merchants.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {filtered && (
+          <Button className="plain" onClick={() => setParams({}, { replace: true })}>
+            Clear filters
+          </Button>
+        )}
+      </form>
       {verify.data !== undefined &&
         (verify.data.ok ? (
           <p className="note note-good" role="status">
@@ -690,7 +774,8 @@ function Audit() {
       <ActionError error={verify.error} />
       {q.isPending && <Loading what="the audit log" />}
       {q.error !== null && <ErrorNote error={q.error} onRetry={() => void q.refetch()} />}
-      {q.data !== undefined && (
+      {q.data !== undefined && entries.length === 0 && <Empty title="Nothing matches these filters." />}
+      {entries.length > 0 && (
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Audit log">
           <table>
             <thead>
@@ -705,34 +790,38 @@ function Audit() {
               </tr>
             </thead>
             <tbody>
-              {entries.map((e) => (
-                <tr key={e.seq}>
-                  <td className="num">{e.seq}</td>
-                  <td>
-                    <Time at={e.recorded_at} />
-                  </td>
-                  <td>{who(e.actor)}</td>
-                  <td>
-                    <code>{e.action}</code>
-                    {exceptionOf(e) !== undefined && (
-                      <>
-                        {" "}
-                        <Link to={`/m/${e.merchant_id}/exceptions/${exceptionOf(e)}`}>
-                          Exception<span className="sr"> of entry {e.seq}</span>
-                        </Link>
-                      </>
-                    )}
-                  </td>
-                  <td>
-                    <details>
-                      <summary>
-                        Show<span className="sr"> entry {e.seq}</span>
-                      </summary>
-                      <pre>{JSON.stringify({ subject: e.subject, details: e.details, hash: e.hash }, null, 2)}</pre>
-                    </details>
-                  </td>
-                </tr>
-              ))}
+              {entries.map((e) => {
+                const page = pageOf(e);
+                return (
+                  <tr key={e.seq}>
+                    <td className="num">{e.seq}</td>
+                    <td>
+                      <Time at={e.recorded_at} />
+                    </td>
+                    <td>{who(e.actor)}</td>
+                    <td>
+                      <code>{e.action}</code>
+                      {page !== undefined && (
+                        <>
+                          {" "}
+                          <Link to={page.to}>
+                            {page.name}
+                            <span className="sr"> of entry {e.seq}</span>
+                          </Link>
+                        </>
+                      )}
+                    </td>
+                    <td>
+                      <details>
+                        <summary>
+                          Show<span className="sr"> entry {e.seq}</span>
+                        </summary>
+                        <pre>{JSON.stringify({ subject: e.subject, details: e.details, hash: e.hash }, null, 2)}</pre>
+                      </details>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

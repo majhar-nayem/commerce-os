@@ -14,6 +14,7 @@ from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from . import audit
 from .answers import Task
 from .engine import Finished
 from .evidence import KINDS, Ledger
@@ -23,14 +24,22 @@ type Conn = AsyncConnection[DictRow]
 type Pool = AsyncConnectionPool[Conn]
 
 
-def new_pool(url: str, size: int, role: str = "") -> Pool:
+def _session(role: str) -> dict[str, Any]:
     options = "-c lock_timeout=5000 -c statement_timeout=15000 -c idle_in_transaction_session_timeout=30000"
     if role:
         options += f" -c role={role}"
-    kwargs = {"row_factory": dict_row, "options": options}
+    return {"row_factory": dict_row, "options": options}
+
+
+def new_pool(url: str, size: int, role: str = "") -> Pool:
     # Checked when taken: after a database restart, a dead connection must not cost an answer that is already paid for.
     check = AsyncConnectionPool.check_connection
-    return AsyncConnectionPool(url, min_size=1, max_size=size, open=False, timeout=5, check=check, kwargs=kwargs)
+    return AsyncConnectionPool(url, min_size=1, max_size=size, open=False, timeout=5, check=check, kwargs=_session(role))
+
+
+async def connect(url: str, role: str) -> Conn:
+    """A session of its own, outside any transaction."""
+    return await AsyncConnection.connect(url, autocommit=True, connect_timeout=5, **_session(role))
 
 
 @asynccontextmanager
@@ -86,14 +95,18 @@ async def settings(c: Conn, *, lock: bool = False) -> Settings:
     return Settings(r["enabled"], r["daily_cost_limit_micro_usd"]) if r else Settings(False, 0)
 
 
-async def save_settings(c: Conn, s: Settings, user_id: str) -> None:
-    await c.execute(
+async def save_settings(c: Conn, s: Settings, user_id: str) -> Settings:
+    """Returns what was there before."""
+    r = await one(
+        c,
         """INSERT INTO tenant_ai_settings (tenant_id, enabled, daily_cost_limit_micro_usd, updated_by)
            VALUES (app_current_tenant(), %s, %s, %s)
            ON CONFLICT (tenant_id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_by = EXCLUDED.updated_by, updated_at = now(),
-             daily_cost_limit_micro_usd = EXCLUDED.daily_cost_limit_micro_usd""",
+             daily_cost_limit_micro_usd = EXCLUDED.daily_cost_limit_micro_usd
+           RETURNING old.enabled, old.daily_cost_limit_micro_usd""",
         [s.enabled, s.daily_cost_limit_micro_usd, user_id],
     )
+    return Settings(r["enabled"], r["daily_cost_limit_micro_usd"]) if r and r["enabled"] is not None else Settings(False, 0)
 
 
 async def committed_today(c: Conn) -> int:
@@ -339,7 +352,16 @@ async def fail_queued(c: Conn, investigation_id: str, code: str) -> None:
     )
 
 
-# ------------------------------------------------------------------------------------------------------- the event
+# ------------------------------------------------------------------------------------------------------ the events
+
+
+async def append_outbox(c: Conn, e: audit.Row) -> None:
+    """In the transaction of the change; the relay publishes it after the commit."""
+    await c.execute(
+        """INSERT INTO outbox_events (tenant_id, topic, partition_key, event_type, payload)
+           VALUES (app_current_tenant(), %s, %s, %s, %s)""",
+        [e.topic, e.partition_key, e.event_type, e.payload],
+    )
 
 
 async def first_delivery(c: Conn, consumer: str, message_id: str) -> bool:

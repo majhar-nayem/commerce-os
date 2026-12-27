@@ -1,5 +1,6 @@
 // Command dispatcher runs the dispatcher service: the console API for webhook endpoints, templates and
-// messages, the consumer that turns events into deliveries and messages, and the workers that send them.
+// messages, the consumer that turns events into deliveries and messages, the workers that send them, and
+// the outbox relay (audit entries).
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/config"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/events"
 	"github.com/majhar-nayem/commerce-os/services/dispatcher/internal/httpapi"
@@ -48,7 +50,8 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close()
-	maint, err := newPool(ctx, cfg.MaintDatabaseURL, "svc_maintenance", 4)
+	// One connection per outbox shard, plus the workers' lookups.
+	maint, err := newPool(ctx, cfg.MaintDatabaseURL, "svc_maintenance", int32(outbox.Shards+4))
 	if err != nil {
 		return err
 	}
@@ -90,6 +93,14 @@ func run(log *slog.Logger) error {
 	wg.Go(func() { mails.Run(ctx, cfg.WorkInterval) })
 	wg.Go(func() { keepPartitions(ctx, st, log) })
 	if len(cfg.KafkaBrokers) > 0 {
+		producer, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...),
+			kgo.RequiredAcks(kgo.AllISRAcks()), kgo.RecordPartitioner(kgo.StickyKeyPartitioner(nil)))
+		if err != nil {
+			stop()
+			wg.Wait()
+			return err
+		}
+		defer producer.Close()
 		cons, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.ConsumerGroup(events.Group),
 			kgo.ConsumeTopics(events.Topics()...), kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll(),
 			// A new group reads from the start; what is older than DISPATCHER_MAX_EVENT_AGE is announced to nobody.
@@ -102,9 +113,11 @@ func run(log *slog.Logger) error {
 		defer cons.CloseAllowingRebalance() // Close would wait forever for the last poll's rebalance block
 		c := &events.Consumer{Client: allowRebalance{cons}, Store: st, Messages: msgs, MaxAge: cfg.MaxEventAge, Wake: wake, Log: log}
 		wg.Go(func() { c.Run(ctx) })
-		log.Info("event consumer started")
+		relay := &outbox.Relay{Pool: maint, Producer: producer, Log: log}
+		wg.Go(func() { relay.Run(ctx) })
+		log.Info("event consumer and outbox relay started")
 	} else {
-		log.Warn("no Kafka brokers: no events are consumed")
+		log.Warn("no Kafka brokers: no events are consumed, and audit entries stay in the outbox")
 	}
 
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,

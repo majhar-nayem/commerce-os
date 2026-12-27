@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 	"github.com/majhar-nayem/commerce-os/services/catalog/internal/catalog"
 	"github.com/majhar-nayem/commerce-os/services/catalog/internal/search"
 	"github.com/majhar-nayem/commerce-os/services/catalog/internal/store"
@@ -106,12 +107,18 @@ func (a *API) gateway(w http.ResponseWriter, r *http.Request) (caller, bool) {
 		return caller{}, false
 	}
 	corr := r.Header.Get("X-Correlation-Id")
-	if _, err := uuid.Parse(corr); err != nil {
+	if u, err := uuid.Parse(corr); err != nil || len(corr) != 36 {
 		corr = uuid.NewString()
+	} else {
+		corr = u.String()
 	}
 	w.Header().Set("X-Correlation-Id", corr)
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-	return caller{tenant: tenant.String(), meta: catalog.Meta{CorrelationID: corr}}, true
+	c := caller{tenant: tenant.String(), meta: catalog.Meta{CorrelationID: corr}}
+	if a.GatewayToken != "" { // only the gateway can say where a request came from
+		c.meta.ClientIP = outbox.AuditIP(r.Header.Get("X-Client-Ip"))
+	}
+	return c, true
 }
 
 // admin reads the gateway-asserted principal. Every value must be well formed; nothing defaults.
@@ -444,7 +451,7 @@ func (a *API) setMedia(w http.ResponseWriter, r *http.Request, c caller) {
 func (a *API) createCategory(w http.ResponseWriter, r *http.Request, c caller) {
 	var in catalog.CreateCategory
 	a.mutate(w, r, c, &in, true, http.StatusCreated, func(ctx context.Context, tx store.Tx) (any, error) {
-		return a.Service.CreateCategory(ctx, tx, c.principal, r.PathValue("merchant"), in)
+		return a.Service.CreateCategory(ctx, tx, c.principal, c.meta, r.PathValue("merchant"), in)
 	})
 }
 

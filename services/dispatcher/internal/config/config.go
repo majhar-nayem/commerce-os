@@ -30,8 +30,8 @@ type SMTP struct {
 type Config struct {
 	HTTPAddr         string
 	DatabaseURL      string   // login role in app_rw
-	MaintDatabaseURL string   // login role in svc_maintenance: the workers' lookups
-	KafkaBrokers     []string // empty: no events are consumed
+	MaintDatabaseURL string   // login role in svc_maintenance: the workers' lookups and the outbox relay
+	KafkaBrokers     []string // empty: no consumer and no relay
 	GatewayToken     string   // console routes
 	OrdersURL        string   // orders' internal API: the order and its contact at send time
 	OrdersToken      string

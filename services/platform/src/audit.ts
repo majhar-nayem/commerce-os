@@ -277,6 +277,7 @@ export interface AuditQuery {
   subject_type?: string | undefined;
   subject_id?: string | undefined;
   action?: string | undefined;
+  service?: string | undefined;
   merchant_id?: string | undefined;
   from?: string | undefined;
   to?: string | undefined;
@@ -305,6 +306,7 @@ export async function listAudit(tx: Tx, p: Principal, q: AuditQuery) {
     if (!ACTION_RE.test(q.action)) throw bad("action is e.g. platform.role_binding.granted");
     add("action = ?", q.action);
   }
+  if (q.service !== undefined) add("source_service = ?", q.service);
   if (q.merchant_id !== undefined) {
     if (!UUID_RE.test(q.merchant_id)) throw bad("merchant_id is a UUID");
     add("merchant_id = ?::uuid", q.merchant_id);

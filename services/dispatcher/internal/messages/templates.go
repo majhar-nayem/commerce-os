@@ -108,7 +108,17 @@ func (s *Service) CreateTemplate(ctx context.Context, tx store.Tx, p core.Princi
 	if id == "" {
 		return Template{}, core.Conflict("template_exists", "there is already a template for this key, locale and channel; add a version to it")
 	}
-	return s.template(ctx, tx, p, id, false)
+	return s.changed(ctx, tx, p, id, "created", map[string]any{"version": 1})
+}
+
+// changed reads a template as a change left it and records that change.
+func (s *Service) changed(ctx context.Context, tx store.Tx, p core.Principal, id, what string, details map[string]any) (Template, error) {
+	t, err := s.template(ctx, tx, p, id, false)
+	if err != nil {
+		return t, err
+	}
+	details["key"], details["locale"], details["channel"] = t.Key, t.Locale, t.Channel
+	return t, core.Audit(ctx, tx, p, deref(t.MerchantID), "message_template."+what, "message_template", t.ID, details)
 }
 
 // insert writes a template with version 1, or returns "" when there is one already.
@@ -216,7 +226,7 @@ func (s *Service) AddVersion(ctx context.Context, tx store.Tx, p core.Principal,
 	if err := addVersion(ctx, tx, p, t.ID, k, t.Channel, last+1, c); err != nil {
 		return t, err
 	}
-	return s.template(ctx, tx, p, t.ID, false)
+	return s.changed(ctx, tx, p, t.ID, "version_added", map[string]any{"version": last + 1})
 }
 
 // Activate makes a version the one that is sent. Messages already waiting keep the version they have.
@@ -242,7 +252,10 @@ func (s *Service) Activate(ctx context.Context, tx store.Tx, p core.Principal, i
 	if err := activate(ctx, tx, t.ID, version); err != nil {
 		return t, err
 	}
-	return s.template(ctx, tx, p, t.ID, false)
+	if t.ActiveVersion != nil && *t.ActiveVersion == version { // it was the one already
+		return s.template(ctx, tx, p, t.ID, false)
+	}
+	return s.changed(ctx, tx, p, t.ID, "activated", map[string]any{"version": version, "previous_version": t.ActiveVersion})
 }
 
 func activate(ctx context.Context, tx store.Tx, id string, version int) error {
@@ -263,7 +276,7 @@ func (s *Service) Retire(ctx context.Context, tx store.Tx, p core.Principal, id 
 	if _, err := tx.Exec(ctx, `UPDATE message_templates SET status = 'retired' WHERE tenant_id = $1 AND id = $2`, tx.TenantID, t.ID); err != nil {
 		return t, err
 	}
-	return s.template(ctx, tx, p, t.ID, false)
+	return s.changed(ctx, tx, p, t.ID, "retired", map[string]any{"version": t.ActiveVersion})
 }
 
 // PreviewInput picks what to preview: a version (the latest when 0), or a text not saved yet.
@@ -316,7 +329,7 @@ func (s *Service) InstallDefaults(ctx context.Context, tx store.Tx, p core.Princ
 	if err := core.Check(ctx, tx, p, "", core.Access{What: "template", Roles: core.TemplateRoles, Write: true}); err != nil {
 		return nil, err
 	}
-	added := []string{}
+	added, ids := []string{}, []string{}
 	for _, k := range Catalogue {
 		id, err := s.insert(ctx, tx, p, "", k, s.Locale, "email", Content{Subject: k.subject, Body: k.body})
 		if err != nil {
@@ -328,7 +341,12 @@ func (s *Service) InstallDefaults(ctx context.Context, tx store.Tx, p core.Princ
 		if err := activate(ctx, tx, id, 1); err != nil {
 			return nil, err
 		}
-		added = append(added, k.Key)
+		added, ids = append(added, k.Key), append(ids, id)
 	}
-	return added, nil
+	if len(added) == 0 {
+		return added, nil
+	}
+	// One request, one entry: on the tenant, whose shared templates these are.
+	return added, core.Audit(ctx, tx, p, "", "message_template.defaults_installed", "tenant", tx.TenantID,
+		map[string]any{"count": len(added), "keys": added, "template_ids": ids, "locale": s.Locale})
 }

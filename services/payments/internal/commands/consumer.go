@@ -116,6 +116,7 @@ func Handle(ctx context.Context, s *payments.Service, c Command) error {
 	if answered, err := s.WasRefused(ctx, c.TenantID, c.ID); err != nil || answered {
 		return err
 	}
+	c.Ask.CorrelationID = c.CorrelationID
 	var err error
 	switch c.Type {
 	case TypeRefund:

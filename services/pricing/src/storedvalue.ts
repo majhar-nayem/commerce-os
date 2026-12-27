@@ -12,6 +12,7 @@ import { ADMINS, authorize } from "./access.js";
 import type { GiftCardKey } from "./config.js";
 import * as E from "./events.js";
 import { conflict, notFound, unprocessable, type Principal, type ServiceCaller } from "./model.js";
+import { audit } from "./prices.js";
 import type * as S from "./schemas.js";
 
 // Crockford-style: no 0/O, 1/I/L or U, so a code read aloud or retyped survives.
@@ -235,7 +236,15 @@ export async function issueGiftCard(tx: Tx, p: Principal, keys: GiftCardKey[], m
       const id = (res.rows[0] as { id: string }).id;
       const { entry: e } = await entry(tx, id, "issue", BigInt(b.amount_minor), "purchase", id, `${p.type}:${p.id}`);
       const a = await account(tx, id);
-      await appendOutbox(tx, [movement(metaFor(p, merchantID), E.TYPES.storedValueIssued, a, e)]);
+      await appendOutbox(tx, [
+        movement(metaFor(p, merchantID), E.TYPES.storedValueIssued, a, e),
+        audit(p, merchantID, {
+          action: "gift_card.issued",
+          subjectType: "gift_card",
+          subjectID: id,
+          details: { amount_minor: e.amount_minor, currency: a.currency, expires_at: a.expires_at },
+        }),
+      ]);
       return { ...accountView(a), code };
     } catch (err) {
       if (sqlState(err) === "23505" && constraintOf(err) === "gift_card_code_unique") {

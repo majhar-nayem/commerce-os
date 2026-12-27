@@ -7,7 +7,7 @@ import { authorize, MERCHANDISERS } from "./access.js";
 import { trimRate } from "./rules.js";
 import * as E from "./events.js";
 import { conflict, notFound, type Principal } from "./model.js";
-import { meta } from "./prices.js";
+import { audit, meta } from "./prices.js";
 import type * as S from "./schemas.js";
 import { bounds, findVersion, PROMOTION_VERSIONS, publish, retire, versionView, type Version } from "./versions.js";
 
@@ -39,7 +39,16 @@ export async function createPromotion(tx: Tx, p: Principal, merchantID: string, 
      VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6) RETURNING id::text`,
     [merchantID, b.name, b.stacking_class, b.priority, b.total_usage_limit ?? null, b.per_customer_limit ?? null],
   );
-  return getPromotion(tx, p, (res.rows[0] as { id: string }).id);
+  const id = (res.rows[0] as { id: string }).id;
+  await appendOutbox(tx, [
+    audit(p, merchantID, {
+      action: "promotion.created",
+      subjectType: "promotion",
+      subjectID: id,
+      details: { stacking_class: b.stacking_class, priority: b.priority, total_usage_limit: b.total_usage_limit ?? null, per_customer_limit: b.per_customer_limit ?? null },
+    }),
+  ]);
+  return getPromotion(tx, p, id);
 }
 
 export async function listPromotions(tx: Tx, p: Principal, merchantID: string) {
@@ -131,8 +140,30 @@ export async function createPromotionVersion(tx: Tx, p: Principal, promotionID: 
      VALUES (app_current_tenant(), $1, $2, $3, $4, $5, $6, $7::jsonb, tstzrange($8::timestamptz, $9::timestamptz)) RETURNING id::text`,
     [promotionID, b.kind, b.scope, b.percent ?? null, b.amount_minor ?? null, b.currency ?? null, JSON.stringify(b.conditions), w.from, w.until],
   );
-  return getPromotionVersion(tx, p, (res.rows[0] as { id: string }).id);
+  const detail = await getPromotionVersion(tx, p, (res.rows[0] as { id: string }).id);
+  await appendOutbox(tx, [versionAudit(p, pr, detail, "created")]);
+  return detail;
 }
+
+/** What it gives and when. Its conditions may name hundreds of variants, so only which ones it has. */
+const versionAudit = (p: Principal, pr: PromotionRow, d: Awaited<ReturnType<typeof getPromotionVersion>>, what: "created" | "published" | "retired", more: Record<string, unknown> = {}) =>
+  audit(p, pr.merchant_id, {
+    action: `promotion_version.${what}`,
+    subjectType: "promotion_version",
+    subjectID: d.id,
+    details: {
+      promotion_id: pr.id,
+      kind: d.kind,
+      scope: d.scope,
+      percent: d.percent,
+      amount_minor: d.amount_minor,
+      currency: d.currency,
+      conditions: Object.keys(d.conditions as object),
+      valid_from: d.valid_from,
+      valid_until: d.valid_until,
+      ...more,
+    },
+  });
 
 export async function getPromotionVersion(tx: Tx, p: Principal, id: string) {
   const { v, pr } = await promotionVersionOf(tx, id);
@@ -160,6 +191,7 @@ export async function publishPromotionVersion(tx: Tx, p: Principal, id: string, 
       validUntil: E.ts(out.version.validUntil),
       supersededVersionId: out.superseded?.id ?? "",
     }),
+    versionAudit(p, pr, detail, "published", { superseded_version_id: out.superseded?.id ?? null }),
   ]);
   return { ...detail, superseded_version_id: out.superseded?.id ?? null };
 }
@@ -169,8 +201,12 @@ export async function retirePromotionVersion(tx: Tx, p: Principal, id: string) {
   const { v, pr } = await promotionVersionOf(tx, id);
   await authorize(tx, p, pr.merchant_id, MERCHANDISERS, "promotion version");
   await retire(tx, PROMOTION_VERSIONS, v);
-  await appendOutbox(tx, [E.promotionDeactivated(meta(p, pr.merchant_id), { promotionId: pr.id, versionId: v.id, reason: "retired" })]);
-  return getPromotionVersion(tx, p, id);
+  const detail = await getPromotionVersion(tx, p, id);
+  await appendOutbox(tx, [
+    E.promotionDeactivated(meta(p, pr.merchant_id), { promotionId: pr.id, versionId: v.id, reason: "retired" }),
+    versionAudit(p, pr, detail, "retired"),
+  ]);
+  return detail;
 }
 
 export async function createCode(tx: Tx, p: Principal, promotionID: string, b: S.CreateCode) {
@@ -182,7 +218,9 @@ export async function createCode(tx: Tx, p: Principal, promotionID: string, b: S
        VALUES (app_current_tenant(), $1, $2, $3, $4) RETURNING id::text, code::text, single_use, status`,
       [promotionID, pr.merchant_id, b.code, b.single_use],
     );
-    return { ...res.rows[0], promotion_id: promotionID };
+    const c = res.rows[0] as { id: string; code: string; single_use: boolean; status: string };
+    await appendOutbox(tx, [codeAudit(p, pr, c, "created")]);
+    return { ...c, promotion_id: promotionID };
   } catch (err) {
     if (sqlState(err) === "23505" && constraintOf(err) === "promotion_codes_per_merchant") {
       throw conflict("code_taken", "the merchant already has that code, in some letter case");
@@ -191,6 +229,10 @@ export async function createCode(tx: Tx, p: Principal, promotionID: string, b: S
   }
 }
 
+/** Never the code: whoever reads the audit log could use it. */
+const codeAudit = (p: Principal, pr: PromotionRow, c: { id: string; single_use: boolean }, what: "created" | "disabled") =>
+  audit(p, pr.merchant_id, { action: `promotion_code.${what}`, subjectType: "promotion_code", subjectID: c.id, details: { promotion_id: pr.id, single_use: c.single_use } });
+
 export async function disableCode(tx: Tx, p: Principal, codeID: string) {
   const res = await tx.query<{ promotion_id: string }>(`SELECT promotion_id::text FROM promotion_codes WHERE id = $1::uuid`, [codeID]);
   if (res.rows[0] === undefined) {
@@ -198,9 +240,13 @@ export async function disableCode(tx: Tx, p: Principal, codeID: string) {
   }
   const pr = await promotion(tx, res.rows[0].promotion_id);
   await authorize(tx, p, pr.merchant_id, MERCHANDISERS, "promotion code");
-  const out = await tx.query<{ id: string; code: string; single_use: boolean; status: string }>(
-    `UPDATE promotion_codes SET status = 'disabled' WHERE id = $1::uuid RETURNING id::text, code::text, single_use, status`,
+  const out = await tx.query<{ id: string; code: string; single_use: boolean; status: string; was: string }>(
+    `UPDATE promotion_codes SET status = 'disabled' WHERE id = $1::uuid RETURNING id::text, code::text, single_use, status, old.status AS was`,
     [codeID],
   );
-  return { ...out.rows[0], promotion_id: pr.id };
+  const { was, ...c } = out.rows[0] as (typeof out.rows)[number];
+  if (was !== "disabled") {
+    await appendOutbox(tx, [codeAudit(p, pr, c, "disabled")]);
+  }
+  return { ...c, promotion_id: pr.id };
 }

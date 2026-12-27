@@ -18,7 +18,7 @@ func scanLocation(row pgx.Row) (Location, error) {
 }
 
 // CreateLocation adds a warehouse or store to a merchant.
-func (s *Service) CreateLocation(ctx context.Context, tx store.Tx, p Principal, merchantID string, in CreateLocation) (Location, error) {
+func (s *Service) CreateLocation(ctx context.Context, tx store.Tx, p Principal, m Meta, merchantID string, in CreateLocation) (Location, error) {
 	merchant, err := canonical(merchantID, "merchant")
 	if err != nil {
 		return Location{}, err
@@ -39,10 +39,15 @@ func (s *Service) CreateLocation(ctx context.Context, tx store.Tx, p Principal, 
 	if err := text(in.Name, "name", maxNameBytes, true); err != nil {
 		return Location{}, err
 	}
-	return scanLocation(tx.QueryRow(ctx, `
+	l, err := scanLocation(tx.QueryRow(ctx, `
 		INSERT INTO stock_locations (tenant_id, merchant_id, code, name, kind, country, pickup_enabled)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+locationCols,
 		tx.TenantID, merchant, in.Code, in.Name, in.Kind, in.Country, in.PickupEnabled))
+	if err != nil {
+		return Location{}, err
+	}
+	return l, audit(ctx, tx, p, m, merchant, "location.created", "location", l.ID,
+		map[string]any{"kind": l.Kind, "country": l.Country, "pickup_enabled": l.PickupEnabled})
 }
 
 // ListLocations pages a merchant's locations by id.
@@ -86,7 +91,7 @@ func (s *Service) GetLocation(ctx context.Context, tx store.Tx, id string) (Loca
 
 // UpdateLocation renames a location, turns pickup on or off, or (de)activates it. An inactive location
 // keeps its stock and its existing holds; new reservations stop choosing it.
-func (s *Service) UpdateLocation(ctx context.Context, tx store.Tx, p Principal, id string, in UpdateLocation) (Location, error) {
+func (s *Service) UpdateLocation(ctx context.Context, tx store.Tx, p Principal, m Meta, id string, in UpdateLocation) (Location, error) {
 	id, err := canonical(id, "location")
 	if err != nil {
 		return Location{}, err
@@ -106,15 +111,36 @@ func (s *Service) UpdateLocation(ctx context.Context, tx store.Tx, p Principal, 
 	if in.Status != nil && *in.Status != "active" && *in.Status != "inactive" {
 		return Location{}, invalid("status must be active or inactive")
 	}
+	old, err := scanLocation(tx.QueryRow(ctx, `SELECT `+locationCols+` FROM stock_locations WHERE id = $1::uuid FOR NO KEY UPDATE`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Location{}, notFound("location")
+	}
+	if err != nil {
+		return Location{}, err
+	}
 	l, err := scanLocation(tx.QueryRow(ctx, `
 		UPDATE stock_locations SET name = coalesce($2, name), pickup_enabled = coalesce($3, pickup_enabled),
 		       status = coalesce($4, status)
 		 WHERE id = $1::uuid RETURNING `+locationCols, id, in.Name, in.PickupEnabled, in.Status))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Location{}, notFound("location")
+	if err != nil {
+		return Location{}, err
 	}
-	if err == nil && l.PickupEnabled && l.Kind != "store" {
+	if l.PickupEnabled && l.Kind != "store" {
 		return Location{}, invalid("only a store offers pickup")
 	}
-	return l, err
+	changed := []string{}
+	if l.Name != old.Name {
+		changed = append(changed, "name")
+	}
+	if l.PickupEnabled != old.PickupEnabled {
+		changed = append(changed, "pickup_enabled")
+	}
+	if l.Status != old.Status {
+		changed = append(changed, "status")
+	}
+	if len(changed) == 0 {
+		return l, nil
+	}
+	return l, audit(ctx, tx, p, m, merchant, "location.updated", "location", id, map[string]any{"changed": changed,
+		"pickup_enabled": l.PickupEnabled, "previous_pickup_enabled": old.PickupEnabled, "status": l.Status, "previous_status": old.Status})
 }

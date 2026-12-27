@@ -105,7 +105,11 @@ func (s *Service) Wake() {
 }
 
 // Principal is a console caller, as the gateway asserted it.
-type Principal struct{ Type, ID string }
+type Principal struct {
+	Type, ID string
+	// For the audit log: the request it came with, and from where (empty when not known).
+	CorrelationID, ClientIP string
+}
 
 // Roles (platform 0003).
 var (

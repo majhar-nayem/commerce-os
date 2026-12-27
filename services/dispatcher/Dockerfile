@@ -4,6 +4,7 @@
 FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY libs/go/money libs/go/money
+COPY libs/go/outbox libs/go/outbox
 COPY contracts/gen/go contracts/gen/go
 COPY services/dispatcher services/dispatcher
 WORKDIR /src/services/dispatcher

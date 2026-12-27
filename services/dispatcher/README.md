@@ -21,6 +21,7 @@ exceptions.v1  recon.runs.v1  ingestion.imports.v1  inventory.stock.v1
                                              ├── order and contact, read at the send ◄── orders /internal/v1
                                              └── address and account link, likewise ◄── platform /internal/v1
 console ──/v1──► endpoints, secrets, deliveries, templates, messages
+outbox ──► platform.audit.v1
 ```
 
 - **From an event to work** (`internal/events`). An event is written to the inbox together with everything
@@ -64,6 +65,7 @@ console ──/v1──► endpoints, secrets, deliveries, templates, messages
 | No advertising through a name | a customer "name" that is more than a name (a link, an amount, a phone number) is replaced by "Customer" |
 | Tenants and merchants | forced row-level security; what is not yours answers 404 |
 | A person changes things | API keys only read |
+| Every write is on record (WF-15) | each write leaves one audit entry in its own transaction: `webhook_endpoint.created`, `.updated`, `.secret_rotated`, `.test_requested`, `webhook_delivery.redelivery_requested`, `message_template.created`, `.version_added`, `.activated`, `.retired`, `.defaults_installed` (one for all it added), `message.retry_requested`. An entry says which fields changed, never a URL, a secret, a template's text or a recipient. A preview, a refused or repeated request and one that changed nothing leave none, nor does what the consumer and the workers do, such as disabling a dead endpoint |
 
 ## API
 
@@ -94,7 +96,7 @@ them again**: a kind without an active template is not sent. For account links t
 | Variable | Meaning |
 |---|---|
 | `DISPATCHER_DATABASE_URL` / `DISPATCHER_MAINT_DATABASE_URL` | logins in `app_rw` and `svc_maintenance` |
-| `DISPATCHER_KAFKA_BROKERS` | empty: no events are consumed |
+| `DISPATCHER_KAFKA_BROKERS` | empty: no consumer and no relay |
 | `DISPATCHER_GATEWAY_TOKEN` | at least 32 characters, 10 of them different; the same for the orders token |
 | `DISPATCHER_ORDERS_URL` / `DISPATCHER_ORDERS_TOKEN` | orders' internal API |
 | `DISPATCHER_PLATFORM_URL` / `DISPATCHER_PLATFORM_TOKEN` | platform's internal API, for account links; its token is another than the two above |
@@ -142,7 +144,6 @@ the real neighbours and a mail catcher, where the storefront's browser tests rea
   HTML only.
 - **Retiring a template is final** (0002): that merchant cannot make another for the same key, locale and
   channel, and gets the shared one.
-- **Audit events** for changed endpoints and templates are not written.
 - **Keys** come from the environment, not a KMS. Secrets are not sealed again when a key changes.
 - **Old partitions** are not dropped yet **[TARGET: 90 days]**.
 - **The call to orders is HTTP, not gRPC** as Part 05 states.

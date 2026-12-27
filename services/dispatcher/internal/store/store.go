@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/majhar-nayem/commerce-os/libs/go/outbox"
 )
 
 // Store runs tenant-scoped transactions on the app pool (app_rw) and the workers' lookups on the
@@ -150,6 +152,13 @@ func (tx Tx) FirstDelivery(ctx context.Context, consumer, messageID string) (boo
 	tag, err := tx.Exec(ctx, `INSERT INTO inbox_messages (consumer, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
 		consumer, messageID)
 	return tag.RowsAffected() == 1, err
+}
+
+// AppendOutbox writes an event; the relay publishes it after commit.
+func (tx Tx) AppendOutbox(ctx context.Context, r outbox.Row) error {
+	_, err := tx.Exec(ctx, `INSERT INTO outbox_events (tenant_id, topic, partition_key, event_type, payload)
+		VALUES ($1, $2, $3, $4, $5)`, tx.TenantID, r.Topic, r.PartitionKey, r.EventType, r.Payload)
+	return err
 }
 
 // Response is a stored HTTP outcome.

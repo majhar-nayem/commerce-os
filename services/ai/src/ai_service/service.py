@@ -15,7 +15,7 @@ from typing import Any
 from psycopg.errors import UniqueViolation
 from psycopg.rows import DictRow
 
-from . import engine, prompts, store
+from . import audit, engine, prompts, store
 from .answers import Task
 from .clients import Denied, NotFound, Reader, ReadError, Scope
 from .engine import Finished, Limits, Spent, Work
@@ -48,6 +48,19 @@ class Person:
     tenant_id: str
     user_id: str
     correlation_id: str
+    client_ip: str = ""
+    """Empty when not known."""
+
+
+async def _audit(
+    c: store.Conn, p: Person, merchant_id: str, action: str, subject: str, subject_id: str, details: dict[str, object]
+) -> None:
+    """Records what a person did, in the transaction that does it (WF-15)."""
+    entry = audit.row(
+        tenant_id=p.tenant_id, merchant_id=merchant_id, user_id=p.user_id, ip=p.client_ip, correlation_id=p.correlation_id,
+        action=action, subject=subject, subject_id=subject_id, details=details,
+    )  # fmt: skip
+    await store.append_outbox(c, entry)
 
 
 def _missing(what: str) -> Problem:
@@ -89,7 +102,13 @@ class Service:
         async with in_tenant(self.pool, p.tenant_id) as c:
             if not await store.is_tenant_admin(c, p.user_id):
                 raise Problem(403, "forbidden", "this needs the admin role for the whole tenant")
-            await store.save_settings(c, s, p.user_id)
+            before = await store.save_settings(c, s, p.user_id)
+            if s != before:
+                changed: dict[str, object] = {
+                    "enabled": s.enabled, "previous_enabled": before.enabled, "daily_cost_limit_micro_usd": s.daily_cost_limit_micro_usd,
+                    "previous_daily_cost_limit_micro_usd": before.daily_cost_limit_micro_usd,
+                }  # fmt: skip
+                await _audit(c, p, "", "settings.updated", "settings", p.tenant_id, changed)
         log.info("AI settings of tenant %s changed by user %s: enabled=%s", p.tenant_id, p.user_id, s.enabled)
         return await self.get_settings(p)
 
@@ -130,7 +149,10 @@ class Service:
                 if (running := await store.active(c, exception_id)) is not None:
                     raise Problem(409, "already_running", "this exception is being investigated", investigation_id=running)
                 await self._reserve(c, limit)
-                return 202, {"id": await store.insert(c, new), "status": "queued"}
+                asked = await store.insert(c, new)
+                about: dict[str, object] = {"exception_id": exception_id, "model": new.model, "cost_limit_micro_usd": limit}
+                await _audit(c, p, merchant_id, "investigation.requested", "investigation", asked, about)
+                return 202, {"id": asked, "status": "queued"}
         except UniqueViolation:
             raise Problem(409, "conflict", "a concurrent request got there first: reload and retry") from None
 
@@ -175,12 +197,15 @@ class Service:
 
     async def discard(self, p: Person, investigation_id: str, suggestion_id: str) -> dict[str, Any]:
         async with in_tenant(self.pool, p.tenant_id) as c:
-            await self._visible(c, p, investigation_id)
+            row = await self._visible(c, p, investigation_id)
             before = await store.discard(c, investigation_id, suggestion_id, p.user_id)
             if before is None:
                 raise _missing("suggestion")
             if before == "accepted":
                 raise Problem(409, "already_accepted", "a resolution was already proposed from this suggestion")
+            if before == "inert":
+                about: dict[str, object] = {"investigation_id": investigation_id, "exception_id": row["exception_id"]}
+                await _audit(c, p, row["merchant_id"], "suggestion.discarded", "suggestion", suggestion_id, about)
         return {"id": suggestion_id, "status": "discarded"}
 
     # --------------------------------------------------------------------------------------------- doing the work
@@ -320,6 +345,11 @@ class Service:
         async with in_tenant(self.pool, p.tenant_id) as c:
             await self._reserve(c, limits.cost_micro_usd)
             run_id = await store.insert(c, new, lease_s=limits.seconds + self.lease_slack_s)
+            about: dict[str, object] = {
+                "ticket_id": ticket_id, "task": task.removeprefix("support_"), "model": new.model,
+                "cost_limit_micro_usd": limits.cost_micro_usd,
+            }  # fmt: skip
+            await _audit(c, p, merchant_id, "assistance.requested", "assistance", run_id, about)
         ledger = Ledger()
         ledger.allow(links)
 

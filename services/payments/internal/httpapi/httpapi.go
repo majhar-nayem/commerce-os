@@ -293,7 +293,7 @@ type request struct {
 func (b request) ask(r *http.Request, c caller) payments.Ask {
 	n, _ := amount(b.AmountMinor) // 0 is refused by the service
 	return payments.Ask{Requester: c.service, MerchantID: c.merchant, IntentID: r.PathValue("id"), SourceID: b.SourceID, Attempt: b.Attempt,
-		Amount: n, Currency: b.Currency, OrderID: b.OrderID}
+		Amount: n, Currency: b.Currency, OrderID: b.OrderID, CorrelationID: c.correlationID}
 }
 
 func (a *API) capture(w http.ResponseWriter, r *http.Request, c caller) {
@@ -333,7 +333,7 @@ func (a *API) void(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	v, err := a.Service.RequestVoid(r.Context(), c.tenant, payments.Ask{Requester: c.service, MerchantID: c.merchant, IntentID: r.PathValue("id"),
-		Reason: b.ReasonCode, OrderID: b.OrderID})
+		Reason: b.ReasonCode, OrderID: b.OrderID, CorrelationID: c.correlationID})
 	a.answer(w, r, http.StatusAccepted, v, err)
 }
 

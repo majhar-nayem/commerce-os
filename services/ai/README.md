@@ -17,6 +17,7 @@ support ──/internal/v1──► classify, summarise, draft   payments, suppo
 worker ──► claims an investigation ──► loop: model ⇄ read-only tools ──► verifier ──► shown, or withheld
                                               each call recorded with its result's hash
 exceptions.v1 ──► a person proposed a resolution from a suggestion: it is marked accepted
+outbox ──► platform.audit.v1: who asked for what
 ```
 
 - **The loop** (`src/ai_service/engine.py`). Bounded in steps, tool calls, tokens, time and cost. Before a
@@ -55,6 +56,8 @@ exceptions.v1 ──► a person proposed a resolution from a suggestion: it is 
 | Suggestions are inert (INV-AI-3) | the database accepts one only with a person and a resolution; `refund_customer` is not a kind it knows |
 | Off by default, and a daily budget | `tenant_ai_settings`, locked while a request reserves |
 | Another tenant's or merchant's records do not exist | forced row-level security; 404 |
+| Every write is on record (WF-15) | what a person asks for leaves one audit entry in the same transaction: `investigation.requested`, `suggestion.discarded`, `settings.updated` and, when support asks for a named person, `assistance.requested` (each after `ai.`). Entries hold IDs, the model's name, the task and limits, never a prompt, an answer or evidence. A repeat, a refusal and a write that changes nothing leave none, and neither does what the service does by itself: an investigation's outcome, or marking a suggestion accepted, which `exceptions` has on record as the person's proposal. The address is not known for help with a ticket, because support does not pass it on |
+| Entries are not lost | `relay.py` publishes the outbox in order per tenant, under the shard locks the other services' relays use, and marks an entry only after the broker acknowledged it. A crash can send one twice; platform drops the second |
 | No personal data | support text is not stored; errors are logged by class, without their message; card numbers and email addresses are removed before text goes to a provider, but **names and postal addresses that a customer typed are not** |
 
 What the verifier does **not** do:
@@ -103,10 +106,10 @@ read may overrun it.
 
 | Variable | Meaning |
 |---|---|
-| `AI_MODE` | `api`, `worker` or `all` (default) |
+| `AI_MODE` | `api`, `worker` (also runs the consumer and the outbox relay) or `all` (default) |
 | `AI_ENV` | `development` or `test` allows the fake provider and the insecure flag |
 | `AI_DATABASE_URL` / `AI_MAINT_DATABASE_URL` | logins in `app_rw` and `svc_maintenance` |
-| `AI_KAFKA_BROKERS` | empty: accepted suggestions are not recorded |
+| `AI_KAFKA_BROKERS` | empty: accepted suggestions are not recorded, and audit entries stay in the outbox |
 | `AI_GATEWAY_TOKEN` / `AI_SERVICE_TOKEN` | at least 32 characters, different |
 | `AI_{EXCEPTIONS,RECON,INGESTION,ORDERS,PAYMENTS,SUPPORT}_URL` / `_TOKEN` | the services it reads |
 | `AI_PROVIDER` | `anthropic` or `fake`; no default |
@@ -132,8 +135,9 @@ services/ai/scripts/integration.sh
 ```
 
 The integration suite runs against PostgreSQL 18 with the real migrations. The neighbours answer from
-synthetic data in the shapes of their real code (`evals/world.py`). It has not run against a Kafka broker,
-the real neighbours or a real model.
+synthetic data in the shapes of their real code (`evals/world.py`), and the relay's Kafka producer is a fake. The
+suite does not use a Kafka broker, the real neighbours or a real model. The relay alone was run by hand against
+Kafka 3.9, also with the broker stopped and started again.
 
 ### Evaluation
 
@@ -168,7 +172,6 @@ reviewers: not measured.
 - **Descriptions and counterparty names are not read** from imported records: they often name a customer. A reason
   that stands only there is missed. References are quoted, and only card numbers and email addresses are removed
   from them, so a name or phone number that somebody put in a reference does reach the model provider.
-- **No events.** The service has no contract of its own, so it publishes nothing, also not to the audit log.
 - **Not built:** embeddings, semantic search, recommendations, product descriptions, questions in plain
   language (WF-16 A1), help-centre articles as a source for drafts, and recording an accepted support
   suggestion.

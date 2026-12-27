@@ -133,5 +133,10 @@ func (s *Service) Retry(ctx context.Context, tx store.Tx, p core.Principal, id s
 	rows, err := tx.Query(ctx, `
 		UPDATE customer_messages SET status = 'failed', next_attempt_at = now(), last_error = NULL, retried_at = now()
 		 WHERE tenant_id = $1 AND id = $2 RETURNING `+messageCols, tx.TenantID, m.ID)
-	return one(rows, err, pgx.RowToStructByPos[Message], "message")
+	now, err := one(rows, err, pgx.RowToStructByPos[Message], "message")
+	if err != nil {
+		return now, err
+	}
+	return now, core.Audit(ctx, tx, p, m.MerchantID, "message.retry_requested", "message", m.ID, map[string]any{"order_id": m.OrderID,
+		"key": m.Key, "channel": m.Channel, "previous_status": m.Status, "attempt_count": m.AttemptCount})
 }

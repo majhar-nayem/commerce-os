@@ -55,6 +55,7 @@ func (s *Service) CreateProduct(ctx context.Context, tx store.Tx, p Principal, m
 		}
 	}
 	evs := []event{{typ: TypeProductUpdated}}
+	variantIDs := []string{}
 	skus := map[string]string{} // lower-case SKU → variant id, for media attached by SKU
 	for _, v := range in.Variants {
 		vid, err := insertVariant(ctx, tx, id, merchant, v)
@@ -63,6 +64,7 @@ func (s *Service) CreateProduct(ctx context.Context, tx store.Tx, p Principal, m
 		}
 		skus[strings.ToLower(v.SKU)] = vid
 		evs = append(evs, event{typ: TypeVariantCreated, variantID: vid})
+		variantIDs = append(variantIDs, vid)
 	}
 	if err := insertCategories(ctx, tx, id, in.CategoryIDs); err != nil {
 		return nil, err
@@ -70,7 +72,12 @@ func (s *Service) CreateProduct(ctx context.Context, tx store.Tx, p Principal, m
 	if err := insertMedia(ctx, tx, id, merchant, in.Media, skus); err != nil {
 		return nil, err
 	}
-	return reload(ctx, tx, meta, id, evs...)
+	out, err := reload(ctx, tx, meta, id, evs...)
+	if err != nil {
+		return nil, err
+	}
+	return out, audit(ctx, tx, p, meta, merchant, "product.created", "product", id,
+		map[string]any{"variant_ids": variantIDs, "category_ids": in.CategoryIDs, "media_count": len(in.Media)})
 }
 
 func insertVariant(ctx context.Context, tx store.Tx, productID, merchantID string, v VariantInput) (string, error) {
@@ -285,17 +292,24 @@ func (s *Service) UpdateProduct(ctx context.Context, tx store.Tx, p Principal, m
 		}
 		seo = &v
 	}
-	if _, _, err := begin(ctx, tx, p, id, in.Version, "product"); err != nil {
+	merchant, _, err := begin(ctx, tx, p, id, in.Version, "product")
+	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
+	var changed []string
+	if err := tx.QueryRow(ctx, `
 		UPDATE products SET handle = coalesce($2, handle), title = coalesce($3, title),
 		       description = coalesce($4, description), attributes = coalesce($5::jsonb, attributes),
 		       seo = coalesce($6::jsonb, seo)
-		 WHERE id = $1::uuid`, id, in.Handle, in.Title, in.Description, attributes, seo); err != nil {
+		 WHERE id = $1::uuid`+changedColumns("handle", "title", "description", "attributes", "seo"),
+		id, in.Handle, in.Title, in.Description, attributes, seo).Scan(&changed); err != nil {
 		return nil, err
 	}
-	return reload(ctx, tx, meta, id, event{typ: TypeProductUpdated})
+	out, err := reload(ctx, tx, meta, id, event{typ: TypeProductUpdated})
+	if err != nil || len(changed) == 0 {
+		return out, err
+	}
+	return out, audit(ctx, tx, p, meta, merchant, "product.updated", "product", id, map[string]any{"changed": changed})
 }
 
 // AddVariant adds a variant to a product.
@@ -324,7 +338,11 @@ func (s *Service) AddVariant(ctx context.Context, tx store.Tx, p Principal, meta
 	if err != nil {
 		return nil, err
 	}
-	return reload(ctx, tx, meta, id, event{typ: TypeVariantCreated, variantID: vid})
+	out, err := reload(ctx, tx, meta, id, event{typ: TypeVariantCreated, variantID: vid})
+	if err != nil {
+		return nil, err
+	}
+	return out, audit(ctx, tx, p, meta, merchant, "variant.created", "variant", vid, map[string]any{"product_id": id})
 }
 
 // variantProduct returns the product of a variant, or 404.
@@ -347,7 +365,8 @@ func (s *Service) UpdateVariant(ctx context.Context, tx store.Tx, p Principal, m
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := begin(ctx, tx, p, product, in.Version, "variant"); err != nil {
+	merchant, _, err := begin(ctx, tx, p, product, in.Version, "variant")
+	if err != nil {
 		return nil, err
 	}
 	// Validate against the current variant, filling what the request leaves out.
@@ -383,13 +402,20 @@ func (s *Service) UpdateVariant(ctx context.Context, tx store.Tx, p Principal, m
 		barcode = &cur.Barcode
 	}
 	// variants_match_options refuses a count that differs from the product's options.
-	if _, err := tx.Exec(ctx, `
+	var changed []string
+	if err := tx.QueryRow(ctx, `
 		UPDATE variants SET sku = $2, option_values = $3, tax_class = $4, weight_grams = $5, barcode = $6,
 		       version = version + 1, updated_at = now()
-		 WHERE id = $1::uuid`, variantID, cur.SKU, cur.OptionValues, cur.TaxClass, cur.WeightGrams, barcode); err != nil {
+		 WHERE id = $1::uuid`+changedColumns("sku", "option_values", "tax_class", "weight_grams", "barcode"),
+		variantID, cur.SKU, cur.OptionValues, cur.TaxClass, cur.WeightGrams, barcode).Scan(&changed); err != nil {
 		return nil, err
 	}
-	return reload(ctx, tx, meta, product, event{typ: TypeProductUpdated})
+	out, err := reload(ctx, tx, meta, product, event{typ: TypeProductUpdated})
+	if err != nil || len(changed) == 0 {
+		return out, err
+	}
+	return out, audit(ctx, tx, p, meta, merchant, "variant.updated", "variant", variantID,
+		map[string]any{"product_id": product, "changed": changed})
 }
 
 // SetVariantStatus archives or reactivates a variant. A variant is never deleted (INV-CAT-4); the last
@@ -403,12 +429,13 @@ func (s *Service) SetVariantStatus(ctx context.Context, tx store.Tx, p Principal
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := begin(ctx, tx, p, product, version, "variant"); err != nil {
+	merchant, _, err := begin(ctx, tx, p, product, version, "variant")
+	if err != nil {
 		return nil, err
 	}
-	to, from, ev := "archived", "active", event{typ: TypeVariantArchived, variantID: variantID}
+	to, from, action, ev := "archived", "active", "variant.archived", event{typ: TypeVariantArchived, variantID: variantID}
 	if active {
-		to, from, ev = "active", "archived", event{typ: TypeProductUpdated}
+		to, from, action, ev = "active", "archived", "variant.activated", event{typ: TypeProductUpdated}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE variants SET status = $2, version = version + 1, updated_at = now()
 	                          WHERE id = $1::uuid AND status = $3`, variantID, to, from)
@@ -418,7 +445,11 @@ func (s *Service) SetVariantStatus(ctx context.Context, tx store.Tx, p Principal
 	if tag.RowsAffected() == 0 {
 		return nil, conflict("invalid_transition", "the variant is already %s", to)
 	}
-	return reload(ctx, tx, meta, product, ev)
+	out, err := reload(ctx, tx, meta, product, ev)
+	if err != nil {
+		return nil, err
+	}
+	return out, audit(ctx, tx, p, meta, merchant, action, "variant", variantID, map[string]any{"product_id": product})
 }
 
 // transitions lists, per target status, the statuses a product may come from.
@@ -444,7 +475,7 @@ func (s *Service) SetStatus(ctx context.Context, tx store.Tx, p Principal, meta 
 	} else {
 		publishAt = nil
 	}
-	_, from, err := begin(ctx, tx, p, id, version, "product")
+	merchant, from, err := begin(ctx, tx, p, id, version, "product")
 	if err != nil {
 		return nil, err
 	}
@@ -461,17 +492,33 @@ func (s *Service) SetStatus(ctx context.Context, tx store.Tx, p Principal, meta 
 			return nil, Classify(errNoActiveVariant)
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE products SET status = $2, publish_at = $3 WHERE id = $1::uuid`, id, to, publishAt); err != nil {
+	var previousAt *time.Time
+	var changed []string
+	if err := tx.QueryRow(ctx, `UPDATE products SET status = $2, publish_at = $3 WHERE id = $1::uuid`+
+		changedColumns("status", "publish_at")+`, old.publish_at`, id, to, publishAt).Scan(&changed, &previousAt); err != nil {
 		return nil, err
 	}
-	typ := TypeProductUpdated
+	typ, action := TypeProductUpdated, "product.scheduled"
 	switch to {
 	case "published":
-		typ = TypeProductPublish
+		typ, action = TypeProductPublish, "product.published"
 	case "archived":
-		typ = TypeProductArchived
+		typ, action = TypeProductArchived, "product.archived"
+	case "draft":
+		action = "product.unpublished"
 	}
-	return reload(ctx, tx, meta, id, event{typ: typ})
+	out, err := reload(ctx, tx, meta, id, event{typ: typ})
+	if err != nil || len(changed) == 0 { // scheduled again for the same time
+		return out, err
+	}
+	details := map[string]any{"previous_status": from}
+	if publishAt != nil {
+		details["publish_at"] = publishAt.UTC()
+	}
+	if previousAt != nil {
+		details["previous_publish_at"] = previousAt.UTC()
+	}
+	return out, audit(ctx, tx, p, meta, merchant, action, "product", id, details)
 }
 
 // errNoActiveVariant is the refusal Classify gives the database's INV-CAT-3 message.
@@ -494,16 +541,32 @@ func (s *Service) SetCategories(ctx context.Context, tx store.Tx, p Principal, m
 			return nil, err
 		}
 	}
-	if _, _, err := begin(ctx, tx, p, id, in.Version, "product"); err != nil {
+	merchant, _, err := begin(ctx, tx, p, id, in.Version, "product")
+	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM product_categories WHERE product_id = $1::uuid`, id); err != nil {
+	rows, err := tx.Query(ctx, `DELETE FROM product_categories WHERE product_id = $1::uuid RETURNING category_id::text`, id)
+	if err != nil {
+		return nil, err
+	}
+	previous, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return nil, err
 	}
 	if err := insertCategories(ctx, tx, id, ids); err != nil {
 		return nil, err
 	}
-	return reload(ctx, tx, meta, id, event{typ: TypeProductUpdated})
+	out, err := reload(ctx, tx, meta, id, event{typ: TypeProductUpdated})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(ids) // a product's categories have no order
+	slices.Sort(previous)
+	if slices.Equal(ids, previous) {
+		return out, nil
+	}
+	return out, audit(ctx, tx, p, meta, merchant, "product.categories_replaced", "product", id,
+		map[string]any{"category_ids": ids, "previous_category_ids": previous})
 }
 
 // SetMedia replaces a product's media, positioned in list order. Uploading the objects themselves is
@@ -520,13 +583,38 @@ func (s *Service) SetMedia(ctx context.Context, tx store.Tx, p Principal, meta M
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM media WHERE product_id = $1::uuid`, id); err != nil {
+	type item struct {
+		position                                   int32
+		variantID, objectKey, contentType, altText string
+	}
+	rows, err := tx.Query(ctx, `DELETE FROM media WHERE product_id = $1::uuid
+		RETURNING position, coalesce(variant_id::text, ''), object_key, content_type, alt_text`, id)
+	if err != nil {
+		return nil, err
+	}
+	previous, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (item, error) {
+		var m item
+		err := r.Scan(&m.position, &m.variantID, &m.objectKey, &m.contentType, &m.altText)
+		return m, err
+	})
+	if err != nil {
 		return nil, err
 	}
 	if err := insertMedia(ctx, tx, id, merchant, in.Media, nil); err != nil {
 		return nil, err
 	}
-	return reload(ctx, tx, meta, id, event{typ: TypeProductUpdated})
+	out, err := reload(ctx, tx, meta, id, event{typ: TypeProductUpdated})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(previous, func(a, b item) int { return int(a.position - b.position) })
+	if slices.EqualFunc(previous, out.Media, func(a item, m *catalogv1.Media) bool {
+		return a == item{m.Position, m.VariantId, m.ObjectKey, m.ContentType, m.AltText}
+	}) {
+		return out, nil
+	}
+	return out, audit(ctx, tx, p, meta, merchant, "product.media_replaced", "product", id,
+		map[string]any{"media_count": len(out.Media), "previous_media_count": len(previous)})
 }
 
 // PublishedProduct is the storefront's product page (WF-21): a published product of an active merchant

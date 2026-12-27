@@ -13,7 +13,7 @@ import type { Logger } from "pino";
 import { authorize, MANAGERS, REFUNDERS, RESOLVERS } from "./access.js";
 import { requestCancellation, settleCancellation } from "./cancellation.js";
 import * as events from "./events.js";
-import { ApiError, notFound, staff } from "./model.js";
+import { ApiError, notFound, staff, type Actor } from "./model.js";
 import { decodeCommand, decodePayment, decodeProduct, PoisonError, type Command, type Decoded, type PaymentFact, type ProductFact } from "./records.js";
 import { findAllocation, refundByDecision, settleAllocation, type AllocationOutcome } from "./refunds.js";
 import { createReturn } from "./returns.js";
@@ -206,7 +206,7 @@ async function carryOut(d: ConsumerDeps, tx: Tx, m: Decoded<Command>): Promise<v
   const person = { type: "user" as const, id: c.requestedBy };
   const need = c.kind !== "refund" ? [...MANAGERS, "support_agent", "support_lead"] : m.source === "exceptions" ? RESOLVERS : REFUNDERS;
   await authorize(tx, person, o.merchant_id, need, "order");
-  const actor = staff(c.requestedBy);
+  const actor: Actor = { ...staff(person), via: { source_service: m.source, ...(c.sourceID === "" ? {} : { source_id: c.sourceID }) } };
   switch (c.kind) {
     case "cancel":
       await requestCancellation(tx, m.trace, o, actor, c.reasonCode);

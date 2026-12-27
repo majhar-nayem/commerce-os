@@ -27,7 +27,7 @@ React 19, Vite, react-router, TanStack Query; no component library.
 | Prices | a list's prices by SKU, or only what has none; what is typed is looked over beside the old prices, then published together; the latest sets of prices |
 | Promotions | what runs now and who gets it; a new one with a code or for everybody; its codes; ending it |
 | Stock | what is there, held and can be sold, by level, place, SKU or product; for each item goods received, counts corrected with a reason, moves, limits, and its ledger; the places |
-| Settings | merchants and accounts, people and roles, API keys, the audit log and its check |
+| Settings | merchants and accounts, people and roles, API keys, the audit log of every part of the system and its check |
 | Invitation | `/invite#token`: the token stays out of server logs and leaves the address bar at once |
 
 ## Decisions
@@ -71,7 +71,7 @@ apps/console/scripts/e2e.sh              # browser tests; they need the stack fr
 - Analytics reports; uploading files and CSV
   profiles (the API is there); writing rule sets; bulk actions (WF-12 A1) and the export (A2).
 - Closed exceptions have no list in the API, so they are reached by link only.
-- The audit log cannot be filtered by person, merchant or action yet; the API can.
+- The audit log is filtered by part, person and merchant; by action, thing or period only through the API.
 - Support's time limits, hours, routing, mailboxes and help articles are changed through the API only. The
   API has no way to load the older messages of a very long ticket.
 - Orders' search is by number; by a customer's email it goes through their ticket.

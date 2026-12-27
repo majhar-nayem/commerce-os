@@ -53,6 +53,7 @@ export async function createReturn(tx: Tx, t: Trace, o: Order, actor: Actor, b: 
   const r = await mustReturn(tx, id);
   await note(tx, o.id, "return_requested", actor, { return_id: id, lines: b.lines });
   await events.returnEvent(tx, t, o.merchant_id, "requested", r);
+  await events.auditReturn(tx, t, o, actor, "requested", id, { method: r.method, ...events.auditLines(b.lines) });
   return r;
 }
 
@@ -83,8 +84,9 @@ export async function approveReturn(tx: Tx, t: Trace, p: Principal, returnID: st
   const { o, r } = await step(tx, p, returnID, MANAGERS, ["requested"]);
   await tx.query(`UPDATE return_requests SET status = 'approved' WHERE id = $1::uuid`, [r.id]);
   const now = await mustReturn(tx, r.id);
-  await note(tx, o.id, "return_approved", staff(p.id), { return_id: r.id });
+  await note(tx, o.id, "return_approved", staff(p), { return_id: r.id });
   await events.returnEvent(tx, t, o.merchant_id, "approved", now);
+  await events.auditReturn(tx, t, o, staff(p), "approved", r.id);
   return now;
 }
 
@@ -93,8 +95,9 @@ export async function rejectReturn(tx: Tx, t: Trace, p: Principal, returnID: str
   const { o, r } = await step(tx, p, returnID, MANAGERS, ["requested", "approved", "in_transit"]);
   await tx.query(`UPDATE return_requests SET status = 'rejected', rejection_reason = $2 WHERE id = $1::uuid`, [r.id, reason]);
   const now = await mustReturn(tx, r.id);
-  await note(tx, o.id, "return_rejected", staff(p.id), { return_id: r.id });
+  await note(tx, o.id, "return_rejected", staff(p), { return_id: r.id });
   await events.returnEvent(tx, t, o.merchant_id, "rejected", now);
+  await events.auditReturn(tx, t, o, staff(p), "rejected", r.id, { previous_status: r.status });
   return now;
 }
 
@@ -120,8 +123,9 @@ export async function receiveReturn(tx: Tx, t: Trace, p: Principal, returnID: st
   );
   await tx.query(`UPDATE return_requests SET status = 'received' WHERE id = $1::uuid`, [r.id]);
   const now = await mustReturn(tx, r.id);
-  await note(tx, o.id, "return_received", staff(p.id), { return_id: r.id, lines: got });
+  await note(tx, o.id, "return_received", staff(p), { return_id: r.id, lines: got });
   await events.returnEvent(tx, t, o.merchant_id, "received", now);
+  await events.auditReturn(tx, t, o, staff(p), "received", r.id, events.auditLines(got));
   await announce(tx, t, o.id);
   return now;
 }
@@ -138,7 +142,8 @@ export async function inspectReturn(tx: Tx, t: Trace, p: Principal, returnID: st
     [r.id, b.lines.map((l) => l.line_no), b.lines.map((l) => l.restock)],
   );
   await tx.query(`UPDATE return_requests SET status = 'inspected' WHERE id = $1::uuid`, [r.id]);
-  await note(tx, o.id, "return_inspected", staff(p.id), { return_id: r.id, lines: b.lines });
+  await note(tx, o.id, "return_inspected", staff(p), { return_id: r.id, lines: b.lines });
+  await events.auditReturn(tx, t, o, staff(p), "inspected", r.id, events.auditLines(b.lines));
   for (const l of b.lines) {
     if (l.restock) {
       await queueTask(tx, t, o.id, "restock", `${r.id}:${l.line_no}`);
@@ -214,7 +219,7 @@ export async function settleReturn(tx: Tx, t: Trace, p: Principal, returnID: str
   }
   const amount = b.amount_minor ?? max;
   await tx.query(`UPDATE return_requests SET status = 'settling', resolution = $2 WHERE id = $1::uuid`, [r.id, b.resolution]);
-  await note(tx, o.id, "return_settling", staff(p.id), { return_id: r.id, resolution: b.resolution, amount_minor: amount });
+  await note(tx, o.id, "return_settling", staff(p), { return_id: r.id, resolution: b.resolution, amount_minor: amount });
   let refund: Refund | null = null;
   if (amount > 0n) {
     let rest = amount;
@@ -230,10 +235,17 @@ export async function settleReturn(tx: Tx, t: Trace, p: Principal, returnID: str
       destination: b.resolution === "store_credit" ? "store_credit" : "tender",
       amount,
       reason: `return ${r.id}`,
-      actor: staff(p.id),
+      actor: staff(p),
       lines: itemised,
     });
   }
+  await events.auditReturn(tx, t, o, staff(p), "settled", r.id, {
+    resolution: b.resolution,
+    amount_minor: amount,
+    currency: o.currency,
+    refund_id: refund?.id ?? null,
+    requires_approval: refund?.requires_approval ?? false,
+  });
   await closeIfDone(tx, t, r.id); // free goods, or goods already refunded: nothing more to give back
   return { return: await mustReturn(tx, r.id), refund: refund === null ? null : ((await loadRefund(tx, refund.id)) ?? refund) };
 }

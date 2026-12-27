@@ -1,7 +1,7 @@
 // The console in a browser against every real service: sign in at the identity provider, work an
 // exception to its end with two people, and scan each page for accessibility faults.
 import { expect, test } from "@playwright/test";
-import { accessible, signIn } from "./people";
+import { accessible, logged, signIn } from "./people";
 
 test("two people settle an exception, and the next run agrees", async ({ browser }) => {
   const rahim = await (await browser.newContext()).newPage();
@@ -46,23 +46,9 @@ test("two people settle an exception, and the next run agrees", async ({ browser
     ["System", "exceptions.resolution.applied"],
     ["Amina", "ingestion.import.uploaded"],
   ] as const) {
-    // An entry reaches the log a moment after the act, so an early page is loaded again; one from the
-    // seed may have been followed by more than a page of others.
-    const row = amina.getByRole("row", { name: what }).filter({ hasText: who }).first();
-    const older = amina.getByRole("button", { name: "Show older" });
-    await expect(async () => {
-      await expect(amina.locator("tbody tr").first()).toBeVisible();
-      while (!(await row.isVisible()) && (await older.isVisible())) {
-        const shown = await amina.locator("tbody tr").count();
-        await older.click();
-        await expect.poll(() => amina.locator("tbody tr").count()).toBeGreaterThan(shown);
-      }
-      if (!(await row.isVisible())) {
-        await amina.reload();
-      }
-      await expect(row).toBeVisible({ timeout: 3_000 });
-    }).toPass({ timeout: 30_000 });
+    await logged(amina, who, what);
   }
+  await amina.getByLabel("Part").selectOption("exceptions");
   await amina.getByRole("row", { name: "exceptions.resolution.approved" }).getByRole("link").click();
   await expect(amina.getByText("Settled by the decision below.")).toBeVisible();
 });

@@ -1,9 +1,8 @@
 # platform
 
 Who is who, and what happened. Platform owns tenants, merchants and the provider-account registry,
-users, roles and API keys, and the audit chain that every service can write to (platform, support, exceptions,
-recon and ingestion do so far). The edge asks it who is
-calling on every request; every other service keeps a replica of the tenancy facts it publishes
+users, roles and API keys, and the audit chain that every service writes to when a person, an API key
+or another service asks it to change something. The edge asks it who is calling on every request; every other service keeps a replica of the tenancy facts it publishes
 instead of deciding authority on its own; and every audited action becomes an entry
 in a per-tenant, hash-chained log where an edited, removed or inserted entry is detected.
 
@@ -80,7 +79,7 @@ bodies, minor units as integers or decimal strings, optimistic `version`, RFC 94
 | `POST`, `GET /v1/users`, `POST /v1/users/{id}/invitation`, `POST /v1/users/{id}/disable` | disable revokes every binding | tenant admin |
 | `POST`, `GET /v1/role-bindings`, `POST /v1/role-bindings/{id}/revoke` | | admin over the scope (INV-T-6) |
 | `POST`, `GET /v1/api-keys`, `POST /v1/api-keys/{id}/revoke` | key shown once, `Cache-Control: no-store`; expiry at most a year | admin or integrator |
-| `GET /v1/audit?actor_type=&actor_id=&subject_type=&subject_id=&action=&merchant_id=&from=&to=&limit=&before_seq=` | newest first, keyset by `seq`; an id needs its type | tenant admin |
+| `GET /v1/audit?actor_type=&actor_id=&subject_type=&subject_id=&action=&service=&merchant_id=&from=&to=&limit=&before_seq=` | newest first, keyset by `seq`; an id needs its type | tenant admin |
 | `GET /v1/audit/verify?from_seq=` | up to 100 000 entries per call (`next_from_seq` continues); one at a time per tenant | tenant admin |
 
 ## Running
