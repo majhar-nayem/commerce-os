@@ -7,7 +7,7 @@ import { newPool, type Pool } from "@commerceos/runtime";
 import { createLocalJWKSet } from "jose";
 import pg from "pg";
 import { pino } from "pino";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Authenticator } from "../../src/authn.js";
 import { loadConfig } from "../../src/config.js";
 import { buildApi } from "../../src/http/app.js";
@@ -139,8 +139,25 @@ describe("opening an account", () => {
   });
 
   it("two links used at once open one account", async () => {
+    await link("race@example.com");
+    const oldest = (await lastLink()).data.linkId;
     const [a, b] = [await link("race@example.com"), await link("race@example.com")];
-    const all = await Promise.all([a, b].map((l) => shop("/links/use", { merchant_id: M1, link: l, password: PASSWORD, name: "Race" })));
+    // Neither gets past the oldest link before both are under way, so they always meet.
+    const gate = await admin.connect();
+    let all;
+    try {
+      await gate.query("BEGIN");
+      await gate.query(`SELECT 1 FROM customer_links WHERE id = $1 FOR UPDATE`, [oldest]);
+      const both = Promise.all([a, b].map((l) => shop("/links/use", { merchant_id: M1, link: l, password: PASSWORD, name: "Race" })));
+      await vi.waitFor(async () => {
+        const waiting = await admin.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+        expect(waiting.rowCount).toBe(2);
+      }, 10_000);
+      await gate.query("COMMIT");
+      all = await both;
+    } finally {
+      gate.release(true);
+    }
     expect(all.map((r) => r.status).sort()).toEqual([200, 410]);
     expect((await admin.query(`SELECT 1 FROM customers WHERE email = 'race@example.com'`)).rowCount).toBe(1);
   });

@@ -112,11 +112,13 @@ export class Accounts {
   async useLink(s: Shopper, b: S.UseLink): Promise<Session> {
     const id = this.linkID(s, b.link);
     // Seen before the slow part, so that made-up links cost nothing; what counts is taking it below.
-    if ((await inTenant(this.pool, s.tenantID, (tx) => linkRow(tx, id, b.merchant_id))) === undefined) {
+    const seen = await inTenant(this.pool, s.tenantID, (tx) => linkRow(tx, id, b.merchant_id));
+    if (seen === undefined) {
       throw linkOver();
     }
     const hash = await hashPassword(b.password);
     return inTenant(this.pool, s.tenantID, async (tx) => {
+      await ownLinks(tx, b.merchant_id, seen.email);
       const taken = await tx.query<{ email: string }>(`DELETE FROM customer_links WHERE id = $1::uuid AND merchant_id = $2::uuid AND expires_at > now() RETURNING email`, [id, b.merchant_id]);
       const email = taken.rows[0]?.email;
       if (email === undefined) {
@@ -298,6 +300,7 @@ export class Accounts {
     const hash = await hashPassword(b.password);
     return inTenant(this.pool, s.tenantID, async (tx) => {
       // A link somebody asked for before would undo what this is for. Links first, as where one is used.
+      await ownLinks(tx, c.merchant_id, c.email);
       await tx.query(`DELETE FROM customer_links WHERE merchant_id = $1::uuid AND email = $2`, [c.merchant_id, c.email]);
       await this.stillSo(tx, proven);
       await tx.query(`UPDATE customers SET password_hash = $2, version = version + 1, updated_at = now() WHERE id = $1::uuid`, [c.id, hash]);
@@ -414,6 +417,14 @@ async function active(tx: Tx, id: string, lock: boolean): Promise<CustomerRow> {
 async function linkRow(tx: Tx, id: string, merchantID: string): Promise<{ email: string; expires_at: Date } | undefined> {
   const res = await tx.query<{ email: string; expires_at: Date }>(`SELECT email, expires_at FROM customer_links WHERE id = $1::uuid AND merchant_id = $2::uuid AND expires_at > now()`, [id, merchantID]);
   return res.rows[0];
+}
+
+/**
+ * Waits for a turn at taking away an address's links, until the transaction ends. Two that each took one and then
+ * went for the rest would wait for each other.
+ */
+async function ownLinks(tx: Tx, merchantID: string, email: string): Promise<void> {
+  await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended('platform/customers/links ' || $1::uuid::text || ' ' || $2::text, 0))`, [merchantID, email]);
 }
 
 /** Whoever signs in or asks for a link takes away more of what is finished than they add, one at a time: nothing is kept without a reason. */
