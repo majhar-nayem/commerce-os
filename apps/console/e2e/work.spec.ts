@@ -1,36 +1,7 @@
 // Orders and tickets, from what a shopper bought: an agent helps, somebody else approves the money, an
 // order manager cancels. The shop, its payment sandbox and every service behind them are the real ones.
-import { expect, test, type Browser, type Page } from "@playwright/test";
-import { accessible, at, logged } from "./people";
-
-const SHOP = process.env.SHOP_URL ?? "http://localhost:3001";
-
-/** Buys one in the shop, as a guest, and gives the order's number. */
-async function buy(browser: Browser, product: string, email: string): Promise<string> {
-  const page = await (await browser.newContext()).newPage();
-  await page.goto(`${SHOP}/products/${product}`);
-  await page.getByRole("button", { name: /^Add to bag/ }).click();
-  await expect(page.getByRole("status")).toContainText("In your bag.");
-  await page.goto(`${SHOP}/checkout`);
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Full name").fill("Nadia Rahman");
-  await page.getByLabel("Street and house number").fill("12 Lake Road");
-  await page.getByLabel("City or town").fill("Dhaka");
-  await page.getByRole("button", { name: "Continue to payment" }).click();
-  await page.frameLocator('iframe[title="Secure payment form"]').getByLabel("The payment goes through").check();
-  await page.getByRole("button", { name: /^Pay / }).click();
-  await expect(page.getByRole("heading", { name: "Thank you. Your order is in." })).toBeVisible();
-  const number = (await page.locator(".totals .total dd").textContent()) ?? "";
-  await page.context().close();
-  return number.trim();
-}
-
-/** An admin starts at the first merchant; the shop is the other. */
-async function openShop(page: Page): Promise<void> {
-  await page.getByLabel("Merchant").selectOption({ label: "Taant Ghar" });
-  await page.getByRole("button", { name: "Open", exact: true }).click();
-  await expect(page.getByLabel("Merchant").locator("option:checked")).toHaveText("Taant Ghar");
-}
+import { expect, test } from "@playwright/test";
+import { accessible, at, buy, logged, openShop } from "./people";
 
 test("a ticket, its order, and a refund that a second person approves", async ({ browser }) => {
   test.setTimeout(150_000);
