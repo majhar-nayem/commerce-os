@@ -122,8 +122,9 @@ services/analytics/scripts/integration.sh
 ```
 
 The integration suite needs only Docker. It runs against ClickHouse with the real DDL and a real Kafka broker,
-with synthetic events built from the real contracts in the shapes the producing services publish. It has not
-run together with those services.
+with synthetic events built from the real contracts in the shapes the producing services publish. The
+[stack](../../deploy/compose/README.md) runs it with those services, and a
+[browser test](../../apps/console/e2e/parcels.spec.ts) reads the sales report there after a purchase.
 
 ## Open
 

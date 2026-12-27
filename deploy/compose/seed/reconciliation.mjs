@@ -77,6 +77,12 @@ const RULES = {
 // ----------------------------------------------------------------------------------------- the story
 
 export async function reconciliation() {
+  // No rule may accept a difference until an admin says how much is acceptable: 10.00 here.
+  const settings = (await api("/v1/tenant")).body;
+  if (settings.tolerance_ceiling_abs_minor === "0") {
+    await api("/v1/tenant", { method: "PATCH", body: { version: settings.version, tolerance_ceiling_abs_minor: "1000" } });
+  }
+
   const merchants = (await api("/v1/merchants")).body.merchants;
   const merchant =
     merchants.find((m) => m.name === "Demo Shop") ??

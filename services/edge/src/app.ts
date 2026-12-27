@@ -271,7 +271,7 @@ export async function buildApp(d: AppDeps) {
       caller,
       maxBody: route.upload === true ? cfg.maxUploadBytes : MAX_BODY,
       bodyMs: route.upload === true ? UPLOAD_MS : 30_000,
-      timeoutMs: route.upload === true ? 300_000 : 30_000,
+      timeoutMs: route.upload === true ? 300_000 : route.slow === true ? 60_000 : 30_000, // support gives ai 50 s
     });
   }
 

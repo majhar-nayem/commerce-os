@@ -1,40 +1,36 @@
-// The merchant that sells: "Taant Ghar" (the loom house), its goods, prices, tax, delivery and stock,
-// a payment account in the sandbox, and a reconciliation scope over the shop's own orders. Each step
-// looks at what is there first, so an interrupted seed goes on where it stopped.
+// What the shop of "Taant Ghar" needs: its goods, prices, tax, delivery and stock, a carrier, help from
+// ai, and a reconciliation scope over the shop's own orders. Each step looks at what is there first, so
+// an interrupted seed goes on where it stopped.
 import { randomUUID } from "node:crypto";
-import { rename, writeFile } from "node:fs/promises";
-import { api, me, person, until } from "./api.mjs";
+import { CARRIER, give, shopAccounts } from "./accounts.mjs";
+import { api, person, until } from "./api.mjs";
 import { help } from "./help.mjs";
 import { CATEGORIES, GOODS, priceOf, stockOf, variantsOf } from "./goods.mjs";
 
-const HANDLE = "taant-ghar";
 const post = async (path, body, o = {}) => (await api(path, { method: "POST", body, headers: { "idempotency-key": randomUUID() }, ...o })).body;
 const get = async (path) => (await api(path)).body;
 
 /** Orders come from the store itself, so a capture that names one of its payments waits for the order. */
 const RULES = { format: 1, rules: [], payouts: { enabled: true, bank_window_days: 5 }, tenders: { hold_days: 30 } };
 
-export async function shop() {
-  const merchant =
-    (await get("/v1/merchants")).merchants.find((m) => m.shop_handle === HANDLE) ??
-    (await post("/v1/merchants", { name: "Taant Ghar", timezone: "Asia/Dhaka", reporting_currency: "BDT", approval_threshold_minor: "100000", shop_handle: HANDLE, shop_url: "http://localhost:3001" }));
+/** What fulfilment and ai need before they do anything. A stack from before they were in it gets only this. */
+export async function helpers(merchant) {
   const of = `/v1/merchants/${merchant.id}`;
 
-  const had = (await get(`${of}/accounts`)).accounts;
-  const account = async (provider, account_kind, external_account_id, display_name, more = {}) =>
-    had.find((a) => a.external_account_id === external_account_id) ?? (await post(`${of}/accounts`, { provider, account_kind, external_account_id, display_name, currency: "BDT", ...more }));
-  const settled = { settlement_tz: "Asia/Dhaka" };
-  const psp = await account("stripe", "psp", "taant-ghar-sandbox", "Payment sandbox", settled);
-  const bank = await account("generic", "bank", "taant-ghar-bank", "City Bank, shop account", settled);
-  const store = await account("commerceos", "order_source", "taant-ghar-store", "Orders of this shop", settled);
+  // ---------------------------------------------------------------------------------------- parcels
+  const carriers = await until("fulfilment to know the merchant", async () => (await get(`${of}/carrier-accounts`)).items);
+  const carrier = carriers[0] ?? (await post(`${of}/carrier-accounts`, { carrier: "sandbox", mode: "sandbox", ...CARRIER }));
+  await give(`${process.env.ACCOUNTS_DIR}/carrier.json`, { account_id: carrier.id }); // the sandbox tells of parcels under this name
 
-  // payments and the sandbox start when this file is there.
-  const file = process.env.PAYMENTS_ACCOUNTS_FILE;
-  await writeFile(`${file}.new`, JSON.stringify([{
-    tenant_id: me.tenant.id, merchant_id: merchant.id, account_id: psp.id, provider: "stripe",
-    secret_key: process.env.SANDBOX_SECRET_KEY, webhook_secret: process.env.SANDBOX_WEBHOOK_SECRET, capture_method: "automatic",
-  }]), { mode: 0o644 });
-  await rename(`${file}.new`, file);
+  // --------------------------------------------------------------------------------------------- ai
+  // Off until an admin says so, and how much it may cost in a day: 20 USD, of which fixed rules use none.
+  const ai = await until("ai to know the admin", async () => await get("/v1/ai/settings"));
+  if (!ai.enabled) await api("/v1/ai/settings", { method: "PUT", body: { enabled: true, daily_cost_limit_micro_usd: 20_000_000 } });
+}
+
+export async function shop() {
+  const { merchant, psp, bank, store } = await shopAccounts();
+  const of = `/v1/merchants/${merchant.id}`;
 
   // ---------------------------------------------------------------------------------------- catalog
   const categories = await until("catalog to know the merchant", async () => (await get(`${of}/categories`)).categories);
@@ -110,6 +106,8 @@ export async function shop() {
     if (item.version === 1 && v.stock > 0) await post(`/v1/stock-items/${item.id}/movements`, { kind: "receive", quantity: v.stock, reference: "opening-stock", reason: "opening stock" });
   }
 
+  await helpers(merchant);
+
   // ----------------------------------------------------------------------------------- reconciliation
   const scopes = await until("recon to know the merchant", async () => (await get(`/v1/scopes?merchant_id=${merchant.id}`)).scopes);
   const scope =
@@ -126,8 +124,10 @@ export async function shop() {
 
   // Found by search with its price: every event has been through.
   await until("every product to be found with its price", async () => {
-    const r = await api("/v1/storefront/search?limit=50", { token: undefined, headers: { "x-shop": HANDLE } });
+    const r = await api("/v1/storefront/search?limit=50", { token: undefined, headers: { "x-shop": merchant.shop_handle } });
     return r.body.total === GOODS.length && r.body.products.every((p) => p.price_min_minor !== null);
   });
+  const today = new Date().toISOString().slice(0, 10);
+  await until("analytics to know the shop", async () => (await get(`${of}/reports/sales?from=${today}&to=${today}`)) !== undefined);
   console.log(`shop ${merchant.name}: ${GOODS.length} products, ${variants.length} variants`);
 }

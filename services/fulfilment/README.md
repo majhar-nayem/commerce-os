@@ -123,7 +123,9 @@ services/fulfilment/scripts/integration.sh
 The integration suite runs against PostgreSQL 18 with the real migrations: lost answers at every step,
 crashes between steps, cancellations racing handovers, packers racing for the last unit, early, forged and
 repeated webhooks, collections and access. Inventory, orders and the carrier are fakes, written from the
-real services' code. It has not run against a Kafka broker, the real neighbours or a real carrier.
+real services' code. The [stack](../../deploy/compose/README.md) runs it with Kafka and the real ones: a
+[browser test](../../apps/console/e2e/parcels.spec.ts) takes one order from payment to delivery. Pickups, cancellations
+and a real carrier have not been run that way.
 
 ## Deploying a change to the order event
 

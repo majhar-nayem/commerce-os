@@ -16,6 +16,7 @@ support ──/internal/v1──► classify, summarise, draft   payments, suppo
                                   │
 worker ──► claims an investigation ──► loop: model ⇄ read-only tools ──► verifier ──► shown, or withheld
                                               each call recorded with its result's hash
+platform.tenancy.v1 ──► roles, through a tenancy-replica of its own
 exceptions.v1 ──► a person proposed a resolution from a suggestion: it is marked accepted
 outbox ──► platform.audit.v1: who asked for what
 ```
@@ -139,6 +140,9 @@ synthetic data in the shapes of their real code (`evals/world.py`), and the rela
 suite does not use a Kafka broker, the real neighbours or a real model. The relay alone was run by hand against
 Kafka 3.9, also with the broker stopped and started again.
 
+The [stack](../../deploy/compose/README.md) runs the service with Kafka and the real neighbours, on the fake
+provider. A [browser test](../../apps/console/e2e/parcels.spec.ts) has it investigate an exception and sort a ticket.
+
 ### Evaluation
 
 ```bash
@@ -163,8 +167,6 @@ reviewers: not measured.
 
 - **A ticket linked only to a payment** gives no payment evidence: it needs the order too.
 - **No limit per person.** One person can use up the tenant's daily budget.
-- **Not run together with support.** Both sides were compared by reading each other's code, and each was tested
-  against a fake of the other.
 - **Customers' names and addresses reach the model provider** when they typed them in a ticket. Decide on that
   before live use.
 - **From a tender to the store's order.** Ingestion knows an order of the store by its number only, so the model
@@ -176,8 +178,6 @@ reviewers: not measured.
   language (WF-16 A1), help-centre articles as a source for drafts, and recording an accepted support
   suggestion.
 - **Customer erasure (S8)** is not acknowledged. No ticket text is stored, but the acknowledgement is not built.
-- **Nothing fills the role replica** in this database yet: as in the other services, it waits for the
-  tenancy projector.
 - **Retention.** Investigations and inbox entries are never deleted.
 - **It holds the gateway token of the services it reads as the person**, which lets it assert any identity.
   A token exchange would remove that.
